@@ -15,7 +15,19 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.window.SecureFlagPolicy
 import uniffi.ghosting_ffi.FileReader
 import uniffi.ghosting_ffi.inviteName
+import uniffi.ghosting_ffi.LinkView
+import uniffi.ghosting_ffi.links
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -96,6 +108,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -298,7 +311,16 @@ private fun Bubble(
                 m.kind == MsgKind.TEXT -> {
                     val invite = remember(m.text) { m.text.trim().takeIf { it.startsWith("ghosting-join:") }?.let { inviteName(it) } }
                     if (invite != null) Invite(s, invite, m, fg, Modifier.tap(tr("Join"), {}), meta)
-                    else TextAndMeta(marked(m, if (m.mine) Color.White else MaterialTheme.colorScheme.primary), fg, body, meta)
+                    else {
+                        val found = remember(m.text) { links(m.text) }
+                        val ctx = LocalContext.current
+                        var asking by remember { mutableStateOf<String?>(null) }
+                        val open = { url: String -> if (s.ghost?.proxy() == TOR) asking = url else s.openLink(ctx, url) }
+                        TextAndMeta(marked(m, found, if (m.mine) Color.White else MaterialTheme.colorScheme.primary), fg, body, meta, found, onHold, open)
+                        asking?.let { url ->
+                            Confirm(tr("Open without Tor?"), "$url\n\n" + tr("Your browser opens it, so the website sees your IP address."), tr("Open"), { asking = null }) { s.openLink(ctx, url) }
+                        }
+                    }
                 }
                 m.kind == MsgKind.POLL -> Poll(s, c, m, fg, body, { label, onClick -> Modifier.tap(label, onClick) }, meta)
                 once -> Once(s, c, m) { label, onClick -> Modifier.tap(label, onClick) }
@@ -357,9 +379,15 @@ private fun Once(s: AppState, c: ChatView, m: MsgView, tap: @Composable (String,
     }
 }
 
-/** The text with the people mentioned in it standing out, me most of all. */
-private fun marked(m: MsgView, color: Color) = buildAnnotatedString {
+/** In the browser, or in the app that is there for this website. */
+private fun AppState.openLink(ctx: Context, url: String) {
+    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)) }.onFailure { toast = tr("Nothing here can open this link") }
+}
+
+/** The text with its links and the people mentioned in it standing out, me most of all. */
+private fun marked(m: MsgView, links: List<LinkView>, color: Color) = buildAnnotatedString {
     append(m.text)
+    links.forEach { addStyle(SpanStyle(color, textDecoration = TextDecoration.Underline), it.start.toInt(), it.end.toInt()) }
     m.marks.forEach { addStyle(SpanStyle(color, fontWeight = FontWeight.SemiBold, background = if (it.me) color.copy(alpha = 0.2f) else Color.Unspecified), it.start.toInt(), it.end.toInt()) }
 }
 
@@ -467,9 +495,35 @@ private fun Stack(head: @Composable () -> Unit, body: @Composable () -> Unit) = 
 
 /** The time sits on the last line when there is room, otherwise below. */
 @Composable
-private fun TextAndMeta(text: AnnotatedString, color: Color, style: TextStyle, meta: @Composable () -> Unit) {
+private fun TextAndMeta(
+    text: AnnotatedString, color: Color, style: TextStyle, meta: @Composable () -> Unit,
+    links: List<LinkView> = emptyList(), onHold: () -> Unit = {}, onOpen: (String) -> Unit = {},
+) {
     val lines = remember { arrayOfNulls<TextLayoutResult>(1) }
-    Layout({ Text(text, color = color, style = style, onTextLayout = { lines[0] = it }); meta() }) { (t, m), con ->
+    val (hold, open) = rememberUpdatedState(onHold) to rememberUpdatedState(onOpen)
+    // Only a finger on a link is taken; everything else goes on to the bubble.
+    val touch = if (links.isEmpty()) Modifier else Modifier.semantics {
+        customActions = links.map { l -> CustomAccessibilityAction(tr("Open link") + " " + l.url) { open.value(l.url); true } }
+    }.pointerInput(links) {
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            val link = lines[0]?.let { t ->
+                val i = t.getOffsetForPosition(down.position)
+                links.firstOrNull { l -> (i - 1..i).any { it in l.start.toInt() until l.end.toInt() && t.getBoundingBox(it).contains(down.position) } }
+            } ?: return@awaitEachGesture
+            down.consume()
+            var held = true
+            val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation().also { held = false } }
+            if (held) {
+                hold.value()
+                waitForUpOrCancellation()?.consume()
+            } else if (up != null) {
+                up.consume()
+                open.value(link.url)
+            }
+        }
+    }
+    Layout({ Text(text, touch, color = color, style = style, onTextLayout = { lines[0] = it }); meta() }) { (t, m), con ->
         val a = t.measure(con.copy(minWidth = 0, minHeight = 0))
         val b = m.measure(Constraints())
         val end = lines[0]?.let { it.getLineRight(it.lineCount - 1).roundToInt() } ?: a.width

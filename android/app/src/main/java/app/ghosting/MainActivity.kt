@@ -476,7 +476,7 @@ class MainActivity : FragmentActivity() {
         // The one the service kept, if any: a profile can only be open once.
         state = AppState.live?.takeIf { it.staysOpen } ?: AppState(this)
         AppState.live = state
-        if (savedInstanceState == null && intent.action == Calls.ANSWER) answer++
+        if (savedInstanceState == null && Calls.wantsAnswer(intent)) answer++
         state.applySecureFlag(this)
         // Ignore taps that pass through another app's overlay (tapjacking).
         window.decorView.filterTouchesWhenObscured = true
@@ -513,7 +513,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == Calls.ANSWER) answer++
+        if (Calls.wantsAnswer(intent)) answer++
     }
 
     /** Only a call may be seen without unlocking the phone. */

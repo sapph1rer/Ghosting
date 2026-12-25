@@ -1028,6 +1028,8 @@ internal open class UniffiVTableCallbackInterfaceProgress(
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1313,6 +1315,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_ghosting_ffi_fn_func_invite_name(`code`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_func_links(`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_func_profile_exists(`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     fun uniffi_ghosting_ffi_fn_func_profile_has_recovery(`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1452,6 +1456,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_checksum_func_fetch_update(
     ): Short
     fun uniffi_ghosting_ffi_checksum_func_invite_name(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_func_links(
     ): Short
     fun uniffi_ghosting_ffi_checksum_func_profile_exists(
     ): Short
@@ -1744,6 +1750,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_func_invite_name() != 21723.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_func_links() != 62763.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_func_profile_exists() != 34586.toShort()) {
@@ -5466,6 +5475,42 @@ public object FfiConverterTypeLaterView: FfiConverterRustBuffer<LaterView> {
 
 
 
+data class LinkView (
+    var `start`: kotlin.UInt, 
+    var `end`: kotlin.UInt, 
+    var `url`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLinkView: FfiConverterRustBuffer<LinkView> {
+    override fun read(buf: ByteBuffer): LinkView {
+        return LinkView(
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LinkView) = (
+            FfiConverterUInt.allocationSize(value.`start`) +
+            FfiConverterUInt.allocationSize(value.`end`) +
+            FfiConverterString.allocationSize(value.`url`)
+    )
+
+    override fun write(value: LinkView, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`start`, buf)
+            FfiConverterUInt.write(value.`end`, buf)
+            FfiConverterString.write(value.`url`, buf)
+    }
+}
+
+
+
 /**
  * A mention inside a text, counted the way Kotlin counts (UTF-16).
  */
@@ -6760,6 +6805,34 @@ public object FfiConverterSequenceTypeLaterView: FfiConverterRustBuffer<List<Lat
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeLinkView: FfiConverterRustBuffer<List<LinkView>> {
+    override fun read(buf: ByteBuffer): List<LinkView> {
+        val len = buf.getInt()
+        return List<LinkView>(len) {
+            FfiConverterTypeLinkView.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<LinkView>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeLinkView.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<LinkView>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeLinkView.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeMarkView: FfiConverterRustBuffer<List<MarkView>> {
     override fun read(buf: ByteBuffer): List<MarkView> {
         val len = buf.getInt()
@@ -6993,6 +7066,18 @@ public object FfiConverterSequenceTypeViewerView: FfiConverterRustBuffer<List<Vi
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_func_invite_name(
         FfiConverterString.lower(`code`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The web addresses in a message; positions as Kotlin counts them.
+         */ fun `links`(`text`: kotlin.String): List<LinkView> {
+            return FfiConverterSequenceTypeLinkView.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_func_links(
+        FfiConverterString.lower(`text`),_status)
 }
     )
     }

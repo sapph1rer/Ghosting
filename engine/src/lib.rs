@@ -3,6 +3,7 @@ pub mod chat;
 pub mod clean;
 pub mod client;
 pub mod envelope;
+pub mod links;
 pub mod net;
 pub mod store;
 mod pq;

@@ -183,6 +183,17 @@ pub fn turn_lock_on(profile: &std::path::Path) {
 #[cfg(all(test, windows))]
 mod tests {
     #[test]
+    fn a_saved_file_is_marked_and_stays_as_it_was() {
+        let p = std::env::temp_dir().join(format!("ghosting-mark-{}.txt", std::process::id()));
+        std::fs::write(&p, "x").unwrap();
+        super::mark_foreign(&p);
+        let mark = std::fs::read_to_string(format!("{}:Zone.Identifier", p.display()));
+        let text = std::fs::read_to_string(&p);
+        std::fs::remove_file(&p).unwrap();
+        assert!(mark.unwrap().contains("ZoneId=3") && text.unwrap() == "x");
+    }
+
+    #[test]
     fn the_key_comes_back_only_while_the_lock_is_off() {
         let p = std::env::temp_dir().join(format!("ghosting-open-{}.db", std::process::id()));
         super::turn_lock_off(&p, [7; 32]).unwrap();
@@ -282,7 +293,12 @@ pub fn system() -> String {
 /// A new e-mail in the mail program. False: there is none.
 pub fn mail(to: &str, subject: &str, body: &str) -> bool {
     let escape = |s: &str| s.bytes().fold(String::new(), |o, b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { o + &(b as char).to_string() } else { format!("{o}%{b:02X}") });
-    let url = format!("mailto:{to}?subject={}&body={}", escape(subject), escape(&body.replace('\n', "\r\n")));
+    open(format!("mailto:{to}?subject={}&body={}", escape(subject), escape(&body.replace('\n', "\r\n"))))
+}
+
+/// Hands an address to the program for it. False: there is none. Windows would also start a file or a program from here, so
+/// it has to be one that `engine::links` made or that we wrote ourselves.
+pub fn open(url: String) -> bool {
     #[cfg(windows)]
     {
         use windows::core::{w, HSTRING, PCWSTR};
@@ -294,6 +310,20 @@ pub fn mail(to: &str, subject: &str, body: &str) -> bool {
     {
         std::process::Command::new("xdg-open").arg(url).spawn().is_ok()
     }
+}
+
+/// Says that this file came from somebody else, the way browsers do: Windows then asks before it runs a program, and Office
+/// opens documents without their macros.
+pub fn mark_foreign(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        // A disk that can't keep it (FAT) still gets the file.
+        let _ = std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 /// Clears the clipboard only if it still holds what we put there.

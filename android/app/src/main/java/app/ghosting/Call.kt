@@ -115,6 +115,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
@@ -476,7 +477,8 @@ class Calls(private val s: AppState, private val app: Context) {
         val name = if (hidden) "Ghosting" else c.name
         val face = Icon.createWithBitmap(avatarBitmap(name, if (hidden) null else s.ghost?.photo(c.peer)?.let { decodeImage(it, 320) }))
         fun open(code: Int, answer: Boolean) = PendingIntent.getActivity(
-            app, code, Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK).setAction(if (answer) ANSWER else Intent.ACTION_VIEW), PendingIntent.FLAG_IMMUTABLE,
+            app, code, Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK).setAction(if (answer) ANSWER else Intent.ACTION_VIEW).putExtra(ANSWER, if (answer) secret else null),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val stop = PendingIntent.getBroadcast(app, 12, Intent(app, HangUp::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(app, if (incoming) "calls" else "call").setSmallIcon(R.drawable.ic_ghost).setColor(0xFF5E646D.toInt())
@@ -496,7 +498,11 @@ class Calls(private val s: AppState, private val app: Context) {
     }
 
     companion object {
-        const val ANSWER = "app.ghosting.ANSWER"
+        private const val ANSWER = "app.ghosting.ANSWER"
+
+        /** Any app can start our activity, so only a button that we made may take a call and open the microphone. */
+        private val secret = UUID.randomUUID().toString()
+        fun wantsAnswer(i: Intent) = i.action == ANSWER && i.getStringExtra(ANSWER) == secret
         const val ID = 4
         var note: Notification? = null
     }

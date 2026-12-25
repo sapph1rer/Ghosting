@@ -211,6 +211,13 @@ pub struct PollView {
 }
 
 #[derive(uniffi::Record)]
+pub struct LinkView {
+    pub start: u32,
+    pub end: u32,
+    pub url: String,
+}
+
+#[derive(uniffi::Record)]
 pub struct MsgView {
     /// Unique within its chat.
     pub id: String,
@@ -417,6 +424,13 @@ pub fn wake_endpoint(token: String) -> String {
 #[uniffi::export]
 pub fn tor_home(dir: String) {
     engine::tor::home(PathBuf::from(dir));
+}
+
+/// The web addresses in a message; positions as Kotlin counts them.
+#[uniffi::export]
+pub fn links(text: String) -> Vec<LinkView> {
+    let at = |i: usize| text[..i].encode_utf16().count() as u32;
+    engine::links::find(&text).into_iter().map(|(r, url)| LinkView { start: at(r.start), end: at(r.end), url }).collect()
 }
 
 /// 0 to 100: how ready Tor is; None = not running.

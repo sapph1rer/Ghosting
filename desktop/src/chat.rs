@@ -41,6 +41,8 @@ pub enum Dialog {
     /// `delete`: it was only a request, so nothing of it stays.
     Block { id: String, delete: bool },
     Blocked,
+    /// An address, while Ghosting itself goes through Tor.
+    Open(String),
     Forward { chat: String, id: String, picks: BTreeSet<String> },
     AddMembers { group: String, picks: BTreeSet<String> },
     RemoveMember { group: String, id: String },
@@ -201,6 +203,8 @@ enum MsgAction {
     Sound(u64, String),
     Seek(f32),
     Video(String),
+    /// An address from a message.
+    Open(String),
 }
 
 /// The picture of a chat. The one with myself has a bookmark, not my face.
@@ -604,6 +608,12 @@ impl Unlocked {
                 self.dialog = Dialog::DeleteChats(self.picked.iter().cloned().collect());
             }
         });
+    }
+
+    fn open_link(&mut self, url: String) {
+        if !crate::platform::open(url) {
+            self.toast(tr("Nothing here can open this link").into());
+        }
     }
 
     fn rename_dialog(&mut self, id: &str) {
@@ -1308,6 +1318,8 @@ impl Unlocked {
                     MsgAction::View(key) => self.viewing = Some(key),
                     // Message text is not cleared later: the person chose to take it elsewhere.
                     MsgAction::Copy(text) => crate::platform::copy(&text),
+                    MsgAction::Open(url) if self.c.uses_tor() => self.dialog = Dialog::Open(url),
+                    MsgAction::Open(url) => self.open_link(url),
                     MsgAction::Reply(msg) => {
                         self.stop_editing(id);
                         self.reply = Some(msg);
@@ -1802,6 +1814,9 @@ impl Unlocked {
         let (tx, ctx) = (self.work.0.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             let written = std::fs::File::create(&path).and_then(|mut f| reader.write_to(&mut f));
+            if written.is_ok() {
+                crate::platform::mark_foreign(&path);
+            }
             let _ = tx.send(Done::Saved(written.map(|_| path).map_err(|e| e.to_string())));
             ctx.request_repaint();
         });
@@ -2486,6 +2501,14 @@ impl Unlocked {
                 }
                 close = yes || no;
             }
+            Dialog::Open(url) => {
+                let (yes, no) = confirm(ctx, tr("Open without Tor?"), &format!("{url}\n\n{}", tr("Your browser opens it, so the website sees your IP address.")), tr("Open"));
+                if yes {
+                    let url = url.clone();
+                    self.open_link(url);
+                }
+                close = yes || no;
+            }
             Dialog::Blocked => {
                 let r = theme::modal(ctx, "blocked", 420.0, |ui| {
                     ui.label(strong(tr("Blocked people"), 20.0));
@@ -2968,6 +2991,16 @@ fn float() -> egui::Shadow {
     egui::Shadow { offset: [0, 1], blur: 6, spread: 0, color: Color32::from_black_alpha(36) }
 }
 
+/// The address drawn at `at`, if there is one right there and not only nearby.
+fn under<'a>(galley: &egui::Galley, at: Vec2, text: &str, links: &'a [(std::ops::Range<usize>, String)]) -> Option<&'a str> {
+    if links.is_empty() || !galley.rows.iter().any(|r| r.rect().contains(at.to_pos2())) {
+        return None;
+    }
+    let i = galley.cursor_from_pos(at).index.0;
+    let byte = |b: usize| text[..b].chars().count();
+    links.iter().find(|(r, _)| (byte(r.start)..=byte(r.end)).contains(&i)).map(|(_, url)| url.as_str())
+}
+
 /// Loudness jumps; the dot should breathe.
 fn theme_level(ui: &egui::Ui, level: f32) -> f32 {
     ui.ctx().animate_value_with_time(egui::Id::unique("mic_level"), (level * 2.5).min(1.0), 0.1)
@@ -3423,6 +3456,9 @@ impl Bubble<'_> {
         };
         item(live, icon::ARROW_BEND_UP_LEFT, tr("Reply"), &|| MsgAction::Reply(m.id.clone()));
         let written = if let MsgBody::Text(t) = &m.body { self.client.core.text_of(t, &m.mentions).0 } else { String::new() };
+        let link = engine::links::find(&written).into_iter().next().map(|l| l.1).unwrap_or_default();
+        item(!link.is_empty(), icon::ARROW_SQUARE_OUT, tr("Open link"), &|| MsgAction::Open(link.clone()));
+        item(!link.is_empty(), icon::LINK_SIMPLE, tr("Copy link"), &|| MsgAction::Copy(link.clone()));
         let ready = matches!(&m.body, MsgBody::File { once: false, .. }) && m.body.file_state() == FileState::Ready;
         item(live && m.mine && !written.is_empty(), icon::PENCIL_SIMPLE, tr("Edit"), &|| MsgAction::Edit(m.id.clone(), written.clone()));
         if let MsgBody::Poll(q) = &m.body {
@@ -3523,12 +3559,20 @@ impl Bubble<'_> {
         let wrap = self.max_w - 24.0;
         let size = theme::message_size();
         let mut job = egui::text::LayoutJob { wrap: egui::text::TextWrapping::wrap_at_width(wrap), ..Default::default() };
+        let links = engine::links::find(t);
+        let accent = if self.m.mine { color } else { self.skin.accent };
+        // Names and addresses, in the order they stand. Where they overlap, the address wins.
+        let mut parts: Vec<(&std::ops::Range<usize>, Option<bool>)> = links.iter().map(|(r, _)| (r, None)).collect();
+        parts.extend(marks.iter().filter(|(m, _)| !links.iter().any(|(l, _)| l.start < m.end && m.start < l.end)).map(|(r, me)| (r, Some(*me))));
+        parts.sort_by_key(|(r, _)| r.start);
         let mut at = 0;
-        for (r, me) in marks {
+        for (r, me) in parts {
             job.append(&t[at..r.start], 0.0, egui::TextFormat::simple(FontId::proportional(size), color));
-            let mut f = egui::TextFormat::simple(theme::semibold(size), if self.m.mine { color } else { self.skin.accent });
-            if *me {
-                f.background = theme::alpha(self.skin.accent, 45);
+            let mut f = egui::TextFormat::simple(if me.is_some() { theme::semibold(size) } else { FontId::proportional(size) }, accent);
+            match me {
+                None => f.underline = egui::Stroke::new(1.0, accent),
+                Some(true) => f.background = theme::alpha(self.skin.accent, 45),
+                Some(false) => {}
             }
             job.append(&t[r.clone()], 0.0, f);
             at = r.end;
@@ -3541,9 +3585,16 @@ impl Bubble<'_> {
         let size = vec2(galley.size().x.max(if fits { need } else { meta.size().x }), galley.size().y + if fits { 0.0 } else { meta.size().y });
         let r = ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
             ui.set_min_size(size);
-            ui.add(egui::Label::new(galley).selectable(true))
+            ui.add(egui::Label::new(galley.clone()).selectable(true))
         });
         ui.painter().galley(r.response.rect.right_bottom() - meta.size() + vec2(2.0, 2.0), meta, faint);
+        let over = r.inner.hover_pos().and_then(|at| under(&galley, at - r.inner.rect.min, t, &links));
+        if let Some(url) = over {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if r.inner.clicked() {
+                actions.push(MsgAction::Open(url.to_owned()));
+            }
+        }
         r.inner.context_menu(|ui| self.menu(ui, actions));
     }
 
