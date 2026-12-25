@@ -16,7 +16,9 @@ use std::time::Duration;
 use tokio_stream::StreamExt;
 
 /// Enough for a clear picture at 720p; our server carries it twice.
-const MAX_BITRATE: u64 = 1_500_000;
+pub const ALONE: u64 = 1_500_000;
+/// In a group everyone sends to each of the others.
+pub const AMONG: u64 = 600_000;
 
 #[derive(Default)]
 pub struct Shared {
@@ -31,17 +33,26 @@ pub struct Shared {
     loud: i16,
 }
 
-pub struct Rtc {
-    pub state: Arc<Mutex<Shared>>,
+/// The microphone, the camera and the speaker, for every connection of a call. One for all of them, or the echo of
+/// one person would be heard by the others.
+pub struct Studio {
     factory: PeerConnectionFactory,
-    pc: PeerConnection,
     mic: Option<RtcAudioTrack>,
+    film: RtcVideoTrack,
     camera: NativeVideoSource,
-    /// They encrypt for as long as they live.
-    locks: Arc<Mutex<Vec<FrameCryptor>>>,
     platform: bool,
     ctx: Context,
     run: tokio::runtime::Runtime,
+}
+
+/// A connection with one other person.
+pub struct Rtc {
+    pub state: Arc<Mutex<Shared>>,
+    pc: PeerConnection,
+    /// They encrypt for as long as they live.
+    locks: Arc<Mutex<Vec<FrameCryptor>>>,
+    ctx: Context,
+    run: tokio::runtime::Handle,
 }
 
 /// Where the sound comes from. Tests make their own; so does a debug build with GHOSTING_FAKE_CALL set.
@@ -75,17 +86,20 @@ fn with_ways(sdp: &str, ways: &[(i32, String)]) -> String {
     out
 }
 
-impl Rtc {
-    #[cfg(debug_assertions)]
-    pub fn fake(ctx: Context, server: IceServer, key: &[u8], offer: Option<String>) -> Result<Rtc, String> {
-        let mic = libwebrtc::audio_source::native::NativeAudioSource::new(Default::default(), 48000, 1, 100);
-        let r = Rtc::new(ctx, Some(server), key, Mic::Made(mic.clone()), offer)?;
-        r.run.spawn(hum(mic));
-        Ok(r)
+impl Studio {
+    /// The microphone goes on.
+    pub fn open(ctx: Context) -> Result<Studio, String> {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("GHOSTING_FAKE_CALL").is_some() {
+            let mic = libwebrtc::audio_source::native::NativeAudioSource::new(Default::default(), 48000, 1, 100);
+            let s = Studio::new(ctx, Mic::Made(mic.clone()))?;
+            s.run.spawn(hum(mic));
+            return Ok(s);
+        }
+        Studio::new(ctx, Mic::Device)
     }
 
-    /// `offer`: theirs, when answering. My half appears in `state`.
-    pub fn new(ctx: Context, server: Option<IceServer>, key: &[u8], mic: Mic, offer: Option<String>) -> Result<Rtc, String> {
+    fn new(ctx: Context, mic: Mic) -> Result<Studio, String> {
         let run = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().map_err(|e| e.to_string())?;
         let _in = run.enter();
         let factory = PeerConnectionFactory::default();
@@ -93,6 +107,66 @@ impl Rtc {
         if platform && !factory.acquire_platform_adm() {
             return Err("Couldn't use the microphone or the speaker".into());
         }
+        let mic = match mic {
+            Mic::Device => factory.create_device_audio_track("mic"),
+            #[cfg(any(test, debug_assertions))]
+            Mic::Made(s) => factory.create_audio_track("mic", s),
+        };
+        let camera = NativeVideoSource::new(VideoResolution { width: 1280, height: 720 }, false);
+        let film = factory.create_video_track("camera", camera.clone());
+        drop(_in);
+        Ok(Studio { factory, mic: Some(mic), film, camera, platform, ctx, run })
+    }
+
+    pub fn mute(&self, on: bool) {
+        if let Some(m) = &self.mic {
+            m.set_enabled(!on);
+        }
+    }
+
+    /// A picture from my camera, as tightly packed RGB.
+    pub fn show(&self, w: u32, h: u32, rgb: &[u8]) {
+        // The encoder wants even sides.
+        let (cw, ch) = (w & !1, h & !1);
+        if cw < 2 || ch < 2 || rgb.len() < (w * h * 3) as usize {
+            return;
+        }
+        let mut b = I420Buffer::new(cw, ch);
+        let (sy, su, sv) = b.strides();
+        let (y, u, v) = b.data_mut();
+        let at = |x: u32, r: u32| {
+            let i = ((r * w + x) * 3) as usize;
+            (rgb[i] as i32, rgb[i + 1] as i32, rgb[i + 2] as i32)
+        };
+        // BT.601, the one WebRTC assumes.
+        for r in 0..ch {
+            for x in 0..cw {
+                let (cr, cg, cb) = at(x, r);
+                y[(r * sy + x) as usize] = (((66 * cr + 129 * cg + 25 * cb + 128) >> 8) + 16) as u8;
+                if r % 2 == 0 && x % 2 == 0 {
+                    u[(r / 2 * su + x / 2) as usize] = (((-38 * cr - 74 * cg + 112 * cb + 128) >> 8) + 128) as u8;
+                    v[(r / 2 * sv + x / 2) as usize] = (((112 * cr - 94 * cg - 18 * cb + 128) >> 8) + 128) as u8;
+                }
+            }
+        }
+        self.camera.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, b));
+    }
+}
+
+impl Drop for Studio {
+    fn drop(&mut self) {
+        self.mic = None;
+        if self.platform {
+            self.factory.release_platform_adm();
+        }
+    }
+}
+
+impl Rtc {
+    /// `offer`: theirs, when answering. My half appears in `state`. `most`: bits per second.
+    pub fn new(studio: &Studio, server: Option<IceServer>, key: &[u8], offer: Option<String>, most: u64) -> Result<Rtc, String> {
+        let (factory, ctx, run, platform) = (&studio.factory, studio.ctx.clone(), studio.run.handle().clone(), studio.platform);
+        let _in = run.enter();
         let mut config = RtcConfiguration::default();
         config.continual_gathering_policy = ContinualGatheringPolicy::GatherOnce;
         // None: only in a test, both sides on this computer.
@@ -100,7 +174,7 @@ impl Rtc {
         config.ice_servers = server.into_iter().collect();
         let wrong = |e: RtcError| e.message;
         let pc = factory.create_peer_connection(config).map_err(wrong)?;
-        let _ = pc.set_bitrate(BitrateSettings { max_bitrate_bps: Some(MAX_BITRATE as _), ..Default::default() });
+        let _ = pc.set_bitrate(BitrateSettings { max_bitrate_bps: Some(most as _), ..Default::default() });
 
         let keys = KeyProvider::new(KeyProviderOptions {
             shared_key: true,
@@ -114,15 +188,8 @@ impl Rtc {
         let locks: Arc<Mutex<Vec<FrameCryptor>>> = Default::default();
         let state: Arc<Mutex<Shared>> = Default::default();
 
-        let mic = match mic {
-            Mic::Device => factory.create_device_audio_track("mic"),
-            #[cfg(any(test, debug_assertions))]
-            Mic::Made(s) => factory.create_audio_track("mic", s),
-        };
-        let camera = NativeVideoSource::new(VideoResolution { width: 1280, height: 720 }, false);
-        let film = factory.create_video_track("camera", camera.clone());
         // Both are always agreed on, so the camera can go on and off without agreeing anew.
-        let tracks: [MediaStreamTrack; 2] = [mic.clone().into(), film.into()];
+        let tracks: [MediaStreamTrack; 2] = [studio.mic.clone().expect("open").into(), studio.film.clone().into()];
         let add = {
             let (pc, factory, keys, locks) = (pc.clone(), factory.clone(), keys.clone(), locks.clone());
             move || -> Result<(), String> {
@@ -145,7 +212,7 @@ impl Rtc {
             drop(s);
             c.request_repaint();
         })));
-        let (s, c, f, l, h) = (state.clone(), ctx.clone(), factory.clone(), locks.clone(), run.handle().clone());
+        let (s, c, f, l, h) = (state.clone(), ctx.clone(), factory.clone(), locks.clone(), run.clone());
         pc.on_track(Some(Box::new(move |t| {
             let lock = FrameCryptor::new_for_rtp_receiver(&f, "call".into(), EncryptionAlgorithm::AesGcm, keys.clone(), t.receiver);
             lock.set_enabled(true);
@@ -212,7 +279,7 @@ impl Rtc {
             c.request_repaint();
         });
         drop(_in);
-        Ok(Rtc { state, factory, pc, mic: Some(mic), camera, locks, platform, ctx, run })
+        Ok(Rtc { state, pc, locks, ctx, run: run.clone() })
     }
 
     /// The other side took the call.
@@ -229,50 +296,12 @@ impl Rtc {
             }
         });
     }
-
-    pub fn mute(&self, on: bool) {
-        if let Some(m) = &self.mic {
-            m.set_enabled(!on);
-        }
-    }
-
-    /// A picture from my camera, as tightly packed RGB.
-    pub fn show(&self, w: u32, h: u32, rgb: &[u8]) {
-        // The encoder wants even sides.
-        let (cw, ch) = (w & !1, h & !1);
-        if cw < 2 || ch < 2 || rgb.len() < (w * h * 3) as usize {
-            return;
-        }
-        let mut b = I420Buffer::new(cw, ch);
-        let (sy, su, sv) = b.strides();
-        let (y, u, v) = b.data_mut();
-        let at = |x: u32, r: u32| {
-            let i = ((r * w + x) * 3) as usize;
-            (rgb[i] as i32, rgb[i + 1] as i32, rgb[i + 2] as i32)
-        };
-        // BT.601, the one WebRTC assumes.
-        for r in 0..ch {
-            for x in 0..cw {
-                let (cr, cg, cb) = at(x, r);
-                y[(r * sy + x) as usize] = (((66 * cr + 129 * cg + 25 * cb + 128) >> 8) + 16) as u8;
-                if r % 2 == 0 && x % 2 == 0 {
-                    u[(r / 2 * su + x / 2) as usize] = (((-38 * cr - 74 * cg + 112 * cb + 128) >> 8) + 128) as u8;
-                    v[(r / 2 * sv + x / 2) as usize] = (((112 * cr - 94 * cg - 18 * cb + 128) >> 8) + 128) as u8;
-                }
-            }
-        }
-        self.camera.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, b));
-    }
 }
 
 impl Drop for Rtc {
     fn drop(&mut self) {
         self.pc.close();
-        self.mic = None;
         self.locks.lock().unwrap().clear();
-        if self.platform {
-            self.factory.release_platform_adm();
-        }
     }
 }
 
@@ -350,17 +379,18 @@ mod tests {
     }
 
     /// A tone and an orange picture from one to the other, and the other way when `back`. Returns what arrived.
-    fn call(keys: [&[u8]; 2], server: Option<IceServer>, back: bool) -> (Rtc, Rtc, Vec<Color32>, i16) {
+    fn call(keys: [&[u8]; 2], server: Option<IceServer>, back: bool) -> ([Rtc; 2], [Studio; 2], Vec<Color32>, i16) {
         use libwebrtc::audio_source::{native::NativeAudioSource, AudioSourceOptions};
         let mic = || NativeAudioSource::new(AudioSourceOptions::default(), 48000, 1, 100);
         let (tone, reply) = (mic(), mic());
-        let a = Rtc::new(Context::default(), server.clone(), keys[0], Mic::Made(tone.clone()), None).unwrap();
+        let [x, y] = [&tone, &reply].map(|m| Studio::new(Context::default(), Mic::Made(m.clone())).unwrap());
+        let a = Rtc::new(&x, server.clone(), keys[0], None, ALONE).unwrap();
         let offer = until("offer", || a.state.lock().unwrap().sdp.take());
-        let b = Rtc::new(Context::default(), server, keys[1], Mic::Made(reply.clone()), Some(offer)).unwrap();
+        let b = Rtc::new(&y, server, keys[1], Some(offer), ALONE).unwrap();
         let answer = until("answer", || b.state.lock().unwrap().sdp.take());
         a.answered(&answer);
         until("connection", || (a.state.lock().unwrap().up && b.state.lock().unwrap().up).then_some(()));
-        let (from, to) = if back { (&b, &a) } else { (&a, &b) };
+        let (from, to) = if back { (&y, &a) } else { (&x, &b) };
         from.run.spawn(hum(if back { reply } else { tone }));
         let film: Vec<u8> = [255u8, 128, 0].repeat(320 * 240);
         for _ in 0..100 {
@@ -371,7 +401,7 @@ mod tests {
             let s = to.state.lock().unwrap();
             (s.frame.as_ref().map(|f| vec![f.pixels()[f.pixels().len() / 2]]).unwrap_or_default(), s.loud)
         };
-        (a, b, seen, loud)
+        ([a, b], [x, y], seen, loud)
     }
 
     fn orange(seen: &[Color32]) -> bool {
@@ -380,12 +410,42 @@ mod tests {
 
     #[test]
     fn a_call_carries_sound_and_picture_and_only_to_who_has_the_key() {
-        let (_a, _b, seen, loud) = call([&[7; 32], &[7; 32]], None, false);
+        let (_c, _s, seen, loud) = call([&[7; 32], &[7; 32]], None, false);
         assert!(orange(&seen) && loud > 3000, "{seen:?} {loud}");
-        let (_a, _b, seen, loud) = call([&[7; 32], &[7; 32]], None, true);
+        let (_c, _s, seen, loud) = call([&[7; 32], &[7; 32]], None, true);
         assert!(orange(&seen) && loud > 3000, "back: {seen:?} {loud}");
-        let (_a, _b, seen, loud) = call([&[7; 32], &[8; 32]], None, false);
+        let (_c, _s, seen, loud) = call([&[7; 32], &[8; 32]], None, false);
         assert!(!orange(&seen) && loud < 500, "{seen:?} {loud}");
+    }
+
+    /// Three people, each connected to both others; everyone sees and hears the one who sends.
+    #[test]
+    fn one_microphone_and_camera_serve_a_whole_group() {
+        use libwebrtc::audio_source::{native::NativeAudioSource, AudioSourceOptions};
+        let mics = [(); 3].map(|_| NativeAudioSource::new(AudioSourceOptions::default(), 48000, 1, 100));
+        let s: Vec<Studio> = mics.iter().map(|m| Studio::new(Context::default(), Mic::Made(m.clone())).unwrap()).collect();
+        let pair = |x: usize, y: usize| {
+            let key = [(x * 3 + y) as u8; 32];
+            let a = Rtc::new(&s[x], None, &key, None, AMONG).unwrap();
+            let offer = until("offer", || a.state.lock().unwrap().sdp.take());
+            let b = Rtc::new(&s[y], None, &key, Some(offer), AMONG).unwrap();
+            a.answered(&until("answer", || b.state.lock().unwrap().sdp.take()));
+            until("connection", || (a.state.lock().unwrap().up && b.state.lock().unwrap().up).then_some(()));
+            (a, b)
+        };
+        let (ab, ac, bc) = (pair(0, 1), pair(0, 2), pair(1, 2));
+        s[0].run.spawn(hum(mics[0].clone()));
+        let film: Vec<u8> = [255u8, 128, 0].repeat(320 * 240);
+        for _ in 0..100 {
+            s[0].show(320, 240, &film);
+            std::thread::sleep(Duration::from_millis(33));
+        }
+        let got = |r: &Rtc| {
+            let s = r.state.lock().unwrap();
+            s.loud > 3000 && s.frame.as_ref().is_some_and(|f| orange(&[f.pixels()[f.pixels().len() / 2]]))
+        };
+        assert!(got(&ab.1) && got(&ac.1), "both others");
+        assert!(!got(&bc.0) && !got(&bc.1), "the third connection has nothing to say");
     }
 
     /// GHOSTING_TURN="address:port user password", as POST /v2/turn gives them.
@@ -396,7 +456,7 @@ mod tests {
         let v: Vec<&str> = all.split(' ').collect();
         for way in ["udp", "tcp"] {
             let server = IceServer { urls: vec![format!("turn:{}?transport={way}", v[0])], username: v[1].into(), password: v[2].into() };
-            let (a, _b, seen, loud) = call([&[7; 32], &[7; 32]], Some(server), false);
+            let ([a, _b], _s, seen, loud) = call([&[7; 32], &[7; 32]], Some(server), false);
             assert!(orange(&seen) && loud > 3000, "{way} {seen:?} {loud}");
             // The other side is told of no address but the server's.
             let sdp = a.pc.current_remote_description().unwrap().to_string();

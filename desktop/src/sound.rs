@@ -102,6 +102,11 @@ pub struct Tone {
 impl Tone {
     /// `incoming`: someone calls me; otherwise what I hear while it rings there.
     pub fn start(incoming: bool) -> Option<Self> {
+        // Nobody wants to hear it while things are tried out.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("GHOSTING_FAKE_CALL").is_some() {
+            return None;
+        }
         let mut out = DeviceSinkBuilder::open_default_sink().ok()?;
         out.log_on_drop(false);
         let player = Player::connect_new(out.mixer());

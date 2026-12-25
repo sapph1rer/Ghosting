@@ -1,6 +1,7 @@
 //! After unlocking: navigation rail, chat list, conversation, details panel and dialogs.
 
 mod ring;
+mod room;
 mod story;
 
 use crate::editor::Shot;
@@ -116,6 +117,8 @@ pub struct Unlocked {
     archive: bool,
     story: Option<story::Story>,
     ring: Option<ring::Ring>,
+    /// The same for a call in a group.
+    table: Option<room::Table>,
     /// First message that was new when this chat was opened.
     first_new: Option<String>,
     search: String,
@@ -411,6 +414,7 @@ impl Unlocked {
             archive: false,
             story: None,
             ring: None,
+            table: None,
             first_new: None,
             search: String::new(),
             dialog: Dialog::None,
@@ -485,6 +489,7 @@ impl Unlocked {
         self.video_ui(ui.ctx());
         self.story_ui(ui.ctx());
         self.call_ui(ui.ctx());
+        self.room_ui(ui.ctx());
         theme::farewell(ui.ctx());
         self.toast_ui(ui.ctx());
         if self.sound.as_ref().is_some_and(|s| s.done()) {
@@ -545,7 +550,10 @@ impl Unlocked {
     pub fn put_away(&mut self) {
         (self.webcam, self.rec, self.video, self.sound, self.once, self.viewing) = (None, None, None, None, None, None);
         self.story = None;
-        self.camera_off(); // a call goes on, but unseen
+        // A call goes on, but unseen.
+        self.camera_off();
+        let ctx = self.ctx.clone();
+        self.room_camera(&ctx, false);
     }
 
     /// The chat whose conversation is on screen.
@@ -1059,7 +1067,10 @@ impl Unlocked {
             (title(&self.c.core, id), c.group.is_some(), c.verified, c.ttl, c.group.as_ref().map_or(0, |m| m.len()))
         };
 
-        let callable = !is_group && !self.c.core.is_notes(id) && !self.c.core.is_blocked(id) && self.c.core.chats[id].accepted;
+        let callable = {
+            let (core, c) = (&self.c.core, &self.c.core.chats[id]);
+            c.accepted && !core.is_notes(id) && !core.is_blocked(id) && !c.left && (!is_group || members > 1)
+        };
         let look = self.look_of(id);
         let skin = look.skin(ui.visuals().dark_mode);
         let photo = look.photo.then(|| self.wall(ui.ctx(), look.blur)).flatten();
@@ -1102,7 +1113,11 @@ impl Unlocked {
                     if callable {
                         for (glyph, tip, video) in [(icon::VIDEO_CAMERA, "Video call", true), (icon::PHONE, "Voice call", false)] {
                             if theme::icon_button(ui, glyph, tr(tip)).clicked() {
-                                self.start_call(id, video);
+                                if is_group {
+                                    self.start_room(id, video);
+                                } else {
+                                    self.start_call(id, video);
+                                }
                             }
                         }
                     }
@@ -1117,6 +1132,7 @@ impl Unlocked {
             }));
         });
 
+        self.room_bar(ui, id);
         let accepted = self.c.core.chats[id].accepted;
         let blocked = self.c.core.is_blocked(id);
         let mut open = self.picker.is_some() && accepted && !blocked && !self.c.core.chats[id].left;

@@ -389,6 +389,7 @@ impl App {
         self.told = None;
         if let Some(u) = self.u.as_mut().filter(|u| u.calling()) {
             u.c.core.end_call();
+            u.c.core.end_room();
             u.c.pump();
         }
         // Dropping it takes the keys and decoded pictures out of memory.
@@ -473,7 +474,7 @@ impl eframe::App for App {
             }
         }
         let focused = !self.away && ctx.input(|i| i.viewport().focused == Some(true));
-        if let Some(who) = u.tend_call(ctx) {
+        if let Some(who) = u.tend_call(ctx).or(u.tend_room(ctx)) {
             if !focused && self.prefs.notify != Notices::Off {
                 let name = if self.prefs.notify == Notices::Hidden { "Ghosting".into() } else { chat::title(&u.c.core, &who) };
                 let call = self.call.clone();

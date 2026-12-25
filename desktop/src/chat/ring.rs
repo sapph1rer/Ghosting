@@ -1,12 +1,13 @@
 //! A call on this computer: ringing, the screen for it, and handing sound and picture to WebRTC.
 use super::*;
-use crate::rtc::{Mic, Rtc};
+use crate::rtc::{Rtc, Studio, ALONE};
 use crate::sound::Tone;
 use engine::chat::{Call, Step};
 
 pub(super) struct Ring {
     id: String,
-    rtc: Option<Rtc>,
+    /// The connection before the microphone, so it ends first.
+    rtc: Option<(Rtc, Studio)>,
     camera: Option<Camera>,
     /// What the other side was last told about my camera.
     told: bool,
@@ -28,7 +29,7 @@ impl Ring {
     }
 }
 
-fn paint(tex: &mut Option<egui::TextureHandle>, ctx: &egui::Context, name: &str, img: egui::ColorImage) {
+pub(super) fn paint(tex: &mut Option<egui::TextureHandle>, ctx: &egui::Context, name: &str, img: egui::ColorImage) {
     match tex {
         Some(t) => t.set(img, Default::default()),
         None => *tex = Some(ctx.load_texture(name, img, Default::default())),
@@ -66,7 +67,7 @@ fn haze(img: &egui::ColorImage) -> egui::ColorImage {
 }
 
 /// A round button of the call screen, `wide` times as wide as it is high. Returns where it is and whether it was clicked.
-fn knob(ui: &mut egui::Ui, glyph: &str, label: &str, high: f32, wide: f32, (fill, ink): (Color32, Color32)) -> (Rect, bool) {
+pub(super) fn knob(ui: &mut egui::Ui, glyph: &str, label: &str, high: f32, wide: f32, (fill, ink): (Color32, Color32)) -> (Rect, bool) {
     let (rect, r) = ui.allocate_exact_size(vec2(high * wide, high), Sense::click());
     let hot = theme::fade(ui.ctx(), r.id.with("hot"), r.hovered() || r.has_focus(), 0.12);
     let down = theme::fade(ui.ctx(), r.id.with("down"), r.is_pointer_button_down_on(), 0.07);
@@ -80,14 +81,129 @@ fn knob(ui: &mut egui::Ui, glyph: &str, label: &str, high: f32, wide: f32, (fill
     (rect, r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label).clicked())
 }
 
-const NIGHT: Color32 = Color32::from_rgb(0x12, 0x14, 0x16);
-const DOCK: Color32 = Color32::from_rgb(0x1E, 0x21, 0x25);
-const RED: Color32 = Color32::from_rgb(0xE5, 0x48, 0x4D);
-const GREEN: Color32 = Color32::from_rgb(0x2F, 0xA8, 0x5C);
+pub(super) const NIGHT: Color32 = Color32::from_rgb(0x12, 0x14, 0x16);
+pub(super) const DOCK: Color32 = Color32::from_rgb(0x1E, 0x21, 0x25);
+pub(super) const RED: Color32 = Color32::from_rgb(0xE5, 0x48, 0x4D);
+pub(super) const GREEN: Color32 = Color32::from_rgb(0x2F, 0xA8, 0x5C);
+
+pub(super) const GLASS: Color32 = Color32::from_rgb(0x34, 0x38, 0x3E);
+
+/// Whoever it is about, with rings around the face, which breathe while one waits.
+pub(super) fn big_face(ui: &mut egui::Ui, pics: &mut Pictures, core: &Core, id: &str, rect: Rect, (name, state): (&str, &str), wait: bool) {
+    let g = ui.painter().clone();
+    let at = Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + (rect.height() * 0.36).max(190.0)), Vec2::splat(136.0));
+    let time = ui.input(|i| i.time) as f32;
+    for i in 0..3 {
+        let breath = if wait { (time * 2.2 - i as f32 * 0.7).sin() * 0.5 + 0.5 } else { 0.0 };
+        g.circle_filled(at.center(), 68.0 + 24.0 * (i + 1) as f32 + 7.0 * breath, Color32::from_white_alpha(7 + (6.0 * breath) as u8));
+    }
+    if wait {
+        ui.ctx().request_repaint();
+    }
+    chat_face(ui, pics, core, id, at);
+    g.text(at.center_bottom() + vec2(0.0, 104.0), Align2::CENTER_CENTER, name, theme::semibold(28.0), Color32::WHITE);
+    g.text(at.center_bottom() + vec2(0.0, 138.0), Align2::CENTER_CENTER, state, FontId::proportional(16.0), Color32::from_white_alpha(170));
+}
+
+/// While it rings for me: (no, yes with or without the camera).
+pub(super) fn answer_ui(ui: &mut egui::Ui, rect: Rect, video: bool) -> (bool, Option<bool>) {
+    let g = ui.painter().clone();
+    let mut place = |x: f32, glyph: &str, label: &str, fill: Color32| {
+        let at = Rect::from_center_size(egui::pos2(rect.center().x + x, rect.bottom() - 104.0), Vec2::splat(72.0));
+        if fill == GREEN {
+            let t = (ui.input(|i| i.time) as f32 * 0.8).fract();
+            g.circle_filled(at.center(), 36.0 + 20.0 * t, theme::alpha(GREEN, (110.0 * (1.0 - t)) as u8));
+        }
+        g.text(at.center_bottom() + vec2(0.0, 22.0), Align2::CENTER_CENTER, label, FontId::proportional(14.0), Color32::from_white_alpha(210));
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(at));
+        knob(&mut ui, glyph, label, 72.0, 1.0, (fill, Color32::WHITE)).1
+    };
+    let mut take = None;
+    let end = place(if video { -130.0 } else { -84.0 }, icon::PHONE_DISCONNECT, tr("Decline"), RED);
+    if video && place(0.0, icon::VIDEO_CAMERA_SLASH, tr("No camera"), GLASS) {
+        take = Some(false);
+    }
+    if place(if video { 130.0 } else { 84.0 }, if video { icon::VIDEO_CAMERA } else { icon::PHONE }, tr("Answer"), GREEN) {
+        take = Some(video);
+    }
+    (end, take)
+}
+
+/// Above: who it is, over a picture, or that nobody listens in.
+pub(super) fn pill_ui(ui: &egui::Ui, rect: Rect, who: Option<(&str, &str)>) {
+    let g = ui.painter();
+    let lock = format!("{}  {}", icon::LOCK_SIMPLE, tr("End-to-end encrypted"));
+    let lock = g.layout_no_wrap(lock, FontId::proportional(12.5), Color32::from_white_alpha(170));
+    let who = who.map(|(name, state)| (g.layout_no_wrap(name.into(), theme::semibold(15.5), Color32::WHITE), g.layout_no_wrap(state.into(), FontId::proportional(14.5), Color32::from_white_alpha(190))));
+    let wide = who.as_ref().map_or(lock.size().x, |(n, s)| n.size().x + 12.0 + s.size().x) + 36.0;
+    let pill = Rect::from_center_size(rect.center_top() + vec2(0.0, 40.0), vec2(wide, 40.0));
+    g.rect_filled(pill, 20, theme::alpha(DOCK, 225));
+    if let Some((n, s)) = who {
+        let x = pill.left() + 18.0 + n.size().x + 12.0;
+        g.galley(egui::pos2(pill.left() + 18.0, pill.center().y - n.size().y / 2.0), n, Color32::WHITE);
+        g.galley(egui::pos2(x, pill.center().y - s.size().y / 2.0), s, Color32::WHITE);
+    } else {
+        g.galley(pill.center() - lock.size() / 2.0, lock, Color32::WHITE);
+    }
+}
+
+/// Where the bar with the buttons begins.
+pub(super) fn dock_top(rect: Rect) -> f32 {
+    rect.bottom() - 28.0 - 72.0
+}
+
+/// Everything in one bar. Which were pressed: microphone, camera, hang up.
+pub(super) fn dock_ui(ui: &mut egui::Ui, rect: Rect, muted: bool, camera: bool) -> [bool; 3] {
+    let dock = Rect::from_center_size(egui::pos2(rect.center().x, dock_top(rect) + 36.0), vec2(10.0 + 52.0 + 8.0 + 52.0 + 8.0 + 83.2 + 10.0, 72.0));
+    ui.painter().add(float().as_shape(dock, 36));
+    ui.painter().rect_filled(dock, 36, DOCK);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(dock.shrink(10.0)).layout(Layout::left_to_right(Align::Center)), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let look = |on: bool| if on { (Color32::WHITE, NIGHT) } else { (GLASS, Color32::WHITE) };
+        [
+            knob(ui, if muted { icon::MICROPHONE_SLASH } else { icon::MICROPHONE }, tr(if muted { "Mic on" } else { "Mic off" }), 52.0, 1.0, look(muted)).1,
+            knob(ui, if camera { icon::VIDEO_CAMERA } else { icon::VIDEO_CAMERA_SLASH }, tr("Camera"), 52.0, 1.0, look(camera)).1,
+            knob(ui, icon::PHONE_DISCONNECT, tr("Hang up"), 52.0, 1.6, (RED, Color32::WHITE)).1,
+        ]
+    })
+    .inner
+}
+
+/// The bar on top while the chats are used: (open it again, hang up).
+pub(super) fn bar_ui(ctx: &egui::Context, pics: &mut Pictures, core: &Core, id: &str, name: &str, state: &str) -> (bool, bool) {
+    egui::Area::new(egui::Id::unique("call_bar")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0.0, 86.0)).show(ctx, |ui| {
+        Frame::new().fill(DOCK).corner_radius(26).inner_margin(Margin { left: 8, right: 8, top: 6, bottom: 6 }).shadow(float()).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_height(40.0);
+                let (face, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                chat_face(ui, pics, core, id, face);
+                let text = RichText::new(name).font(theme::semibold(14.5)).color(Color32::WHITE);
+                let open = ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Open"));
+                ui.label(RichText::new(state).size(13.5).color(theme::mix(GREEN, Color32::WHITE, 0.35)));
+                ui.add_space(6.0);
+                (open.clicked(), knob(ui, icon::PHONE_DISCONNECT, tr("Hang up"), 36.0, 1.0, (RED, Color32::WHITE)).1)
+            })
+            .inner
+        })
+        .inner
+    })
+    .inner
+}
+
+/// My own picture; mirrored, as people know themselves.
+pub(super) fn my_film(ui: &mut egui::Ui, rect: Rect, t: &egui::TextureHandle) {
+    let size = t.resolution_vec2() * (208.0 / t.resolution_vec2().x);
+    // Beside the buttons, or above them where the window is narrow.
+    let bottom = if rect.width() > 860.0 { rect.bottom() - 28.0 } else { dock_top(rect) - 16.0 };
+    let at = Rect::from_min_size(egui::pos2(rect.right() - 28.0 - size.x, bottom - size.y), size);
+    let uv = Rect::from_min_max(egui::pos2(1.0, 0.0), egui::pos2(0.0, 1.0));
+    egui::Image::new(t).uv(uv).corner_radius(18).paint_at(ui, at);
+    ui.painter().rect_stroke(at, 18, egui::Stroke::new(1.5, Color32::from_white_alpha(60)), egui::StrokeKind::Inside);
+}
 
 impl Unlocked {
     pub fn calling(&self) -> bool {
-        self.c.core.call.is_some()
+        self.c.core.busy()
     }
 
     pub(super) fn start_call(&mut self, id: &str, video: bool) {
@@ -116,13 +232,9 @@ impl Unlocked {
         let ring = self.ring.as_mut()?;
         if let Some(s) = setup {
             let server = libwebrtc::peer_connection_factory::IceServer { urls: s.turn.urls, username: s.turn.user, password: s.turn.pass };
-            #[cfg(debug_assertions)]
-            let rtc = if std::env::var_os("GHOSTING_FAKE_CALL").is_some() { Rtc::fake(ctx.clone(), server, &s.key, s.offer) } else { Rtc::new(ctx.clone(), Some(server), &s.key, Mic::Device, s.offer) };
-            #[cfg(not(debug_assertions))]
-            let rtc = Rtc::new(ctx.clone(), Some(server), &s.key, Mic::Device, s.offer);
-            match rtc {
+            match Studio::open(ctx.clone()).and_then(|m| Ok((Rtc::new(&m, Some(server), &s.key, s.offer, ALONE)?, m))) {
                 Ok(r) => {
-                    r.mute(ring.muted);
+                    r.1.mute(ring.muted);
                     ring.rtc = Some(r);
                 }
                 Err(e) => {
@@ -141,7 +253,7 @@ impl Unlocked {
         if ring.tone.as_ref().map(|t| t.incoming) != want {
             ring.tone = want.and_then(Tone::start);
         }
-        if let Some(rtc) = &ring.rtc {
+        if let Some((rtc, _)) = &ring.rtc {
             let (sdp, up, failed, frame) = {
                 let mut s = rtc.state.lock().unwrap();
                 (s.sdp.take(), s.up, s.failed, s.frame.take())
@@ -176,8 +288,8 @@ impl Unlocked {
                 if f.width() > 1280 {
                     f = image::imageops::thumbnail(&f, 1280, 1280 * f.height() / f.width());
                 }
-                if let Some(rtc) = &ring.rtc {
-                    rtc.show(f.width(), f.height(), f.as_raw());
+                if let Some((_, studio)) = &ring.rtc {
+                    studio.show(f.width(), f.height(), f.as_raw());
                 }
                 paint(&mut ring.my_film, ctx, "my_film", egui::ColorImage::from_rgb([f.width() as usize, f.height() as usize], f.as_raw()));
             }
@@ -211,21 +323,8 @@ impl Unlocked {
         let whole = ctx.content_rect();
         let (mut end, mut take, mut camera) = (false, None, false);
         if ring.small && c.step != Step::Ringing {
-            egui::Area::new(egui::Id::unique("call_bar")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0.0, 86.0)).show(ctx, |ui| {
-                Frame::new().fill(DOCK).corner_radius(26).inner_margin(Margin { left: 8, right: 8, top: 6, bottom: 6 }).shadow(float()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.set_height(40.0);
-                        let (face, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-                        chat_face(ui, &mut self.pictures, &self.c.core, &c.peer, face);
-                        let text = RichText::new(&name).font(theme::semibold(14.5)).color(Color32::WHITE);
-                        let open = ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Open"));
-                        ring.small = !open.clicked();
-                        ui.label(RichText::new(&state).size(13.5).color(theme::mix(GREEN, Color32::WHITE, 0.35)));
-                        ui.add_space(6.0);
-                        end = knob(ui, icon::PHONE_DISCONNECT, tr("Hang up"), 36.0, 1.0, (RED, Color32::WHITE)).1;
-                    });
-                });
-            });
+            let (open, stop) = bar_ui(ctx, &mut self.pictures, &self.c.core, &c.peer, &name, &state);
+            (ring.small, end) = (!open, stop);
         } else {
             egui::Area::new(egui::Id::unique("call")).order(egui::Order::Foreground).fixed_pos(whole.min).show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(whole.size(), Sense::click_and_drag()); // nothing below gets the clicks
@@ -245,89 +344,30 @@ impl Unlocked {
                     let size = t.resolution_vec2();
                     egui::Image::new(t).paint_at(ui, Rect::from_center_size(rect.center(), size * (rect.width() / size.x).min(rect.height() / size.y)));
                 } else {
-                    let at = Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + (rect.height() * 0.36).max(190.0)), Vec2::splat(136.0));
-                    // Rings around the face, which breathe while it rings.
                     let wait = matches!(c.step, Step::Ringing | Step::Calling(_) | Step::Connecting);
-                    let time = ui.input(|i| i.time) as f32;
-                    for i in 0..3 {
-                        let breath = if wait { (time * 2.2 - i as f32 * 0.7).sin() * 0.5 + 0.5 } else { 0.0 };
-                        g.circle_filled(at.center(), 68.0 + 24.0 * (i + 1) as f32 + 7.0 * breath, Color32::from_white_alpha(7 + (6.0 * breath) as u8));
-                    }
-                    if wait {
-                        ctx.request_repaint();
-                    }
-                    chat_face(ui, &mut self.pictures, &self.c.core, &c.peer, at);
-                    g.text(at.center_bottom() + vec2(0.0, 104.0), Align2::CENTER_CENTER, &name, theme::semibold(28.0), Color32::WHITE);
-                    g.text(at.center_bottom() + vec2(0.0, 138.0), Align2::CENTER_CENTER, &state, FontId::proportional(16.0), Color32::from_white_alpha(170));
+                    big_face(ui, &mut self.pictures, &self.c.core, &c.peer, rect, (&name, &state), wait);
                 }
-                let low = rect.bottom() - 28.0 - 72.0;
                 if let Some(t) = &ring.my_film {
-                    let size = t.resolution_vec2() * (208.0 / t.resolution_vec2().x);
-                    // Beside the buttons, or above them where the window is narrow.
-                    let bottom = if rect.width() > 860.0 { rect.bottom() - 28.0 } else { low - 16.0 };
-                    let at = Rect::from_min_size(egui::pos2(rect.right() - 28.0 - size.x, bottom - size.y), size);
-                    // Mirrored, as people know themselves.
-                    let uv = Rect::from_min_max(egui::pos2(1.0, 0.0), egui::pos2(0.0, 1.0));
-                    egui::Image::new(t).uv(uv).corner_radius(18).paint_at(ui, at);
-                    g.rect_stroke(at, 18, egui::Stroke::new(1.5, Color32::from_white_alpha(60)), egui::StrokeKind::Inside);
+                    my_film(ui, rect, t);
                 }
                 if shown < 0.02 {
                     return;
                 }
                 ui.multiply_opacity(shown);
-                let g = ui.painter().clone();
-                let glass = Color32::from_rgb(0x34, 0x38, 0x3E);
-                // Above: back to the chats, who it is over a picture, and that nobody listens in.
-                let lock = format!("{}  {}", icon::LOCK_SIMPLE, tr("End-to-end encrypted"));
-                let lock = g.layout_no_wrap(lock, FontId::proportional(12.5), Color32::from_white_alpha(170));
-                let who = film.map(|_| (g.layout_no_wrap(name.clone(), theme::semibold(15.5), Color32::WHITE), g.layout_no_wrap(state.clone(), FontId::proportional(14.5), Color32::from_white_alpha(190))));
-                let wide = who.as_ref().map_or(lock.size().x, |(n, s)| n.size().x + 12.0 + s.size().x) + 36.0;
-                let pill = Rect::from_center_size(rect.center_top() + vec2(0.0, 40.0), vec2(wide, 40.0));
-                g.rect_filled(pill, 20, theme::alpha(DOCK, 225));
-                if let Some((n, s)) = who {
-                    let x = pill.left() + 18.0 + n.size().x + 12.0;
-                    g.galley(egui::pos2(pill.left() + 18.0, pill.center().y - n.size().y / 2.0), n, Color32::WHITE);
-                    g.galley(egui::pos2(x, pill.center().y - s.size().y / 2.0), s, Color32::WHITE);
-                } else {
-                    g.galley(pill.center() - lock.size() / 2.0, lock, Color32::WHITE);
-                }
+                pill_ui(ui, rect, film.map(|_| (name.as_str(), state.as_str())));
                 if ringing {
-                    let mut place = |x: f32, glyph: &str, label: &str, fill: Color32| {
-                        let at = Rect::from_center_size(egui::pos2(rect.center().x + x, rect.bottom() - 104.0), Vec2::splat(72.0));
-                        if fill == GREEN {
-                            let t = (ui.input(|i| i.time) as f32 * 0.8).fract();
-                            g.circle_filled(at.center(), 36.0 + 20.0 * t, theme::alpha(GREEN, (110.0 * (1.0 - t)) as u8));
-                        }
-                        g.text(at.center_bottom() + vec2(0.0, 22.0), Align2::CENTER_CENTER, label, FontId::proportional(14.0), Color32::from_white_alpha(210));
-                        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(at));
-                        knob(&mut ui, glyph, label, 72.0, 1.0, (fill, Color32::WHITE)).1
-                    };
-                    end = place(if c.video { -130.0 } else { -84.0 }, icon::PHONE_DISCONNECT, tr("Decline"), RED);
-                    if c.video && place(0.0, icon::VIDEO_CAMERA_SLASH, tr("No camera"), glass) {
-                        take = Some(false);
-                    }
-                    if place(if c.video { 130.0 } else { 84.0 }, if c.video { icon::VIDEO_CAMERA } else { icon::PHONE }, tr("Answer"), GREEN) {
-                        take = Some(c.video);
-                    }
+                    (end, take) = answer_ui(ui, rect, c.video);
                     return;
                 }
-                // Below: everything in one bar.
-                let dock = Rect::from_center_size(egui::pos2(rect.center().x, low + 36.0), vec2(10.0 + 52.0 + 8.0 + 52.0 + 8.0 + 83.2 + 10.0, 72.0));
-                g.add(float().as_shape(dock, 36));
-                g.rect_filled(dock, 36, DOCK);
-                ui.scope_builder(egui::UiBuilder::new().max_rect(dock.shrink(10.0)).layout(Layout::left_to_right(Align::Center)), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let look = |on: bool| if on { (Color32::WHITE, NIGHT) } else { (glass, Color32::WHITE) };
-                    if knob(ui, if ring.muted { icon::MICROPHONE_SLASH } else { icon::MICROPHONE }, tr(if ring.muted { "Mic on" } else { "Mic off" }), 52.0, 1.0, look(ring.muted)).1 {
-                        ring.muted = !ring.muted;
-                        if let Some(r) = &ring.rtc {
-                            r.mute(ring.muted);
-                        }
+                let (mute, stop);
+                [mute, camera, stop] = dock_ui(ui, rect, ring.muted, ring.camera.is_some());
+                end = stop;
+                if mute {
+                    ring.muted = !ring.muted;
+                    if let Some((_, studio)) = &ring.rtc {
+                        studio.mute(ring.muted);
                     }
-                    let on = ring.camera.is_some();
-                    camera = knob(ui, if on { icon::VIDEO_CAMERA } else { icon::VIDEO_CAMERA_SLASH }, tr("Camera"), 52.0, 1.0, look(on)).1;
-                    end = knob(ui, icon::PHONE_DISCONNECT, tr("Hang up"), 52.0, 1.6, (RED, Color32::WHITE)).1;
-                });
+                }
                 let r = Rect::from_min_size(rect.min + vec2(20.0, 20.0), Vec2::splat(40.0));
                 ring.small = knob(&mut ui.new_child(egui::UiBuilder::new().max_rect(r)), icon::CARET_DOWN, tr("Minimize"), 40.0, 1.0, (DOCK, Color32::WHITE)).1;
             });
