@@ -2688,7 +2688,7 @@ mod tests {
         // The fourth comes in later; there is no place for a fifth.
         d.start_room(&gid, false).unwrap();
         meet(&mut r, &mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
-        assert!([&a, &b, &c, &d].iter().all(|x| live(x).len() == 3));
+        assert!([&a, &b, &c, &d].iter().all(|x| live(x).len() == 3) && e.room.is_none(), "it doesn't ring on");
         assert!(e.start_room(&gid, false).is_err());
         // Not even if its app doesn't care; and nobody outside the group gets a word in.
         let id = a.room.as_ref().unwrap().id.clone();
@@ -3219,6 +3219,12 @@ mod tests {
         words.extend(ids);
         let mut d = Dice(0xD1B5_4A32_D192_ED03);
         for _ in 0..rounds(1500) {
+            match d.up_to(20) {
+                0 => b.take_room(true),
+                1 => b.end_room(),
+                2 => drop(b.start_room(&gid, false)),
+                _ => {}
+            }
             let n = d.of(&[0u64, 1, now(), u64::MAX, i64::MAX as u64]);
             let mut w = || d.of(&words);
             let group = serde_json::json!({ "id": w(), "name": w(), "members": [w(), w(), w()], "admin": w(), "rev": n, "session_key": w() });
@@ -3234,6 +3240,10 @@ mod tests {
                 serde_json::json!({ "Provision": { "contacts": [], "groups": [group] } }),
                 serde_json::json!({ "Receipt": { "ids": [w(), w()] } }),
                 serde_json::json!({ "DeviceNames": { (w()): w() } }),
+                serde_json::json!({ "Room": { "group": gid, "id": w(), "part": { "Here": { "seat": w(), "video": true, "camera": true, "live": n == 1 } } } }),
+                serde_json::json!({ "Room": { "group": w(), "id": w(), "part": { "Left": { "seat": w(), "others": [w(), w()] } } } }),
+                serde_json::json!({ "Room": { "group": gid, "id": w(), "part": { "Offer": { "link": w(), "seat": w(), "to": w(), "sdp": w(), "key": w(), "camera": true } } } }),
+                serde_json::json!({ "Room": { "group": gid, "id": w(), "part": { "Answer": { "link": w(), "sdp": w(), "camera": true } } } }),
             ];
             let (id, to, reply, g) = (w(), w(), w(), w());
             let body = d.of(&bodies);

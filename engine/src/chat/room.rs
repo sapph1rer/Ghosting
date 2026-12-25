@@ -225,6 +225,9 @@ impl Core {
                 } else if let Some(r) = self.room.as_mut().filter(|r| r.ringing && r.chat == group) {
                     if let Some(k) = self.chats.get(&group).and_then(|c| c.room.as_ref()) {
                         r.id = k.id.clone();
+                        if k.who.len() >= MOST {
+                            self.close_room("Missed call"); // no place left for me
+                        }
                     }
                 } else if news && !self.chats[&group].muted {
                     if old || self.v2.proxy.is_some() || self.call.is_some() || self.room.is_some() {

@@ -1,6 +1,6 @@
 //! UniFFI bridge for the Android app. All crypto stays in `engine`; Kotlin only draws.
-use engine::chat::{self, Core, FileState, MsgBody, State, Step};
-use engine::client::{pack, Client, Reader};
+use engine::chat::{self, Core, FileState, LinkStep, MsgBody, State, Step};
+use engine::client::{pack, CallSetup, Client, Reader};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -65,6 +65,9 @@ pub struct ChatView {
     pub mentioned: bool,
     /// How this chat looks here ("" = like the others).
     pub theme: String,
+    /// Names of those who are in this group's call right now.
+    pub in_call: Vec<String>,
+    pub video_call: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -152,6 +155,45 @@ pub struct CallSetupView {
     pub pass: String,
     pub key: Vec<u8>,
     pub offer: Option<String>,
+}
+
+/// A call in a group.
+#[derive(uniffi::Record)]
+pub struct RoomView {
+    pub id: String,
+    pub chat: String,
+    pub name: String,
+    pub photo: Option<String>,
+    /// Who made it ring.
+    pub from: String,
+    pub video: bool,
+    pub ringing: bool,
+    /// When I first heard someone; none: not yet.
+    pub since: Option<u64>,
+    pub people: Vec<RoomPerson>,
+}
+
+/// One of the others in it. `link`: the connection between us; a new one has a new name.
+#[derive(uniffi::Record)]
+pub struct RoomPerson {
+    pub id: String,
+    pub name: String,
+    pub photo: Option<String>,
+    pub link: String,
+    pub live: bool,
+    pub camera: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct LinkSetupView {
+    pub link: String,
+    pub setup: CallSetupView,
+}
+
+#[derive(uniffi::Record)]
+pub struct LinkAnswer {
+    pub link: String,
+    pub sdp: String,
 }
 
 #[derive(uniffi::Enum)]
@@ -336,6 +378,10 @@ fn read_fd(fd: i32) -> R<Vec<u8>> {
 
 fn person(core: &Core, id: &str) -> PersonView {
     PersonView { name: core.title(id), photo: core.photo_tag(id).map(Into::into), id: id.into() }
+}
+
+fn setup_view(s: CallSetup) -> CallSetupView {
+    CallSetupView { urls: s.turn.urls, user: s.turn.user, pass: s.turn.pass, key: s.key, offer: s.offer }
 }
 
 /// The kind of a message and the words that stand for it.
@@ -783,6 +829,8 @@ impl Ghost {
                     typing: core.typing(id).iter().map(|a| core.name_of(a)).collect(),
                     mentioned: ch.mentioned,
                     theme: ch.theme.clone(),
+                    in_call: c.core.room_in(id).map(|k| k.who.keys().map(|a| c.core.name_of(a)).collect()).unwrap_or_default(),
+                    video_call: c.core.room_in(id).is_some_and(|k| k.video),
                 }
             })
             .collect();
@@ -970,8 +1018,7 @@ impl Ghost {
 
     /// Once per call, when there is everything to begin with sound and picture.
     pub fn call_setup(&self) -> Option<CallSetupView> {
-        let s = self.c().call_setup()?;
-        Some(CallSetupView { urls: s.turn.urls, user: s.turn.user, pass: s.turn.pass, key: s.key, offer: s.offer })
+        Some(setup_view(self.c().call_setup()?))
     }
 
     pub fn call_sdp(&self, sdp: String) {
@@ -993,6 +1040,61 @@ impl Ghost {
 
     pub fn call_camera(&self, on: bool) {
         self.c().core.call_camera(on);
+    }
+
+    /// The call in a group that I am in, or that rings.
+    pub fn room(&self) -> Option<RoomView> {
+        let c = self.c();
+        let r = c.core.room.as_ref()?;
+        let g = person(&c.core, &r.chat);
+        let people = r.links.iter().map(|(a, l)| {
+            let p = person(&c.core, a);
+            RoomPerson { id: p.id, name: p.name, photo: p.photo, link: l.id.clone(), live: l.step == LinkStep::Live, camera: l.their_camera }
+        });
+        Some(RoomView { id: r.id.clone(), chat: g.id, name: g.name, photo: g.photo, from: c.core.name_of(&r.from), video: r.video, ringing: r.ringing, since: r.live, people: people.collect() })
+    }
+
+    /// Begins a call, or goes into the one that is there.
+    pub fn start_room(&self, chat: String, video: bool) -> R<()> {
+        Ok(self.c().core.start_room(&chat, video)?)
+    }
+
+    pub fn take_room(&self, video: bool) {
+        self.c().core.take_room(video);
+    }
+
+    /// Go, or refuse to come.
+    pub fn end_room(&self) {
+        self.c().core.end_room();
+    }
+
+    /// The next connection there is everything for; each once.
+    pub fn room_setup(&self) -> Option<LinkSetupView> {
+        let s = self.c().room_setup()?;
+        Some(LinkSetupView { link: s.link, setup: setup_view(s.setup) })
+    }
+
+    pub fn room_sdp(&self, link: String, sdp: String) {
+        self.c().core.room_sdp(&link, sdp);
+    }
+
+    /// Their halves of what I offered; each once.
+    pub fn room_answers(&self) -> Vec<LinkAnswer> {
+        let mut c = self.c();
+        let links = c.core.room.iter_mut().flat_map(|r| r.links.values_mut());
+        links.filter(|l| l.out).filter_map(|l| Some(LinkAnswer { sdp: l.theirs.take()?, link: l.id.clone() })).collect()
+    }
+
+    pub fn room_live(&self, link: String) {
+        self.c().core.room_live(&link);
+    }
+
+    pub fn room_failed(&self, link: String) {
+        self.c().core.room_failed(&link);
+    }
+
+    pub fn room_camera(&self, on: bool) {
+        self.c().core.room_camera(on);
     }
 
     pub fn set_muted(&self, chat: String, on: bool) {

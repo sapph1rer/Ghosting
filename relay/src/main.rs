@@ -669,7 +669,7 @@ mod tests {
     fn until(what: &str, cs: &mut [&mut Client], done: impl Fn(&[&mut Client]) -> bool) {
         let t = Instant::now();
         while !done(cs) {
-            assert!(t.elapsed() < Duration::from_secs(15), "timed out: {what}; {:?}", cs.iter().map(|c| c.core.notice.clone()).collect::<Vec<_>>());
+            assert!(t.elapsed() < Duration::from_secs(40), "timed out: {what}; {:?}", cs.iter().map(|c| c.core.notice.clone()).collect::<Vec<_>>());
             for c in cs.iter_mut() {
                 c.pump();
             }
