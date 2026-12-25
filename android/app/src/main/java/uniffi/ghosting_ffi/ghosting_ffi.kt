@@ -1030,6 +1030,26 @@ internal open class UniffiVTableCallbackInterfaceProgress(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1135,6 +1155,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_end_call(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_end_room(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_fetch(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`msg`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_file_data(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`msg`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1205,6 +1227,20 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_revoke_device(`ptr`: Pointer,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_room(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_room_answers(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_room_camera(`ptr`: Pointer,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_room_failed(`ptr`: Pointer,`link`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_room_live(`ptr`: Pointer,`link`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_room_sdp(`ptr`: Pointer,`link`: RustBuffer.ByValue,`sdp`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_room_setup(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_search(`ptr`: Pointer,`query`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_see_story(`ptr`: Pointer,`id`: RustBuffer.ByValue,`emoji`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1261,6 +1297,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_start_call(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`video`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_start_room(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`video`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_stories(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_story_fd(`ptr`: Pointer,`name`: RustBuffer.ByValue,`fd`: Int,uniffi_out_err: UniffiRustCallStatus, 
@@ -1283,6 +1321,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_take_notice(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_take_room(`ptr`: Pointer,`video`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_voice_millis(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`msg`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_vote(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`poll`: RustBuffer.ByValue,`choices`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1545,6 +1585,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_end_call(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_end_room(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_fetch(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_file_data(
@@ -1615,6 +1657,20 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_revoke_device(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_room(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_room_answers(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_room_camera(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_room_failed(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_room_live(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_room_sdp(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_room_setup(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_search(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_see_story(
@@ -1671,6 +1727,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_start_call(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_start_room(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_stories(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_story_fd(
@@ -1692,6 +1750,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_checksum_method_ghost_take_later(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_take_notice(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_take_room(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_voice_millis(
     ): Short
@@ -1884,6 +1944,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_end_call() != 54833.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_end_room() != 63088.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_fetch() != 60784.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1989,6 +2052,27 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_revoke_device() != 35274.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_room() != 54560.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_room_answers() != 62438.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_room_camera() != 42810.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_room_failed() != 52314.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_room_live() != 241.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_room_sdp() != 57399.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_room_setup() != 57344.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_search() != 37380.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2073,6 +2157,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_start_call() != 33157.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_start_room() != 45559.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_stories() != 22104.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2104,6 +2191,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_take_notice() != 1733.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_take_room() != 38156.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_voice_millis() != 33878.toShort()) {
@@ -2926,6 +3016,11 @@ public interface GhostInterface {
     fun `endCall`()
     
     /**
+     * Go, or refuse to come.
+     */
+    fun `endRoom`()
+    
+    /**
      * Download a big file now.
      */
     fun `fetch`(`chat`: kotlin.String, `msg`: kotlin.String)
@@ -3031,6 +3126,29 @@ public interface GhostInterface {
     
     fun `revokeDevice`(`id`: kotlin.String)
     
+    /**
+     * The call in a group that I am in, or that rings.
+     */
+    fun `room`(): RoomView?
+    
+    /**
+     * Their halves of what I offered; each once.
+     */
+    fun `roomAnswers`(): List<LinkAnswer>
+    
+    fun `roomCamera`(`on`: kotlin.Boolean)
+    
+    fun `roomFailed`(`link`: kotlin.String)
+    
+    fun `roomLive`(`link`: kotlin.String)
+    
+    fun `roomSdp`(`link`: kotlin.String, `sdp`: kotlin.String)
+    
+    /**
+     * The next connection there is everything for; each once.
+     */
+    fun `roomSetup`(): LinkSetupView?
+    
     fun `search`(`query`: kotlin.String): List<HitView>
     
     fun `seeStory`(`id`: kotlin.String, `emoji`: kotlin.String)
@@ -3117,6 +3235,11 @@ public interface GhostInterface {
     
     fun `startCall`(`chat`: kotlin.String, `video`: kotlin.Boolean)
     
+    /**
+     * Begins a call, or goes into the one that is there.
+     */
+    fun `startRoom`(`chat`: kotlin.String, `video`: kotlin.Boolean)
+    
     fun `stories`(): List<StoriesView>
     
     fun `storyFd`(`name`: kotlin.String, `fd`: kotlin.Int)
@@ -3153,6 +3276,8 @@ public interface GhostInterface {
     fun `takeLater`(`id`: kotlin.String, `now`: kotlin.Boolean)
     
     fun `takeNotice`(): kotlin.String?
+    
+    fun `takeRoom`(`video`: kotlin.Boolean)
     
     /**
      * How long a voice message is, in milliseconds.
@@ -3650,6 +3775,20 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
 
     
     /**
+     * Go, or refuse to come.
+     */override fun `endRoom`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_end_room(
+        it, _status)
+}
+    }
+    
+    
+
+    
+    /**
      * Download a big file now.
      */override fun `fetch`(`chat`: kotlin.String, `msg`: kotlin.String)
         = 
@@ -4104,6 +4243,95 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     
     
 
+    
+    /**
+     * The call in a group that I am in, or that rings.
+     */override fun `room`(): RoomView? {
+            return FfiConverterOptionalTypeRoomView.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_room(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Their halves of what I offered; each once.
+     */override fun `roomAnswers`(): List<LinkAnswer> {
+            return FfiConverterSequenceTypeLinkAnswer.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_room_answers(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `roomCamera`(`on`: kotlin.Boolean)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_room_camera(
+        it, FfiConverterBoolean.lower(`on`),_status)
+}
+    }
+    
+    
+
+    override fun `roomFailed`(`link`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_room_failed(
+        it, FfiConverterString.lower(`link`),_status)
+}
+    }
+    
+    
+
+    override fun `roomLive`(`link`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_room_live(
+        it, FfiConverterString.lower(`link`),_status)
+}
+    }
+    
+    
+
+    override fun `roomSdp`(`link`: kotlin.String, `sdp`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_room_sdp(
+        it, FfiConverterString.lower(`link`),FfiConverterString.lower(`sdp`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The next connection there is everything for; each once.
+     */override fun `roomSetup`(): LinkSetupView? {
+            return FfiConverterOptionalTypeLinkSetupView.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_room_setup(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
     override fun `search`(`query`: kotlin.String): List<HitView> {
             return FfiConverterSequenceTypeHitView.lift(
     callWithPointer {
@@ -4455,6 +4683,21 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     
     
 
+    
+    /**
+     * Begins a call, or goes into the one that is there.
+     */
+    @Throws(GhostException::class)override fun `startRoom`(`chat`: kotlin.String, `video`: kotlin.Boolean)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(GhostException) { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_start_room(
+        it, FfiConverterString.lower(`chat`),FfiConverterBoolean.lower(`video`),_status)
+}
+    }
+    
+    
+
     override fun `stories`(): List<StoriesView> {
             return FfiConverterSequenceTypeStoriesView.lift(
     callWithPointer {
@@ -4598,6 +4841,17 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     }
     )
     }
+    
+
+    override fun `takeRoom`(`video`: kotlin.Boolean)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_take_room(
+        it, FfiConverterBoolean.lower(`video`),_status)
+}
+    }
+    
     
 
     
@@ -5225,7 +5479,12 @@ data class ChatView (
     /**
      * How this chat looks here ("" = like the others).
      */
-    var `theme`: kotlin.String
+    var `theme`: kotlin.String, 
+    /**
+     * Names of those who are in this group's call right now.
+     */
+    var `inCall`: List<kotlin.String>, 
+    var `videoCall`: kotlin.Boolean
 ) {
     
     companion object
@@ -5263,6 +5522,8 @@ public object FfiConverterTypeChatView: FfiConverterRustBuffer<ChatView> {
             FfiConverterSequenceString.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -5292,7 +5553,9 @@ public object FfiConverterTypeChatView: FfiConverterRustBuffer<ChatView> {
             FfiConverterBoolean.allocationSize(value.`selfNamed`) +
             FfiConverterSequenceString.allocationSize(value.`typing`) +
             FfiConverterBoolean.allocationSize(value.`mentioned`) +
-            FfiConverterString.allocationSize(value.`theme`)
+            FfiConverterString.allocationSize(value.`theme`) +
+            FfiConverterSequenceString.allocationSize(value.`inCall`) +
+            FfiConverterBoolean.allocationSize(value.`videoCall`)
     )
 
     override fun write(value: ChatView, buf: ByteBuffer) {
@@ -5322,6 +5585,8 @@ public object FfiConverterTypeChatView: FfiConverterRustBuffer<ChatView> {
             FfiConverterSequenceString.write(value.`typing`, buf)
             FfiConverterBoolean.write(value.`mentioned`, buf)
             FfiConverterString.write(value.`theme`, buf)
+            FfiConverterSequenceString.write(value.`inCall`, buf)
+            FfiConverterBoolean.write(value.`videoCall`, buf)
     }
 }
 
@@ -5470,6 +5735,70 @@ public object FfiConverterTypeLaterView: FfiConverterRustBuffer<LaterView> {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterULong.write(value.`at`, buf)
             FfiConverterString.write(value.`text`, buf)
+    }
+}
+
+
+
+data class LinkAnswer (
+    var `link`: kotlin.String, 
+    var `sdp`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLinkAnswer: FfiConverterRustBuffer<LinkAnswer> {
+    override fun read(buf: ByteBuffer): LinkAnswer {
+        return LinkAnswer(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LinkAnswer) = (
+            FfiConverterString.allocationSize(value.`link`) +
+            FfiConverterString.allocationSize(value.`sdp`)
+    )
+
+    override fun write(value: LinkAnswer, buf: ByteBuffer) {
+            FfiConverterString.write(value.`link`, buf)
+            FfiConverterString.write(value.`sdp`, buf)
+    }
+}
+
+
+
+data class LinkSetupView (
+    var `link`: kotlin.String, 
+    var `setup`: CallSetupView
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLinkSetupView: FfiConverterRustBuffer<LinkSetupView> {
+    override fun read(buf: ByteBuffer): LinkSetupView {
+        return LinkSetupView(
+            FfiConverterString.read(buf),
+            FfiConverterTypeCallSetupView.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LinkSetupView) = (
+            FfiConverterString.allocationSize(value.`link`) +
+            FfiConverterTypeCallSetupView.allocationSize(value.`setup`)
+    )
+
+    override fun write(value: LinkSetupView, buf: ByteBuffer) {
+            FfiConverterString.write(value.`link`, buf)
+            FfiConverterTypeCallSetupView.write(value.`setup`, buf)
     }
 }
 
@@ -5860,6 +6189,126 @@ public object FfiConverterTypeReactionView: FfiConverterRustBuffer<ReactionView>
             FfiConverterString.write(value.`emoji`, buf)
             FfiConverterUInt.write(value.`count`, buf)
             FfiConverterBoolean.write(value.`mine`, buf)
+    }
+}
+
+
+
+/**
+ * One of the others in it. `link`: the connection between us; a new one has a new name.
+ */
+data class RoomPerson (
+    var `id`: kotlin.String, 
+    var `name`: kotlin.String, 
+    var `photo`: kotlin.String?, 
+    var `link`: kotlin.String, 
+    var `live`: kotlin.Boolean, 
+    var `camera`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRoomPerson: FfiConverterRustBuffer<RoomPerson> {
+    override fun read(buf: ByteBuffer): RoomPerson {
+        return RoomPerson(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RoomPerson) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterOptionalString.allocationSize(value.`photo`) +
+            FfiConverterString.allocationSize(value.`link`) +
+            FfiConverterBoolean.allocationSize(value.`live`) +
+            FfiConverterBoolean.allocationSize(value.`camera`)
+    )
+
+    override fun write(value: RoomPerson, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterOptionalString.write(value.`photo`, buf)
+            FfiConverterString.write(value.`link`, buf)
+            FfiConverterBoolean.write(value.`live`, buf)
+            FfiConverterBoolean.write(value.`camera`, buf)
+    }
+}
+
+
+
+/**
+ * A call in a group.
+ */
+data class RoomView (
+    var `id`: kotlin.String, 
+    var `chat`: kotlin.String, 
+    var `name`: kotlin.String, 
+    var `photo`: kotlin.String?, 
+    /**
+     * Who made it ring.
+     */
+    var `from`: kotlin.String, 
+    var `video`: kotlin.Boolean, 
+    var `ringing`: kotlin.Boolean, 
+    /**
+     * When I first heard someone; none: not yet.
+     */
+    var `since`: kotlin.ULong?, 
+    var `people`: List<RoomPerson>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRoomView: FfiConverterRustBuffer<RoomView> {
+    override fun read(buf: ByteBuffer): RoomView {
+        return RoomView(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterSequenceTypeRoomPerson.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RoomView) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`chat`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterOptionalString.allocationSize(value.`photo`) +
+            FfiConverterString.allocationSize(value.`from`) +
+            FfiConverterBoolean.allocationSize(value.`video`) +
+            FfiConverterBoolean.allocationSize(value.`ringing`) +
+            FfiConverterOptionalULong.allocationSize(value.`since`) +
+            FfiConverterSequenceTypeRoomPerson.allocationSize(value.`people`)
+    )
+
+    override fun write(value: RoomView, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`chat`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterOptionalString.write(value.`photo`, buf)
+            FfiConverterString.write(value.`from`, buf)
+            FfiConverterBoolean.write(value.`video`, buf)
+            FfiConverterBoolean.write(value.`ringing`, buf)
+            FfiConverterOptionalULong.write(value.`since`, buf)
+            FfiConverterSequenceTypeRoomPerson.write(value.`people`, buf)
     }
 }
 
@@ -6541,6 +6990,38 @@ public object FfiConverterOptionalTypeCallView: FfiConverterRustBuffer<CallView?
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeLinkSetupView: FfiConverterRustBuffer<LinkSetupView?> {
+    override fun read(buf: ByteBuffer): LinkSetupView? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeLinkSetupView.read(buf)
+    }
+
+    override fun allocationSize(value: LinkSetupView?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeLinkSetupView.allocationSize(value)
+        }
+    }
+
+    override fun write(value: LinkSetupView?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeLinkSetupView.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypePollView: FfiConverterRustBuffer<PollView?> {
     override fun read(buf: ByteBuffer): PollView? {
         if (buf.get().toInt() == 0) {
@@ -6563,6 +7044,38 @@ public object FfiConverterOptionalTypePollView: FfiConverterRustBuffer<PollView?
         } else {
             buf.put(1)
             FfiConverterTypePollView.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeRoomView: FfiConverterRustBuffer<RoomView?> {
+    override fun read(buf: ByteBuffer): RoomView? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeRoomView.read(buf)
+    }
+
+    override fun allocationSize(value: RoomView?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeRoomView.allocationSize(value)
+        }
+    }
+
+    override fun write(value: RoomView?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeRoomView.write(value, buf)
         }
     }
 }
@@ -6805,6 +7318,34 @@ public object FfiConverterSequenceTypeLaterView: FfiConverterRustBuffer<List<Lat
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeLinkAnswer: FfiConverterRustBuffer<List<LinkAnswer>> {
+    override fun read(buf: ByteBuffer): List<LinkAnswer> {
+        val len = buf.getInt()
+        return List<LinkAnswer>(len) {
+            FfiConverterTypeLinkAnswer.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<LinkAnswer>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeLinkAnswer.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<LinkAnswer>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeLinkAnswer.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeLinkView: FfiConverterRustBuffer<List<LinkView>> {
     override fun read(buf: ByteBuffer): List<LinkView> {
         val len = buf.getInt()
@@ -6963,6 +7504,34 @@ public object FfiConverterSequenceTypeReactionView: FfiConverterRustBuffer<List<
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeReactionView.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeRoomPerson: FfiConverterRustBuffer<List<RoomPerson>> {
+    override fun read(buf: ByteBuffer): List<RoomPerson> {
+        val len = buf.getInt()
+        return List<RoomPerson>(len) {
+            FfiConverterTypeRoomPerson.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<RoomPerson>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeRoomPerson.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<RoomPerson>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeRoomPerson.write(it, buf)
         }
     }
 }

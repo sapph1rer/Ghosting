@@ -58,6 +58,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -80,6 +81,8 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -91,6 +94,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -102,6 +106,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -151,10 +156,15 @@ import org.webrtc.audio.JavaAudioDeviceModule
 import uniffi.ghosting_ffi.CallSetupView
 import uniffi.ghosting_ffi.CallStep
 import uniffi.ghosting_ffi.CallView
+import uniffi.ghosting_ffi.ChatView
 import uniffi.ghosting_ffi.Ghost
+import uniffi.ghosting_ffi.RoomPerson
+import uniffi.ghosting_ffi.RoomView
 
 private const val TAG = "Call"
-private const val MAX_BITRATE = 1_500_000
+private const val ALONE = 1_500_000
+/** In a group everyone sends to each of the others. */
+private const val AMONG = 600_000
 private val RED = Color(0xFFE5484D)
 private val GREEN = Color(0xFF2FA85C)
 private val NIGHT = Color(0xFF17191C)
@@ -167,28 +177,20 @@ private fun even(sdp: String): String {
     return sdp.lines().joinToString("\r\n") { if (it.startsWith(opus) && "cbr=1" !in it) "$it;cbr=1" else it }
 }
 
-/**
- * The sound and picture of a call, the same way as desktop/src/rtc.rs: everything goes through our TURN server, so the
- * other side never learns this phone's address, and every frame is encrypted once more with a key from the chat.
- */
-class Rtc(private val ctx: Context, s: CallSetupView, private val onSdp: (String) -> Unit, private val onUp: () -> Unit, private val onFail: () -> Unit) {
+/** The microphone, the camera and the speaker, for every connection of a call; see desktop/src/rtc.rs. */
+class Studio(private val ctx: Context, private val group: Boolean) {
     private val main = Handler(Looper.getMainLooper())
     val egl: EglBase = EglBase.create()
     private val adm = JavaAudioDeviceModule.builder(ctx).createAudioDeviceModule()
-    private val factory: PeerConnectionFactory
-    private val pc: PeerConnection
-    private val cryptors = mutableListOf<FrameCryptor>()
+    val factory: PeerConnectionFactory
     private val audio: AudioSource
-    private val mic: AudioTrack
+    val mic: AudioTrack
     private val source: org.webrtc.VideoSource
     val mine: VideoTrack
-    var theirs by mutableStateOf<VideoTrack?>(null)
-        private set
     private val texture = SurfaceTextureHelper.create("camera", egl.eglBaseContext)
     private var camera: CameraVideoCapturer? = null
     var front by mutableStateOf(true)
         private set
-    private var sent = false
     private var closed = false
 
     init {
@@ -196,6 +198,67 @@ class Rtc(private val ctx: Context, s: CallSetupView, private val onSdp: (String
         factory = PeerConnectionFactory.builder().setAudioDeviceModule(adm)
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, false))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext)).createPeerConnectionFactory()
+        audio = factory.createAudioSource(MediaConstraints())
+        mic = factory.createAudioTrack("mic", audio)
+        source = factory.createVideoSource(false)
+        mine = factory.createVideoTrack("camera", source)
+    }
+
+    fun mute(on: Boolean) { mic.setEnabled(!on) }
+
+    fun film(on: Boolean): Boolean {
+        if (on == (camera != null)) return true
+        if (!on) {
+            runCatching { camera?.stopCapture() }
+            camera?.dispose()
+            camera = null
+            return true
+        }
+        val all = Camera2Enumerator(ctx)
+        val name = all.deviceNames.firstOrNull { all.isFrontFacing(it) } ?: all.deviceNames.firstOrNull() ?: return false
+        front = all.isFrontFacing(name)
+        camera = all.createCapturer(name, null)?.also {
+            it.initialize(texture, ctx, source.capturerObserver)
+            if (group) it.startCapture(640, 480, 24) else it.startCapture(1280, 720, 30)
+        }
+        return camera != null
+    }
+
+    fun turnCamera() = camera?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+        override fun onCameraSwitchDone(isFront: Boolean) { main.post { front = isFront } }
+        override fun onCameraSwitchError(e: String?) {}
+    })
+
+    fun close() {
+        if (closed) return
+        film(false)
+        closed = true
+        // The renderers let go of their tracks first.
+        main.post {
+            mic.dispose(); mine.dispose(); audio.dispose(); source.dispose()
+            texture.dispose()
+            factory.dispose()
+            adm.release()
+            egl.release()
+        }
+    }
+}
+
+/**
+ * The sound and picture between two people, the same way as desktop/src/rtc.rs: everything goes through our TURN server, so
+ * the other side never learns this phone's address, and every frame is encrypted once more with a key from the chat.
+ */
+class Rtc(studio: Studio, s: CallSetupView, most: Int, private val onSdp: (String) -> Unit, private val onUp: () -> Unit, private val onFail: () -> Unit) {
+    private val main = Handler(Looper.getMainLooper())
+    private val factory = studio.factory
+    private val pc: PeerConnection
+    private val cryptors = mutableListOf<FrameCryptor>()
+    var theirs by mutableStateOf<VideoTrack?>(null)
+        private set
+    private var sent = false
+    private var closed = false
+
+    init {
         val keys = FrameCryptorFactory.createFrameCryptorKeyProvider(true, "ghosting call".toByteArray(), 0, ByteArray(0), -1, 16, true, FrameCryptorKeyDerivationAlgorithm.PBKDF2)
         keys.setSharedKey(0, s.key)
         val server = PeerConnection.IceServer.builder(s.urls).setUsername(s.user).setPassword(s.pass).createIceServer()
@@ -227,14 +290,10 @@ class Rtc(private val ctx: Context, s: CallSetupView, private val onSdp: (String
             override fun onRenegotiationNeeded() {}
             override fun onAddTrack(r: RtpReceiver, s: Array<out MediaStream>) {}
         }) ?: error("no connection")
-        pc.setBitrate(null, null, MAX_BITRATE)
-        audio = factory.createAudioSource(MediaConstraints())
-        mic = factory.createAudioTrack("mic", audio)
-        source = factory.createVideoSource(false)
-        mine = factory.createVideoTrack("camera", source)
+        pc.setBitrate(null, null, most)
 
         // Both are always agreed on, so the camera can go on and off without agreeing anew.
-        fun add() = listOf(mic, mine).forEach { t ->
+        fun add() = listOf(studio.mic, studio.mine).forEach { t ->
             val sender = pc.addTrack(t, listOf("call"))
             FrameCryptorFactory.createFrameCryptorForRtpSender(factory, sender, "call", FrameCryptorAlgorithm.AES_GCM, keys).also { it.isEnabled = true; synchronized(cryptors) { cryptors += it } }
         }
@@ -268,45 +327,14 @@ class Rtc(private val ctx: Context, s: CallSetupView, private val onSdp: (String
 
     fun answered(sdp: String) = pc.setRemoteDescription(done {}, SessionDescription(SessionDescription.Type.ANSWER, sdp))
 
-    fun mute(on: Boolean) { mic.setEnabled(!on) }
-
-    fun film(on: Boolean): Boolean {
-        if (on == (camera != null)) return true
-        if (!on) {
-            runCatching { camera?.stopCapture() }
-            camera?.dispose()
-            camera = null
-            return true
-        }
-        val all = Camera2Enumerator(ctx)
-        val name = all.deviceNames.firstOrNull { all.isFrontFacing(it) } ?: all.deviceNames.firstOrNull() ?: return false
-        front = all.isFrontFacing(name)
-        camera = all.createCapturer(name, null)?.also {
-            it.initialize(texture, ctx, source.capturerObserver)
-            it.startCapture(1280, 720, 30)
-        }
-        return camera != null
-    }
-
-    fun turnCamera() = camera?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
-        override fun onCameraSwitchDone(isFront: Boolean) = later { front = isFront }
-        override fun onCameraSwitchError(e: String?) {}
-    })
-
     fun close() {
         if (closed) return
-        film(false)
         closed = true
         theirs = null
         // The renderers let go of their tracks first.
         main.post {
             synchronized(cryptors) { cryptors.forEach { it.dispose() } }
             pc.dispose()
-            mic.dispose(); mine.dispose(); audio.dispose(); source.dispose()
-            texture.dispose()
-            factory.dispose()
-            adm.release()
-            egl.release()
         }
     }
 }
@@ -317,6 +345,14 @@ class Calls(private val s: AppState, private val app: Context) {
         private set
     var rtc by mutableStateOf<Rtc?>(null)
         private set
+    /** The same for a call in a group: a connection for each of the others. */
+    var room by mutableStateOf<RoomView?>(null)
+        private set
+    val links = mutableStateMapOf<String, Rtc>()
+    var studio by mutableStateOf<Studio?>(null)
+        private set
+    /** There is a call, or it rings. */
+    val on get() = now != null || room != null
     var muted by mutableStateOf(false)
         private set
     var speaker by mutableStateOf(false)
@@ -338,21 +374,27 @@ class Calls(private val s: AppState, private val app: Context) {
         s.act { it.startCall(id, video) }
     }
 
+    fun startRoom(id: String, video: Boolean) {
+        s.sound.stop()
+        s.act { it.startRoom(id, video) }
+    }
+
     fun take(video: Boolean) {
+        if (room?.ringing == true) return s.act { it.takeRoom(video) }
         if (now?.step != CallStep.RINGING) return
         if (video) camera(true)
         s.act { it.takeCall() }
     }
 
-    fun end() = s.act { it.endCall() }
+    fun end() = s.act { if (room != null) it.endRoom() else it.endCall() }
 
-    fun mute(on: Boolean) { muted = on; rtc?.mute(on) }
+    fun mute(on: Boolean) { muted = on; studio?.mute(on) }
 
     fun camera(on: Boolean) {
         camera = on
         if (on && !speaker) loud(true)
-        rtc?.let { if (!it.film(on)) { camera = false; s.toast = tr("Couldn't open the camera") } }
-        s.act { it.callCamera(camera) }
+        studio?.let { if (!it.film(on)) { camera = false; s.toast = tr("Couldn't open the camera") } }
+        s.act { if (room != null) it.roomCamera(camera) else it.callCamera(camera) }
         near()
     }
 
@@ -364,6 +406,8 @@ class Calls(private val s: AppState, private val app: Context) {
 
     /** Part of every refresh. */
     fun tend(g: Ghost) {
+        val r = g.room()
+        if (r != null || room != null) return tendRoom(g, r)
         val c = g.call()
         val was = now
         if (was != null && c?.id != was.id) over()
@@ -381,26 +425,74 @@ class Calls(private val s: AppState, private val app: Context) {
         g.callSetup()?.let { setup ->
             audio.mode = AudioManager.MODE_IN_COMMUNICATION
             route()
-            rtc = runCatching { Rtc(app, setup, { sdp -> s.act { it.callSdp(sdp) } }, { s.act { it.callLive() } }, { s.act { it.callFailed() } }) }
+            rtc = runCatching { Rtc(Studio(app, false).also { studio = it }, setup, ALONE, { sdp -> s.act { it.callSdp(sdp) } }, { s.act { it.callLive() } }, { s.act { it.callFailed() } }) }
                 .onFailure { Log.w(TAG, "start", it); main.post { s.act { it.callFailed() } } }.getOrNull()
-            rtc?.mute(muted)
-            if (camera) rtc?.film(true)
+            studio?.mute(muted)
+            if (camera) studio?.film(true)
         }
         if (c.out) g.callAnswer()?.let { rtc?.answered(it) }
         if (c.step != shown) {
             shown = c.step
             ringing(c.step == CallStep.RINGING)
             beeping(c.step == CallStep.THERE)
-            notice(c)
+            notice(c.step == CallStep.RINGING, c.video, c.peer, c.name)
             near()
         }
+    }
+
+    private fun tendRoom(g: Ghost, r: RoomView?) {
+        val was = room
+        if (was != null && r?.chat != was.chat) over()
+        room = r
+        if (r == null) return
+        if (r.chat != was?.chat) {
+            muted = false
+            small = false
+            camera = false
+        }
+        if (r.ringing) return step(r, CallStep.RINGING)
+        if (studio == null) {
+            // The microphone is on from here on.
+            audio.mode = AudioManager.MODE_IN_COMMUNICATION
+            camera = r.video
+            speaker = r.video
+            route()
+            studio = runCatching { Studio(app, true) }.onFailure { Log.w(TAG, "start", it); s.toast = tr("No access to the microphone"); main.post { s.act { it.endRoom() } } }.getOrNull()
+            studio?.mute(muted)
+            if (camera && studio?.film(true) == false) camera(false)
+        }
+        val keep = r.people.map { it.link }.toSet()
+        links.keys.filter { it !in keep }.forEach { links.remove(it)?.close() }
+        val studio = studio ?: return
+        while (true) {
+            val (link, setup) = g.roomSetup() ?: break
+            runCatching { Rtc(studio, setup, AMONG, { sdp -> s.act { it.roomSdp(link, sdp) } }, { s.act { it.roomLive(link) } }, { s.act { it.roomFailed(link) } }) }
+                .onSuccess { links[link] = it }.onFailure { Log.w(TAG, "link", it); main.post { s.act { it.roomFailed(link) } } }
+        }
+        g.roomAnswers().forEach { links[it.link]?.answered(it.sdp) }
+        // It rings here; nobody has come yet; or it goes on.
+        val step = if (r.since == null && r.people.isEmpty()) CallStep.THERE else CallStep.LIVE
+        step(r, step)
+    }
+
+    private fun step(r: RoomView, step: CallStep) {
+        if (step == shown) return
+        shown = step
+        ringing(step == CallStep.RINGING)
+        beeping(step == CallStep.THERE)
+        notice(step == CallStep.RINGING, r.video, r.chat, r.name)
+        near()
     }
 
     private val main = Handler(Looper.getMainLooper())
 
     private fun over() {
         rtc?.close()
+        links.values.forEach { it.close() }
+        links.clear()
+        studio?.close()
         rtc = null
+        studio = null
         shown = null
         ringing(false)
         beeping(false)
@@ -411,10 +503,10 @@ class Calls(private val s: AppState, private val app: Context) {
         audio.mode = AudioManager.MODE_NORMAL
         manager().cancel(ID)
         app.stopService(Intent(app, CallService::class.java))
-        if (owed) main.post { if (now == null && owed) { owed = false; if (!s.visible) s.autoLock() } }
+        if (owed) main.post { if (!on && owed) { owed = false; if (!s.visible) s.autoLock() } }
     }
 
-    fun close() { over(); now = null }
+    fun close() { over(); now = null; room = null }
 
     private fun route() {
         if (Build.VERSION.SDK_INT >= 31) {
@@ -428,7 +520,7 @@ class Calls(private val s: AppState, private val app: Context) {
 
     /** Held to the ear the screen goes dark. */
     private fun near() {
-        val want = now != null && now?.step != CallStep.RINGING && !speaker && !camera
+        val want = on && now?.step != CallStep.RINGING && room?.ringing != true && !speaker && !camera
         val lock = near ?: app.getSystemService(PowerManager::class.java).takeIf { it.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK) }
             ?.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "ghosting:call")?.also { near = it } ?: return
         if (want && !lock.isHeld) lock.acquire(4 * 3600_000L) else if (!want && lock.isHeld) lock.release()
@@ -460,29 +552,28 @@ class Calls(private val s: AppState, private val app: Context) {
 
     private fun manager() = app.getSystemService(NotificationManager::class.java)
 
-    private fun notice(c: CallView) {
-        val incoming = c.step == CallStep.RINGING
+    /** `who`: the person or the group, whose name it is. */
+    private fun notice(incoming: Boolean, video: Boolean, who: String, name: String) {
         if (!incoming) {
             // Lets the microphone go on when the app is left. Only needed, and only allowed, while it is on the screen.
-            note = build(c)
+            note = build(false, video, who, name)
             runCatching { app.startForegroundService(Intent(app, CallService::class.java).putExtra("camera", has(app, Manifest.permission.CAMERA))) }.onFailure { Log.w(TAG, "service", it) }
-        } else if (!s.visible && s.notifications && Notes.allowed(app)) manager().notify(ID, build(c))
+        } else if (!s.visible && s.notifications && Notes.allowed(app)) manager().notify(ID, build(true, video, who, name))
     }
 
-    private fun build(c: CallView): Notification {
-        val incoming = c.step == CallStep.RINGING
+    private fun build(incoming: Boolean, video: Boolean, id: String, title: String): Notification {
         // It makes its own sound, so it stops when the call is taken.
         manager().createNotificationChannel(NotificationChannel(if (incoming) "calls" else "call", tr(if (incoming) "Incoming calls" else "Call in progress"), if (incoming) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_LOW).apply { setSound(null, null) })
         val hidden = s.reveal == Reveal.NOTHING
-        val name = if (hidden) "Ghosting" else c.name
-        val face = Icon.createWithBitmap(avatarBitmap(name, if (hidden) null else s.ghost?.photo(c.peer)?.let { decodeImage(it, 320) }))
+        val name = if (hidden) "Ghosting" else title
+        val face = Icon.createWithBitmap(avatarBitmap(name, if (hidden) null else s.ghost?.photo(id)?.let { decodeImage(it, 320) }))
         fun open(code: Int, answer: Boolean) = PendingIntent.getActivity(
             app, code, Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK).setAction(if (answer) ANSWER else Intent.ACTION_VIEW).putExtra(ANSWER, if (answer) secret else null),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val stop = PendingIntent.getBroadcast(app, 12, Intent(app, HangUp::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(app, if (incoming) "calls" else "call").setSmallIcon(R.drawable.ic_ghost).setColor(0xFF5E646D.toInt())
-            .setContentTitle(name).setContentText(tr(if (incoming && c.video) "Incoming video call" else if (incoming) "Incoming call" else "Call in progress"))
+            .setContentTitle(name).setContentText(tr(if (incoming && video) "Incoming video call" else if (incoming) "Incoming call" else "Call in progress"))
             .setContentIntent(open(10, false)).setOngoing(true).setCategory(Notification.CATEGORY_CALL)
             .setVisibility(if (s.hideOnLockScreen) Notification.VISIBILITY_PRIVATE else Notification.VISIBILITY_PUBLIC).apply {
                 if (incoming) setFullScreenIntent(open(10, false), true)
@@ -523,7 +614,7 @@ class CallService : Service() {
                 startForeground(Calls.ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or film)
             } else startForeground(Calls.ID, note)
         }.onFailure { Log.w(TAG, "foreground", it) }.isSuccess
-        if (!ok || AppState.live?.calls?.now == null) stopSelf()
+        if (!ok || AppState.live?.calls?.on != true) stopSelf()
         return START_NOT_STICKY
     }
 }
@@ -559,35 +650,29 @@ private fun stateText(c: CallView, tick: Int): String = remember(c, tick) {
 @Composable
 fun CallLayer(s: AppState, activity: MainActivity) {
     val calls = s.calls
-    val c = calls.now ?: return
+    if (!calls.on) return
     val take = callPermission(s) { calls.take(it) }
     var answered by remember { mutableLongStateOf(0L) }
     // "Answer" on the notification.
-    if (activity.answer != answered) {
+    LaunchedEffect(activity.answer) {
+        if (activity.answer == answered) return@LaunchedEffect
         answered = activity.answer
-        if (c.step == CallStep.RINGING) LaunchedEffect(answered) { take(c.video) }
+        if (calls.now?.step == CallStep.RINGING || calls.room?.ringing == true) take(calls.now?.video ?: calls.room?.video ?: false)
     }
     DisposableEffect(Unit) {
         activity.overLock(true)
         onDispose { activity.overLock(false) }
     }
     val locked = activity.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+    calls.room?.let { return RoomScreen(s, it, locked, take) }
+    val c = calls.now ?: return
     val state = stateText(c, s.tick)
     if (calls.small && c.step != CallStep.RINGING && !locked) {
-        Box(Modifier.fillMaxSize().statusBarsPadding().padding(10.dp), Alignment.TopCenter) {
-            Surface({ calls.small = false }, shape = CircleShape, color = DOCK, contentColor = Color.White, shadowElevation = 8.dp) {
-                Row(Modifier.padding(6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                    Avatar(c.name, 36.dp, photo = s.photo(c.peer, c.photo))
-                    Text(c.name, Modifier.weight(1f, false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                    Text(state, color = Color(0xFF7FD6A0), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                    Knob(Icons.Filled.CallEnd, tr("Hang up"), RED, Color.White, 36.dp) { calls.end() }
-                }
-            }
-        }
+        SmallBar(calls, c.name, state, s.photo(c.peer, c.photo), false)
         return
     }
     BackHandler { if (c.step != CallStep.RINGING && !locked) calls.small = true }
-    val rtc = calls.rtc
+    val (rtc, studio) = calls.rtc to calls.studio
     val film = rtc?.theirs?.takeIf { c.theirCamera && c.step == CallStep.LIVE }
     val ringing = c.step == CallStep.RINGING
     val photo = s.photo(c.peer, c.photo)
@@ -599,7 +684,7 @@ fun CallLayer(s: AppState, activity: MainActivity) {
     }
     // Swallows the touches meant for what is below.
     Box(Modifier.fillMaxSize().background(NIGHT).clickable(remember { MutableInteractionSource() }, null) { if (film != null) bare = !bare }) {
-        if (film != null) Picture(film, rtc.egl, s.blockScreenshots, Modifier.align(Alignment.Center))
+        if (film != null && studio != null) Picture(film, studio.egl, s.blockScreenshots, Modifier.align(Alignment.Center))
         else if (photo != null && Build.VERSION.SDK_INT >= 31) {
             Image(photo, null, Modifier.fillMaxSize().blur(60.dp), contentScale = ContentScale.Crop)
             Box(Modifier.fillMaxSize().background(NIGHT.copy(alpha = 0.72f)))
@@ -609,7 +694,7 @@ fun CallLayer(s: AppState, activity: MainActivity) {
             Text(c.name, color = Color.White, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(state, Modifier.padding(top = 6.dp), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.titleMedium)
         }
-        if (calls.camera && rtc != null) Small(rtc, bare)
+        if (calls.camera && studio != null) Small(studio, bare)
         AnimatedVisibility(!bare, Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
             Box(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
@@ -622,40 +707,65 @@ fun CallLayer(s: AppState, activity: MainActivity) {
                             Text(state, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
                         }
                     }
-                    if (calls.camera && rtc != null) Knob(Icons.Filled.Cameraswitch, tr("Switch camera"), GLASS, Color.White, 44.dp) { touched++; rtc.turnCamera() } else Spacer(Modifier.size(44.dp))
+                    if (calls.camera && studio != null) Knob(Icons.Filled.Cameraswitch, tr("Switch camera"), GLASS, Color.White, 44.dp) { touched++; studio.turnCamera() } else Spacer(Modifier.size(44.dp))
                 }
-                if (ringing) Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (c.video) Surface({ take(false) }, Modifier.padding(bottom = 34.dp).height(48.dp), shape = CircleShape, color = GLASS, contentColor = Color.White) {
-                        Row(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                            Icon(Icons.Filled.VideocamOff, null, Modifier.size(20.dp))
-                            Text(tr("Answer without camera"), style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth().widthIn(max = 420.dp).padding(horizontal = 28.dp), Arrangement.SpaceBetween) {
-                        Named(tr("Decline")) { Knob(Icons.Filled.CallEnd, tr("Decline"), RED, Color.White, 76.dp) { calls.end() } }
-                        Named(tr("Answer")) {
-                            val wave by rememberInfiniteTransition(label = "answer").animateFloat(0f, 1f, infiniteRepeatable(tween(1300)), "wave")
-                            Box(Modifier.drawBehind { drawCircle(GREEN.copy(alpha = 0.45f * (1 - wave)), size.minDimension / 2 * (1 + 0.55f * wave)) }) {
-                                Knob(if (c.video) Icons.Filled.Videocam else Icons.Filled.Call, tr("Answer"), GREEN, Color.White, 76.dp) { take(c.video) }
-                            }
-                        }
-                    }
-                } else Surface(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp), shape = RoundedCornerShape(38.dp), color = DOCK, shadowElevation = 10.dp) {
-                    val film2 = callPermission(s) { calls.camera(true) }
-                    Row(Modifier.padding(10.dp), Arrangement.spacedBy(8.dp)) {
-                        @Composable
-                        fun toggle(icon: ImageVector, label: String, on: Boolean, f: () -> Unit) {
-                            val fill by animateColorAsState(if (on) Color.White else Color(0xFF34383E), label = "fill")
-                            val ink by animateColorAsState(if (on) NIGHT else Color.White, label = "ink")
-                            Knob(icon, label, fill, ink, 56.dp) { touched++; f() }
-                        }
-                        toggle(Icons.AutoMirrored.Filled.VolumeUp, tr("Speaker"), calls.speaker) { calls.loud(!calls.speaker) }
-                        toggle(if (calls.camera) Icons.Filled.Videocam else Icons.Filled.VideocamOff, tr("Camera"), calls.camera) { if (calls.camera) calls.camera(false) else film2(true) }
-                        toggle(if (calls.muted) Icons.Filled.MicOff else Icons.Filled.Mic, tr(if (calls.muted) "Mic on" else "Mic off"), calls.muted) { calls.mute(!calls.muted) }
-                        Knob(Icons.Filled.CallEnd, tr("Hang up"), RED, Color.White, 56.dp, 86.dp) { calls.end() }
-                    }
+                if (ringing) AnswerButtons(Modifier.align(Alignment.BottomCenter), c.video, { calls.end() }, take)
+                else Dock(s, Modifier.align(Alignment.BottomCenter)) { touched++ }
+            }
+        }
+    }
+}
+
+/** The bar on top while the chats are used. */
+@Composable
+private fun SmallBar(calls: Calls, name: String, state: String, photo: ImageBitmap?, group: Boolean) = Box(Modifier.fillMaxSize().statusBarsPadding().padding(10.dp), Alignment.TopCenter) {
+    Surface({ calls.small = false }, shape = CircleShape, color = DOCK, contentColor = Color.White, shadowElevation = 8.dp) {
+        Row(Modifier.padding(6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            Avatar(name, 36.dp, group, photo)
+            Text(name, Modifier.weight(1f, false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+            Text(state, color = Color(0xFF7FD6A0), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+            Knob(Icons.Filled.CallEnd, tr("Hang up"), RED, Color.White, 36.dp) { calls.end() }
+        }
+    }
+}
+
+@Composable
+private fun AnswerButtons(modifier: Modifier, video: Boolean, end: () -> Unit, take: (Boolean) -> Unit) {
+    Column(modifier.fillMaxWidth().padding(bottom = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (video) Surface({ take(false) }, Modifier.padding(bottom = 34.dp).height(48.dp), shape = CircleShape, color = GLASS, contentColor = Color.White) {
+            Row(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Icon(Icons.Filled.VideocamOff, null, Modifier.size(20.dp))
+                Text(tr("Answer without camera"), style = MaterialTheme.typography.labelLarge)
+            }
+        }
+        Row(Modifier.fillMaxWidth().widthIn(max = 420.dp).padding(horizontal = 28.dp), Arrangement.SpaceBetween) {
+            Named(tr("Decline")) { Knob(Icons.Filled.CallEnd, tr("Decline"), RED, Color.White, 76.dp) { end() } }
+            Named(tr("Answer")) {
+                val wave by rememberInfiniteTransition(label = "answer").animateFloat(0f, 1f, infiniteRepeatable(tween(1300)), "wave")
+                Box(Modifier.drawBehind { drawCircle(GREEN.copy(alpha = 0.45f * (1 - wave)), size.minDimension / 2 * (1 + 0.55f * wave)) }) {
+                    Knob(if (video) Icons.Filled.Videocam else Icons.Filled.Call, tr("Answer"), GREEN, Color.White, 76.dp) { take(video) }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun Dock(s: AppState, modifier: Modifier, touched: () -> Unit) {
+    val calls = s.calls
+    Surface(modifier.padding(bottom = 12.dp), shape = RoundedCornerShape(38.dp), color = DOCK, shadowElevation = 10.dp) {
+        val film2 = callPermission(s) { calls.camera(true) }
+        Row(Modifier.padding(10.dp), Arrangement.spacedBy(8.dp)) {
+            @Composable
+            fun toggle(icon: ImageVector, label: String, on: Boolean, f: () -> Unit) {
+                val fill by animateColorAsState(if (on) Color.White else Color(0xFF34383E), label = "fill")
+                val ink by animateColorAsState(if (on) NIGHT else Color.White, label = "ink")
+                Knob(icon, label, fill, ink, 56.dp) { touched(); f() }
+            }
+            toggle(Icons.AutoMirrored.Filled.VolumeUp, tr("Speaker"), calls.speaker) { calls.loud(!calls.speaker) }
+            toggle(if (calls.camera) Icons.Filled.Videocam else Icons.Filled.VideocamOff, tr("Camera"), calls.camera) { if (calls.camera) calls.camera(false) else film2(true) }
+            toggle(if (calls.muted) Icons.Filled.MicOff else Icons.Filled.Mic, tr(if (calls.muted) "Mic on" else "Mic off"), calls.muted) { calls.mute(!calls.muted) }
+            Knob(Icons.Filled.CallEnd, tr("Hang up"), RED, Color.White, 56.dp, 86.dp) { calls.end() }
         }
     }
 }
@@ -691,7 +801,7 @@ private fun Rings(wait: Boolean, face: @Composable () -> Unit) {
 
 /** My own picture, in whichever corner it is dragged to. */
 @Composable
-private fun Small(rtc: Rtc, bare: Boolean) = BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
+private fun Small(studio: Studio, bare: Boolean) = BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
     val density = LocalDensity.current
     val (w, h) = 112.dp to 158.dp
     val (right, bottom) = with(density) { (maxWidth - w).toPx() to (maxHeight - h).toPx() }
@@ -701,9 +811,9 @@ private fun Small(rtc: Rtc, bare: Boolean) = BoxWithConstraints(Modifier.fillMax
     var drag by remember { mutableStateOf<Offset?>(null) }
     val home = Offset(if (corner.first) right else 0f, if (corner.second) bottom - under else over)
     val at by animateOffsetAsState(drag ?: home, if (drag != null) snap() else spring(dampingRatio = 0.8f, stiffness = 400f), label = "corner")
-    key(rtc) {
+    key(studio) {
         AndroidView(
-            { SmallFilm(it, rtc) },
+            { SmallFilm(it, studio.egl, studio.mine) },
             Modifier.offset { IntOffset(at.x.roundToInt(), at.y.roundToInt()) }.size(w, h).clip(RoundedCornerShape(22.dp)).border(1.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(22.dp))
                 .pointerInput(right, bottom) {
                     detectDragGestures(
@@ -713,23 +823,23 @@ private fun Small(rtc: Rtc, bare: Boolean) = BoxWithConstraints(Modifier.fillMax
                     ) { change, by -> change.consume(); drag = drag?.let { Offset((it.x + by.x).coerceIn(0f, right), (it.y + by.y).coerceIn(0f, bottom)) } }
                 },
             onRelease = { it.release() },
-        ) { it.mirror(rtc.front) }
+        ) { it.mirror(studio.front) }
     }
 }
 
 /** WebRTC's own view is a window of its own, which can't have round corners. */
-private class SmallFilm(ctx: Context, private val rtc: Rtc) : TextureView(ctx), TextureView.SurfaceTextureListener {
-    private val drawer = EglRenderer("small").apply { init(rtc.egl.eglBaseContext, EglBase.CONFIG_PLAIN, GlRectDrawer()) }
+private class SmallFilm(ctx: Context, egl: EglBase, private val track: VideoTrack) : TextureView(ctx), TextureView.SurfaceTextureListener {
+    private val drawer = EglRenderer("small").apply { init(egl.eglBaseContext, EglBase.CONFIG_PLAIN, GlRectDrawer()) }
 
     init {
         surfaceTextureListener = this
-        rtc.mine.addSink(drawer)
+        track.addSink(drawer)
     }
 
     fun mirror(on: Boolean) = drawer.setMirror(on)
 
     fun release() {
-        runCatching { rtc.mine.removeSink(drawer) }
+        runCatching { track.removeSink(drawer) }
         drawer.release()
     }
 
@@ -764,4 +874,94 @@ private fun Picture(track: VideoTrack, egl: EglBase, secret: Boolean, modifier: 
         modifier,
         onRelease = { runCatching { track.removeSink(it) }; it.release() },
     )
+}
+
+/** A call in a group: everyone side by side, me too. */
+@Composable
+private fun RoomScreen(s: AppState, r: RoomView, locked: Boolean, take: (Boolean) -> Unit) {
+    val calls = s.calls
+    val state = remember(r, s.tick) {
+        when {
+            r.since != null -> playTime(((nowSecs() - minOf(r.since!!, nowSecs())) * 1000u).toInt())
+            r.people.isEmpty() -> tr("Calling…")
+            else -> tr("Connecting…")
+        }
+    }
+    val photo = s.photo(r.chat, r.photo)
+    if (calls.small && !r.ringing && !locked) return SmallBar(calls, r.name, state, photo, true)
+    BackHandler { if (!r.ringing && !locked) calls.small = true }
+    val studio = calls.studio
+    Box(Modifier.fillMaxSize().background(NIGHT).clickable(remember { MutableInteractionSource() }, null) {}) {
+        if (r.people.isEmpty()) {
+            Column(Modifier.align(BiasAlignment(0f, -0.38f)).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Rings(true) { Avatar(r.name, 136.dp, true, photo) }
+                Text(r.name, color = Color.White, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val say = if (r.ringing) tr(if (r.video) "%s started a video call" else "%s started a call", r.from) else if (r.since != null) tr("Waiting for others…") else state
+                Text(say, Modifier.padding(top = 6.dp), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.titleMedium)
+            }
+            if (calls.camera && studio != null) Small(studio, false)
+        } else BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().padding(start = 10.dp, end = 10.dp, top = 68.dp, bottom = 116.dp)) {
+            val all = r.people + null
+            // Upright: two one above the other, more in twos. A phone on its side has room for one row only.
+            val rows = all.chunked(if (maxWidth > maxHeight * 2 || (maxWidth > maxHeight && all.size < 4)) all.size else if (all.size == 2) 1 else 2)
+            Column(Modifier.fillMaxSize(), Arrangement.spacedBy(8.dp)) {
+                rows.forEach { row ->
+                    Row(Modifier.weight(1f).fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                        row.forEach { p -> key(p?.id) { Tile(s, p, Modifier.weight(1f).fillMaxHeight()) } }
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().systemBarsPadding().padding(16.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            if (!r.ringing && !locked) Knob(Icons.Filled.KeyboardArrowDown, tr("Minimize"), GLASS, Color.White, 44.dp) { calls.small = true } else Spacer(Modifier.size(44.dp))
+            Row(Modifier.weight(1f, false).padding(horizontal = 10.dp).height(40.dp).background(GLASS, CircleShape).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                Icon(Icons.Filled.Lock, tr("End-to-end encrypted"), Modifier.size(14.dp), tint = Color.White.copy(alpha = 0.7f))
+                if (r.people.isEmpty()) Text(tr("End-to-end encrypted"), color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                else {
+                    Text(r.name, Modifier.weight(1f, false), color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(state, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                }
+            }
+            if (calls.camera && studio != null) Knob(Icons.Filled.Cameraswitch, tr("Switch camera"), GLASS, Color.White, 44.dp) { studio.turnCamera() } else Spacer(Modifier.size(44.dp))
+        }
+        Box(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
+            if (r.ringing) AnswerButtons(Modifier.align(Alignment.BottomCenter), r.video, { calls.end() }, take)
+            else Dock(s, Modifier.align(Alignment.BottomCenter)) {}
+        }
+    }
+}
+
+/** One person; `p` null: me. */
+@Composable
+private fun Tile(s: AppState, p: RoomPerson?, modifier: Modifier) = Box(modifier.clip(RoundedCornerShape(22.dp)).background(DOCK), Alignment.Center) {
+    val calls = s.calls
+    val studio = calls.studio
+    val film = if (p == null) studio?.mine?.takeIf { calls.camera } else calls.links[p.link]?.theirs?.takeIf { p.camera && p.live }
+    // Under the film too, which takes a moment to arrive.
+    if (p == null) MyAvatar(s, 84.dp) else Avatar(p.name, 84.dp, photo = s.photo(p.id, p.photo))
+    if (film != null && studio != null) key(film, studio) {
+        AndroidView({ SmallFilm(it, studio.egl, film) }, Modifier.fillMaxSize(), onRelease = { it.release() }) { it.mirror(p == null && studio.front) }
+    }
+    Row(
+        Modifier.align(Alignment.BottomStart).padding(8.dp).background(NIGHT.copy(alpha = 0.67f), CircleShape).padding(horizontal = 11.dp, vertical = 5.dp),
+        Arrangement.spacedBy(5.dp), Alignment.CenterVertically,
+    ) {
+        if (p == null && calls.muted) Icon(Icons.Filled.MicOff, tr("Mic off"), Modifier.size(14.dp), tint = Color.White)
+        val text = p?.name ?: tr("You")
+        Text(if (p?.live == false) "$text · ${tr("Connecting…")}" else text, color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Above the messages of a group whose call I'm not in. */
+@Composable
+fun RoomBar(chat: ChatView, modifier: Modifier, join: () -> Unit) = Surface(modifier.fillMaxWidth(), CircleShape, MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 3.dp) {
+    Row(Modifier.padding(start = 16.dp, end = 6.dp, top = 5.dp, bottom = 5.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Icon(if (chat.videoCall) Icons.Filled.Videocam else Icons.Filled.Call, null, Modifier.size(20.dp), tint = GREEN)
+        Column(Modifier.weight(1f)) {
+            Text(tr("Call"), style = MaterialTheme.typography.labelLarge)
+            Text(chat.inCall.joinToString(transform = ::whoText), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        val full = chat.inCall.size >= 4
+        Button(join, enabled = !full, colors = ButtonDefaults.buttonColors(GREEN, Color.White)) { Text(tr(if (full) "Full" else "Join")) }
+    }
 }

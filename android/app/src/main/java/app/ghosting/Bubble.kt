@@ -84,6 +84,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -745,6 +746,7 @@ fun HoldMenu(
                     if (live && m.mine && m.kind == MsgKind.TEXT) HoldItem(Icons.Outlined.Edit, tr("Edit")) { close(onEdit) }
                     if (m.kind == MsgKind.TEXT || m.kind == MsgKind.POLL || (m.kind == MsgKind.FILE && m.fileState == FileView.READY)) HoldItem(Icons.AutoMirrored.Outlined.Forward, tr("Forward")) { close(onForward) }
                     if (m.kind == MsgKind.TEXT) HoldItem(Icons.Outlined.ContentCopy, tr("Copy")) { close { s.copy(m.text) } }
+                    if (m.kind == MsgKind.TEXT) links(m.text).firstOrNull()?.let { l -> HoldItem(Icons.Outlined.Link, tr("Copy link")) { close { s.copy(l.url) } } }
                     if (m.kind == MsgKind.FILE && m.fileState == FileView.READY) HoldItem(Icons.Outlined.Download, tr("Save")) { close(onSave) }
                     m.poll?.takeIf { live && !it.closed }?.let { p ->
                         if (p.options.any { it.mine }) HoldItem(Icons.AutoMirrored.Outlined.Undo, tr("Take back my vote")) { close { s.act { it.vote(c.id, m.id, ByteArray(0)) } } }

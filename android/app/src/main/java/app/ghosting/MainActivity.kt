@@ -163,7 +163,7 @@ class AppState(ctx: Context) {
     /** The keys kept on this phone belong to a profile or a password that is gone. */
     fun forgetKeys() { BiometricKey.clear(app); turnLockOn() }
     fun autoLock() {
-        if (calls.now != null) calls.owed = true // when it is over
+        if (calls.on) calls.owed = true // when it is over
         else if (!lockOff) lock()
     }
     fun changeLockOnScreenOff(on: Boolean) { lockOnScreenOff = on; prefs.edit().putBoolean("lock_on_screen_off", on).apply() }
@@ -418,8 +418,8 @@ class AppState(ctx: Context) {
 
     /** Drops the keys and every decrypted message. */
     fun lock() {
-        if (calls.now != null) {
-            ghost?.run { endCall(); pump() }
+        if (calls.on) {
+            ghost?.run { endCall(); endRoom(); pump() }
             calls.close()
         }
         wallpaper = null
@@ -642,7 +642,7 @@ fun GhostApp(s: AppState, activity: MainActivity) {
         else if (photo != null) OnceViewer(photo, note) { s.secret = null }
     }
     CallLayer(s, activity)
-    if (s.calls.now == null && activity.getSystemService(KeyguardManager::class.java).isKeyguardLocked) PrivacyCover()
+    if (!s.calls.on && activity.getSystemService(KeyguardManager::class.java).isKeyguardLocked) PrivacyCover()
     Toast(s)
 }
 

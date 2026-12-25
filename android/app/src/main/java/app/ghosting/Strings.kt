@@ -62,6 +62,12 @@ fun whoText(name: String) = if (name == "You") tr("You") else name
 // th, ru, es
 private val T: Map<String, Array<String>> = mapOf(
     // calls
+    "Call" to arrayOf("สายกลุ่ม", "Звонок", "Llamada"),
+    "Full" to arrayOf("เต็มแล้ว", "Занято", "Llena"),
+    "The call is full" to arrayOf("สายนี้เต็มแล้ว", "В звонке нет мест", "La llamada está llena"),
+    "Waiting for others…" to arrayOf("กำลังรอคนอื่น…", "Ждём остальных…", "Esperando a los demás…"),
+    "%s started a call" to arrayOf("%s โทรเข้ากลุ่ม", "%s звонит в группу", "%s llama al grupo"),
+    "%s started a video call" to arrayOf("%s เริ่มวิดีโอคอลกลุ่ม", "%s начинает видеозвонок", "%s inició una videollamada"),
     "Voice call" to arrayOf("โทรด้วยเสียง", "Аудиозвонок", "Llamada de voz"),
     "Video call" to arrayOf("วิดีโอคอล", "Видеозвонок", "Videollamada"),
     "Incoming call" to arrayOf("สายเรียกเข้า", "Входящий звонок", "Llamada entrante"),

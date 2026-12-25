@@ -248,7 +248,8 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
     val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) record() else s.toast = tr("No access to the microphone")
     }
-    val ring = callPermission(s) { recorder?.finish(); recorder = null; s.calls.start(id, it) }
+    val callable = !chat.notes && chat.accepted && !chat.blocked && !chat.left && (!chat.group || chat.members.size > 1)
+    val ring = callPermission(s) { recorder?.finish(); recorder = null; if (chat.group) s.calls.startRoom(id, it) else s.calls.start(id, it) }
     // Leaving the chat or the app throws an unfinished recording away.
     DisposableEffect(Unit) { onDispose { recorder?.finish() } }
     LaunchedEffect(s.inactive) { if (s.inactive) { recorder?.finish(); recorder = null } }
@@ -281,45 +282,48 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
-                Row(Modifier.statusBarsPadding().fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    BarButton(Icons.AutoMirrored.Outlined.ArrowBack, tr("Back")) { s.back() }
-                    Floating(Modifier.weight(1f)) {
-                        Row(Modifier.fillMaxWidth().clickable(onClickLabel = tr("Chat info")) { s.screen = Screen.Info(id) }.padding(3.dp).padding(end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            ChatAvatar(s, chat, 42.dp)
-                            Column(Modifier.padding(start = 10.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(chat.title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                    if (chat.verified) Icon(Icons.Filled.Verified, tr("Verified"), Modifier.padding(start = 4.dp).size(16.dp), tint = Brand.green)
-                                    if (chat.muted) Icon(Icons.AutoMirrored.Outlined.VolumeOff, tr("Muted"), Modifier.padding(start = 4.dp).size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                val sub = if (!s.online) tr("Connecting…") else typingText(chat) ?: listOfNotNull(
-                                    if (chat.group) tr("%d members", chat.members.size) else null,
-                                    chat.ttl?.let { "⏱ " + ttlText(it) },
-                                ).joinToString(" · ")
-                                AnimatedVisibility(sub.isNotEmpty()) {
-                                    var last by remember { mutableStateOf(sub) }
-                                    if (sub.isNotEmpty()) last = sub
-                                    Text(last, style = MaterialTheme.typography.labelMedium, color = if (s.online && chat.typing.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column {
+                    Row(Modifier.statusBarsPadding().fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                        BarButton(Icons.AutoMirrored.Outlined.ArrowBack, tr("Back")) { s.back() }
+                        Floating(Modifier.weight(1f)) {
+                            Row(Modifier.fillMaxWidth().clickable(onClickLabel = tr("Chat info")) { s.screen = Screen.Info(id) }.padding(3.dp).padding(end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                ChatAvatar(s, chat, 42.dp)
+                                Column(Modifier.padding(start = 10.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(chat.title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                        if (chat.verified) Icon(Icons.Filled.Verified, tr("Verified"), Modifier.padding(start = 4.dp).size(16.dp), tint = Brand.green)
+                                        if (chat.muted) Icon(Icons.AutoMirrored.Outlined.VolumeOff, tr("Muted"), Modifier.padding(start = 4.dp).size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    val sub = if (!s.online) tr("Connecting…") else typingText(chat) ?: listOfNotNull(
+                                        if (chat.group) tr("%d members", chat.members.size) else null,
+                                        chat.ttl?.let { "⏱ " + ttlText(it) },
+                                    ).joinToString(" · ")
+                                    AnimatedVisibility(sub.isNotEmpty()) {
+                                        var last by remember { mutableStateOf(sub) }
+                                        if (sub.isNotEmpty()) last = sub
+                                        Text(last, style = MaterialTheme.typography.labelMedium, color = if (s.online && chat.typing.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
                         }
-                    }
-                    if (!chat.group && !chat.notes && chat.accepted && !chat.blocked) BarButton(Icons.Outlined.Call, tr("Voice call")) { ring(false) }
-                    Box {
-                        BarButton(Icons.Outlined.MoreVert, tr("Menu")) { menu = true }
-                        DropdownMenu(menu, { menu = false }, shape = RoundedCornerShape(16.dp)) {
-                            val pick = { block: () -> Unit -> menu = false; block() }
-                            if (!chat.group && !chat.notes && chat.accepted && !chat.blocked) DropdownMenuItem({ Text(tr("Video call")) }, { pick { ring(true) } }, leadingIcon = { Icon(Icons.Outlined.Videocam, null) })
-                            DropdownMenuItem({ Text(tr(if (chat.group) "Group info" else "Chat info")) }, { pick { s.screen = Screen.Info(id) } }, leadingIcon = { Icon(Icons.Outlined.Info, null) })
-                            DropdownMenuItem(
-                                { Text(tr(if (chat.muted) "Unmute" else "Mute")) }, { pick { s.act { it.setMuted(id, !chat.muted) } } },
-                                leadingIcon = { Icon(if (chat.muted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff, null) },
-                            )
-                            DropdownMenuItem({ Text(tr("Chat theme")) }, { pick { s.screen = Screen.Theme(id) } }, leadingIcon = { Icon(Icons.Outlined.Palette, null) })
-                            DropdownMenuItem({ Text(tr("Disappearing messages")) }, { pick { timer = true } }, leadingIcon = { Icon(Icons.Outlined.Timer, null) })
-                            DropdownMenuItem({ Text(tr("Delete chat")) }, { pick { deleting = true } }, leadingIcon = { Icon(Icons.Outlined.Delete, null) })
+                        if (callable) BarButton(Icons.Outlined.Call, tr("Voice call")) { ring(false) }
+                        Box {
+                            BarButton(Icons.Outlined.MoreVert, tr("Menu")) { menu = true }
+                            DropdownMenu(menu, { menu = false }, shape = RoundedCornerShape(16.dp)) {
+                                val pick = { block: () -> Unit -> menu = false; block() }
+                                if (callable) DropdownMenuItem({ Text(tr("Video call")) }, { pick { ring(true) } }, leadingIcon = { Icon(Icons.Outlined.Videocam, null) })
+                                DropdownMenuItem({ Text(tr(if (chat.group) "Group info" else "Chat info")) }, { pick { s.screen = Screen.Info(id) } }, leadingIcon = { Icon(Icons.Outlined.Info, null) })
+                                DropdownMenuItem(
+                                    { Text(tr(if (chat.muted) "Unmute" else "Mute")) }, { pick { s.act { it.setMuted(id, !chat.muted) } } },
+                                    leadingIcon = { Icon(if (chat.muted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff, null) },
+                                )
+                                DropdownMenuItem({ Text(tr("Chat theme")) }, { pick { s.screen = Screen.Theme(id) } }, leadingIcon = { Icon(Icons.Outlined.Palette, null) })
+                                DropdownMenuItem({ Text(tr("Disappearing messages")) }, { pick { timer = true } }, leadingIcon = { Icon(Icons.Outlined.Timer, null) })
+                                DropdownMenuItem({ Text(tr("Delete chat")) }, { pick { deleting = true } }, leadingIcon = { Icon(Icons.Outlined.Delete, null) })
+                            }
                         }
                     }
+                    if (chat.inCall.isNotEmpty() && callable && s.calls.room == null) RoomBar(chat, Modifier.padding(horizontal = 8.dp).padding(bottom = 6.dp)) { ring(false) }
                 }
             },
             bottomBar = {
