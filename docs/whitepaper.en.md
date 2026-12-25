@@ -2,7 +2,7 @@
 
 How Ghosting protects what you say, which keys it uses and where they live, what it defends against, and where its limits are.
 
-- Describes: Ghosting 0.6.0
+- Describes: Ghosting 0.7.0
 - Source: [github.com/sapph1rer/Ghosting](https://github.com/sapph1rer/Ghosting)
 - For reviewers, with file names and open questions: [docs/AUDIT.md](https://github.com/sapph1rer/Ghosting/blob/main/docs/AUDIT.md)
 
@@ -46,7 +46,7 @@ seal in an envelope            (14 days at most)      decrypt, confirm
 | Prekeys | Curve25519 and Kyber1024 | Each device; public halves on the relay | Let others write to you while you are offline. 20 one-time bundles, and a last resort renewed every 15 days |
 | Envelope key | X-Wing (X25519 and ML-KEM-768) | Each device | The outer layer that hides the sender |
 | Session keys | Triple Ratchet | Both ends | New for every message, then deleted |
-| Group key | Megolm | Each sending device | Renewed after 100 messages, and whenever members or devices change |
+| Group key | Megolm | Each sending device | Renewed after 100 messages, and whenever members or devices change. Replaced ones are deleted after 7 days |
 | File key | AES-256-GCM | Inside the message | A new one for each file |
 | Call key | 32 random bytes | Inside the call's first message | A new one for each call |
 | Data key | AES-256-GCM | In memory while the app is unlocked | Everything stored on the device |
@@ -102,7 +102,8 @@ Each file gets a random AES-256-GCM key. The encrypted file is padded (Padmé, a
 
 ### 4.4 Calls
 
-- One to one, WebRTC with DTLS-SRTP. Each frame of sound and picture is encrypted once more with AES-GCM under the call key.
+- WebRTC with DTLS-SRTP. Each frame of sound and picture is encrypted once more with AES-GCM under the call key.
+- In a group, up to four people, everyone has a separate connection with each of the others, with a key only those two have. Whoever leaves has no key that still opens anything.
 - Offer and answer are ordinary encrypted messages, so nobody can put themselves in the middle of the call's own handshake.
 - Sound and picture always go through our server, so neither side learns the other's IP address.
 - Sound has a constant bit rate, because the size of packets can otherwise give away words.

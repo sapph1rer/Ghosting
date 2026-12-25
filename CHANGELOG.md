@@ -2,6 +2,24 @@
 
 What changed in every public version. The newest is first.
 
+## 0.7.0 · not released yet
+
+New
+
+- Voice and video calls in groups, up to four people. Everyone is connected to each of the others with a separate key.
+- Links in messages can be tapped. With Tor on, the app first asks whether to open them outside of it.
+
+Safer
+
+- The whole project was reviewed again. The code for linking a device now holds a secret, so not even our server could link it to another account.
+- Another app on the phone can no longer make Ghosting answer a call.
+- Members of a group can't pass off somebody else's messages as their own.
+- Nobody can fill up the server or your device with junk, and files that others send can't replace ones you have.
+- Old group keys are deleted after 7 days.
+- Files saved on Windows are marked as coming from someone else, so Windows warns before it runs a program.
+
+To link a new device, update Ghosting on your main device first. Group calls need 0.7.0 on every side.
+
 ## 0.6.0 · 26 December 2026
 
 New

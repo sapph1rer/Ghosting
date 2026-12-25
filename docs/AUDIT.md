@@ -4,7 +4,7 @@ Written for someone who has never seen the code. Every claim names the file it i
 Nobody outside the project has reviewed Ghosting yet. This document is a starting point, not evidence.
 The shorter version for everybody is the [whitepaper](whitepaper.en.md).
 
-- Version described: 0.6.0
+- Version described: 0.7.0
 - Languages: Rust (engine, relay, desktop), Kotlin (Android screens)
 - Rule of the project: standard protocols and well-known libraries only; no cipher or handshake of our own
 
@@ -43,7 +43,7 @@ other end, global traffic correlation, and floods larger than the server's line.
 | Signal identity | Curve25519 | Each device | PQXDH; signed by the device key with the prefix `ghosting-signal-identity:` |
 | Prekey bundles | Curve25519 + Kyber1024 | Each device, public half at the relay | 20 one-time ones and a last resort renewed every 15 days; each bundle as a whole is signed by the device key (`ghosting-pqxdh:`) |
 | Envelope key | X-Wing (X25519 + ML-KEM-768) | Each device | Outer layer; signed by the device key; the same for as long as the device exists |
-| Group session | Megolm | Each sending device | Renewed after 100 messages and whenever members or devices change |
+| Group session | Megolm | Each sending device | Renewed after 100 messages and whenever members or devices change. Receivers delete a replaced one after 7 days |
 | File key | AES-256-GCM | Inside the message | One per file |
 | Call key | 32 random bytes | Inside the call's offer | Encrypts every frame of sound and picture |
 | Data key | AES-256-GCM | In memory while unlocked | The local profile; wrapped by password, phrase, Windows Hello / DPAPI, Android Keystore |
@@ -64,7 +64,14 @@ other end, global traffic correlation, and floods larger than the server's line.
 
 Groups: the message is encrypted once with Megolm and the result sent to every device; the Megolm key travels over the
 pairwise sessions. The sender of a group message is whoever sent that key pairwise, not what the message says. A message
-number is accepted once.
+number is accepted once. Receivers keep each session under the device that sent its key, so a member can't hand on somebody else's key as
+their own (`a_member_cannot_pass_as_the_author_of_what_others_say`).
+
+Linking a device: the code it shows holds its id and 16 random bytes. What the primary device sends must repeat them, because the relay
+knows the id too and could otherwise claim the new device for an account of its own (`the_relay_cannot_link_a_new_device_to_an_account_of_its_own`).
+
+What others can leave on a device is limited: messages that wait for a key, devices per account, length of every field
+(`nobody_can_fill_this_device_or_replace_its_files`).
 
 **Older apps.** Between a 0.6.0 and a 0.5.x device, Olm (vodozemac: 3DH and Double Ratchet, not post-quantum) is used, inside the
 same post-quantum envelope. Once a device has spoken PQXDH with us we never go back to Olm with it (`Keys::met`). Before that,
@@ -85,7 +92,7 @@ a hostile relay can withhold the post-quantum bundle and so force Olm for a firs
 
 ## 6. Calls
 
-- One to one. Offer, answer and "ended" are ordinary encrypted messages (`Body::Call`), so the DTLS fingerprints inside the SDP
+- Offer, answer and "ended" are ordinary encrypted messages (`Body::Call`), so the DTLS fingerprints inside the SDP
   are authenticated by the same sessions. Only accepted contacts can ring. An offer older than 60 s only becomes "Missed call".
 - `iceTransportPolicy = relay`: sound and picture always go through coturn on our server. The only addresses in the SDP are the
   server's; the test `a_call_goes_through_the_server` checks this.
@@ -96,6 +103,9 @@ a hostile relay can withhold the post-quantum bundle and so force Olm for a firs
 - Every encoded frame is encrypted with AES-GCM (WebRTC's FrameCryptor) under a random key from the offer. FrameCryptor derives a
   **128-bit** key from it with PBKDF2 and a fixed salt.
 - Opus runs at a constant bit rate, because packet sizes of a variable one can give away spoken words.
+- Groups, up to four people (`engine/src/chat/room.rs`): everyone has a connection of this kind with each of the others, each with a key of its own
+  that only those two get. There is no key for the whole call, so none has to change when somebody leaves. "I'm in the call" goes to the
+  group's members; offers only from people in the group, to someone who is in the call. Whoever is taken out of the group is cut off by each of the others.
 - Calls are refused while Tor or a proxy is on, rather than going around it.
 
 ## 7. The relay
@@ -103,7 +113,8 @@ a hostile relay can withhold the post-quantum bundle and so force Olm for a firs
 Rust, axum, SQLite. Stores envelopes until the device confirms them, 14 days at most, with the time rounded to the hour. No access
 log. A device that hasn't connected for 180 days is forgotten; an account's signed list of devices stays, so that a removed device can't put an old
 one back. Caddy in front terminates TLS and logs nothing either. Accounts are proven with a signed challenge on the WebSocket; sending,
-lookups and files are anonymous. Limits per address are kept in memory for about an hour. The settings are in `deploy/`; the
+lookups and files are anonymous. Limits per address (requests, bytes stored, requests at once, open connections) are kept in memory for about
+an hour. Files go through a temporary file, never whole through memory. When space runs out, files are refused first and keys last. The settings are in `deploy/`; the
 systemd unit gives the program no home, no capabilities, no core dumps and no swap.
 
 ## 8. Known weaknesses and decisions we would like a second opinion on
@@ -157,7 +168,8 @@ cargo test --workspace
 
 Tests worth reading: `engine/src/chat.rs` (a relay in memory with several devices, replays, revocation, strangers, junk),
 `relay/src/main.rs` (the real relay with real clients, floods, malformed input), `desktop/src/rtc.rs` (a call between two real WebRTC
-stacks: heard and seen with the key, nothing with another one). `FUZZ=25000` makes the junk tests run for longer.
+stacks: heard and seen with the key, nothing with another one; and three people in a group). `FUZZ=25000` makes the junk tests run for longer.
+`fuzz/` has cargo-fuzz targets (Linux, nightly) for everything that reads a file or a message from somebody else.
 Ignored by default because they need the network: `through_tor`, `a_call_goes_through_the_server`.
 
 ## 11. Questions we would ask
