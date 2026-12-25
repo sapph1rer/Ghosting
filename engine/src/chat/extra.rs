@@ -68,8 +68,7 @@ struct Backup {
 
 /// One line, no invisible characters that could reorder or hide text around it.
 fn clean_name(s: &str) -> String {
-    let hidden = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}');
-    s.chars().filter(|c| !hidden(*c)).take(MAX_NAME).collect::<String>().trim().to_string()
+    s.chars().filter(|c| !is_hidden(*c)).take(MAX_NAME).collect::<String>().trim().to_string()
 }
 
 impl Core {
@@ -214,7 +213,7 @@ impl Core {
         if invited {
             self.v2.joining.remove(&g.id);
         }
-        g.name = g.name.chars().filter(|c| !c.is_control()).take(100).collect();
+        g.name = g.name.chars().filter(|c| !is_hidden(*c)).take(100).collect();
         let Some(c) = self.chats.get_mut(&g.id) else {
             if g.admin != from && !g.admins.contains(from) {
                 return Err("group from someone who isn't its admin".into());
@@ -241,11 +240,7 @@ impl Core {
         if c.admin != from {
             if g.owner_rev > c.owner_rev {
                 // The owner's change that this one builds on is still on its way.
-                if self.v2.early.len() >= MAX_EARLY {
-                    self.v2.early.remove(0);
-                }
-                self.v2.early.push((from.into(), device.into(), json(&Body::Group(g))));
-                self.dirty = true;
+                self.keep_early(from, device, Body::Group(g));
                 return Ok(());
             }
             // Admins change the name and the members, not each other.
@@ -656,17 +651,19 @@ impl Core {
         let known = self.chats.get(&gid).is_some_and(|c| c.group.as_ref().is_some_and(|m| m.iter().any(|x| x == from)));
         if !known && !self.v2.gone.contains_key(&gid) {
             // The admin's message about this person or group may still be on its way.
-            if self.v2.early.len() >= MAX_EARLY {
-                self.v2.early.remove(0);
-            }
-            self.v2.early.push((from.into(), device.into(), json(&Body::GroupKey { group: g, session_key })));
-            self.dirty = true;
+            self.keep_early(from, device, Body::GroupKey { group: g, session_key });
             return Ok(());
         }
         let key = SessionKey::from_base64(&session_key).map_err(|e| e.to_string())?;
         let sess = InboundGroupSession::new(&key, vodozemac::megolm::SessionConfig::version_2());
         // Never over an existing one: that would forget which messages were already read.
-        self.in_groups.entry(sess.session_id()).or_insert(InGroup { sender: from.into(), device: device.into(), group: gid, sess, seen: HashSet::new() });
+        let name = group_key(device, &sess.session_id());
+        if !self.in_groups.contains_key(&name) {
+            for old in self.in_groups.values_mut().filter(|o| o.device == device && o.group == gid && o.until == 0) {
+                old.until = now() + OLD_GROUP_KEY;
+            }
+            self.in_groups.insert(name, InGroup { sender: from.into(), device: device.into(), group: gid, sess, until: 0, seen: HashSet::new() });
+        }
         self.dirty = true;
         for (f, p) in std::mem::take(&mut self.stash) {
             if let Err(e) = self.on_payload(&f, &p) {
@@ -675,6 +672,20 @@ impl Core {
         }
         self.retry_early();
         Ok(())
+    }
+
+    pub(super) fn keep_early(&mut self, from: &str, device: &str, body: Body) {
+        let body = json(&body);
+        // A full group with its longest name takes 20 KB.
+        if body.len() > 64 << 10 {
+            return;
+        }
+        let mut bytes = self.v2.early.iter().map(|e| e.2.len()).sum::<usize>() + body.len();
+        while self.v2.early.len() >= MAX_EARLY || bytes > MAX_WAITING {
+            bytes -= self.v2.early.remove(0).2.len();
+        }
+        self.v2.early.push((from.into(), device.into(), body));
+        self.dirty = true;
     }
 
     /// Look again at keys that came before the admin's message.
@@ -720,6 +731,9 @@ impl Core {
         }
         let found = c.change(from, &inner.body);
         if let (false, Body::Vote { id: poll, choices }) = (found, inner.body) {
+            if poll.len() > MAX_ID {
+                return Err("bad vote".into());
+            }
             if self.v2.early_votes.len() >= MAX_EARLY_VOTES {
                 self.v2.early_votes.remove(0);
             }
@@ -795,7 +809,8 @@ impl Core {
     /// Only the person I wrote to can confirm it, and only in our own chat.
     pub(super) fn on_receipt(&mut self, from: &str, ids: &[String], state: State) {
         let Some(c) = self.chats.get_mut(from).filter(|c| c.group.is_none()) else { return };
-        for m in c.msgs.iter_mut().filter(|m| m.mine && !m.id.is_empty() && m.state != State::Read && ids.contains(&m.id)) {
+        let ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        for m in c.msgs.iter_mut().filter(|m| m.mine && !m.id.is_empty() && m.state != State::Read && ids.contains(m.id.as_str())) {
             m.state = state;
         }
         self.dirty = true;
@@ -1206,7 +1221,7 @@ impl Chat {
                 let ok = |m: &&mut Msg| m.id == *id && m.sender == from && matches!(m.body, MsgBody::Text(_));
                 let Some(m) = self.msgs.iter_mut().find(ok) else { return false };
                 m.body = MsgBody::Text(text.clone());
-                m.mentions = mentions.iter().take(MAX_MENTIONS).cloned().collect();
+                m.mentions = mentions.iter().filter(|m| m.len() <= MAX_ID).take(MAX_MENTIONS).cloned().collect();
                 m.edited = true;
             }
             _ => {}

@@ -103,6 +103,8 @@ fn text(e: SignalProtocolError) -> String {
 
 /// How long an older signed key is kept for messages still on their way.
 const OLD_KEYS: usize = 3;
+/// One-time bundles kept. Anyone may take one from the relay and never use it, so there must be an end to them.
+const MAX_ONE: usize = 300;
 
 impl Keys {
     /// Make our identity, once.
@@ -174,6 +176,13 @@ impl Keys {
             }
         }
         let one = (0..n).map(|_| self.bundle(true, sign)).collect::<SignalResult<_>>().map_err(text)?;
+        while self.one.0.len() > MAX_ONE {
+            self.one.0.pop_first();
+        }
+        let old: Vec<u32> = self.kyber.0.iter().filter(|(_, k)| !k.last).map(|(id, _)| *id).collect();
+        for id in old.iter().rev().skip(MAX_ONE) {
+            self.kyber.0.remove(id);
+        }
         Ok((self.last.clone().expect("set above"), one))
     }
 
@@ -390,6 +399,15 @@ mod tests {
             b.forget(name);
             assert!(b.decrypt("b", name, ty, &m, &sig, check).is_err(), "a replay of a forgotten session");
         }
+        // Taken and never used: the newest stay, and so does the last resort.
+        let mut k = device();
+        k.publish(MAX_ONE, 1, 50, &sign).unwrap();
+        let (_, new) = k.publish(20, 1, 50, &sign).unwrap();
+        assert_eq!((k.one.0.len(), k.kyber.0.len()), (MAX_ONE, MAX_ONE + 1));
+        let mut c = device();
+        c.start("c", "k", &new[0], check).unwrap();
+        let (ty, m, sig) = c.encrypt("c", "k", b"hi", &sign).unwrap();
+        assert_eq!(k.decrypt("k", "c", ty, &m, &sig, check).unwrap(), b"hi");
         // Renewed when old; the one before still opens what is on its way.
         let mut late = device();
         late.start("e", "b", &last, check).unwrap();

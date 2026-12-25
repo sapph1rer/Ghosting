@@ -28,6 +28,8 @@ pub struct Client {
     turn: Turn,
     /// The call that `call_setup` was already given out for.
     begun: Option<String>,
+    /// The connections of a group call that `room_setup` was already given out for.
+    linked: HashSet<String>,
     /// After a failure, wait until then before the next try.
     resume: Instant,
     /// Lookups without an answer yet, and downloads that failed; both forgotten at every retry.
@@ -43,6 +45,7 @@ enum Turn {
     None,
     Asked,
     Got(proto::Turn),
+    Failed,
 }
 
 /// What WebRTC needs to begin.
@@ -51,6 +54,12 @@ pub struct CallSetup {
     pub key: Vec<u8>,
     /// Their half, when I'm the one who answers.
     pub offer: Option<String>,
+}
+
+/// The same for one of the connections of a group call.
+pub struct LinkSetup {
+    pub link: String,
+    pub setup: CallSetup,
 }
 
 pub const MIN_PASSWORD: usize = 8;
@@ -352,7 +361,7 @@ impl Client {
         Client { core, vault, path, net, notify, wiped: false, online: false, retried: now, sending: None, getting: None,
             calling: None,
             turn: Turn::None,
-            begun: None, resume: now, asked: HashSet::new(), skip: HashSet::new(), _lock: lock }
+            begun: None, linked: HashSet::new(), resume: now, asked: HashSet::new(), skip: HashSet::new(), _lock: lock }
     }
 
     /// Reconnects right away.
@@ -609,10 +618,15 @@ impl Client {
                     self.core.on_devices(account, list);
                 }
                 Event::Turn(t) => match t {
-                    Some(t) if self.core.call.is_some() => self.turn = Turn::Got(t),
-                    None if self.core.call.is_some() => {
-                        self.core.notice = Some("The server can't carry calls yet".into());
+                    Some(t) if self.core.busy() => self.turn = Turn::Got(t),
+                    None if self.core.busy() => {
+                        // Those I'm already connected to stay; `retry` asks again.
+                        self.turn = Turn::Failed;
                         self.core.call_failed();
+                        if self.core.room.as_ref().is_none_or(|r| !r.ringing && r.live.is_none()) {
+                            self.core.notice = Some("The server can't carry calls yet".into());
+                            self.core.end_room();
+                        }
                     }
                     _ => {}
                 },
@@ -648,6 +662,9 @@ impl Client {
         self.core.flush_receipts();
         if self.online && self.retried.elapsed() >= Duration::from_secs(20) {
             self.retried = Instant::now();
+            if matches!(self.turn, Turn::Failed) {
+                self.turn = Turn::None;
+            }
             self.asked.clear();
             self.skip.clear();
             self.core.retry();
@@ -682,10 +699,10 @@ impl Client {
                 http(Req::Devices(id));
             }
         }
-        match self.core.call {
-            None => self.turn = Turn::None,
+        match self.core.busy() {
+            false => self.turn = Turn::None,
             // Asked for while it still rings, so answering is quick.
-            Some(_) if matches!(self.turn, Turn::None) => {
+            true if matches!(self.turn, Turn::None) => {
                 self.turn = Turn::Asked;
                 let _ = self.net.fast.send(Req::Turn);
             }
@@ -728,6 +745,23 @@ impl Client {
         self.begun = Some(c.id.clone());
         let turn = turn.clone();
         Some(CallSetup { turn, key: crate::chat::call_key(&c.key), offer: if c.out { None } else { c.theirs.take() } })
+    }
+
+    /// The same in a group: the next of the others there is everything for. Once for each connection.
+    pub fn room_setup(&mut self) -> Option<LinkSetup> {
+        use crate::chat::LinkStep;
+        let Some(r) = &mut self.core.room else {
+            self.linked.clear();
+            return None;
+        };
+        let l = r.links.values_mut().find(|l| !self.linked.contains(&l.id) && if l.out { l.step == LinkStep::Offering } else { l.theirs.is_some() })?;
+        if !matches!(self.turn, Turn::Got(_)) {
+            return None;
+        }
+        // A name of its own for each: the TURN server counts by it. `send` asks for the next one.
+        let Turn::Got(turn) = std::mem::replace(&mut self.turn, Turn::None) else { return None };
+        self.linked.insert(l.id.clone());
+        Some(LinkSetup { link: l.id.clone(), setup: CallSetup { turn, key: crate::chat::call_key(&l.key), offer: if l.out { None } else { l.theirs.take() } } })
     }
 
     /// Delete this profile from disk (revoked, or the user asked).

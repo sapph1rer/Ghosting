@@ -62,7 +62,7 @@ pub fn call_key(key: &str) -> Vec<u8> {
 }
 
 /// As in "3:12".
-fn length(secs: u64) -> String {
+pub(super) fn length(secs: u64) -> String {
     match secs / 3600 {
         0 => format!("{}:{:02}", secs / 60, secs % 60),
         h => format!("{h}:{:02}:{:02}", secs / 60 % 60, secs % 60),
@@ -71,7 +71,7 @@ fn length(secs: u64) -> String {
 
 impl Core {
     pub fn start_call(&mut self, peer: &str, video: bool) -> Result<(), String> {
-        if self.call.is_some() {
+        if self.call.is_some() || self.room.is_some() {
             return Err("You are already in a call".into());
         }
         if self.v2.proxy.is_some() {
@@ -136,15 +136,15 @@ impl Core {
             Step::Live(t) => format!("Call: {}", length(now().saturating_sub(t))),
             _ => why.to_string(),
         };
-        self.log_call(&c.peer, c.out, &text);
+        let from = if c.out { self.me().to_string() } else { c.peer.clone() };
+        self.log_call(&c.peer, &from, &text);
     }
 
-    fn log_call(&mut self, peer: &str, mine: bool, text: &str) {
+    pub(super) fn log_call(&mut self, chat: &str, from: &str, text: &str) {
         let missed = text == "Missed call";
-        let expires = self.chats.get(peer).and_then(|c| c.ttl).map(|t| now() + t);
-        let sender = if mine { self.me().to_string() } else { peer.to_string() };
+        let expires = self.chats.get(chat).and_then(|c| c.ttl).map(|t| now() + t);
         // Only a missed one is news.
-        self.push(peer, Msg { id: b64(random::<16>()), state: State::Sent, mine: !missed, sender, ts: now(), expires, body: MsgBody::System(text.into()), reply: None, reactions: BTreeMap::new(), edited: false, mentions: vec![] });
+        self.push(chat, Msg { id: b64(random::<16>()), state: State::Sent, mine: !missed, sender: from.into(), ts: now(), expires, body: MsgBody::System(text.into()), reply: None, reactions: BTreeMap::new(), edited: false, mentions: vec![] });
     }
 
     fn tell_peer(&mut self, part: Part) {
@@ -172,7 +172,11 @@ impl Core {
                 return;
             }
             if now().saturating_sub(ts) > STALE || self.v2.proxy.is_some() {
-                return self.log_call(from, false, "Missed call");
+                return self.log_call(from, from, "Missed call");
+            }
+            if self.room.is_some() {
+                self.say(from, id, Part::Busy);
+                return self.log_call(from, from, "Missed call");
             }
             match &self.call {
                 // We called each other at the same moment: the same one of the two goes on at both ends.
@@ -183,7 +187,7 @@ impl Core {
                 }
                 Some(_) => {
                     self.say(from, id, Part::Busy);
-                    return self.log_call(from, false, "Missed call");
+                    return self.log_call(from, from, "Missed call");
                 }
                 None => {}
             }

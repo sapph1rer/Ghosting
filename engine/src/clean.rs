@@ -324,6 +324,9 @@ fn heif_hidden(d: &[u8], mut at: usize, end: usize) -> Option<Vec<(usize, usize)
         };
         let start = be(p + 2, base)?.checked_add(if in_idat { idat } else { 0 })?;
         let extents = be(p + 2 + base, 2)?;
+        if index + off + len == 0 && extents > 1 {
+            return None; // it takes no room in the file to claim millions of these
+        }
         p += 4 + base;
         for _ in 0..extents {
             let from = start.checked_add(be(p + index, off)?)?;

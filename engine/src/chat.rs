@@ -17,8 +17,10 @@ use vodozemac::{
 
 mod call;
 mod extra;
+mod room;
 mod story;
 pub use call::{call_key, Call, Step};
+pub use room::{Going, Link, LinkStep, Room, MOST as MOST_IN_CALL};
 pub use story::{paper, MAX_STORY_TEXT, PAPERS, STORIES};
 pub use extra::{Hit, Profile, MAX_PHOTO};
 use extra::Restore;
@@ -54,8 +56,17 @@ const OUTBOX_AGE: u64 = 30 * 86400;
 /// Envelopes remembered to ignore a replay. Olm and Megolm refuse replays on their own; this also keeps
 /// a redelivery after a crash from looking like a broken message.
 const MAX_SEEN: usize = 5000;
-/// Group messages kept while waiting for their key.
+/// Group messages kept while waiting for their key. Anyone can send such, so also no more than this many bytes.
 const MAX_STASH: usize = 500;
+const MAX_WAITING: usize = 4 << 20;
+/// How long a group key still opens what was on its way when that device began a new one. Then it is deleted, so that
+/// nobody can open old messages with it.
+const OLD_GROUP_KEY: u64 = 7 * 86400;
+/// Everything that goes to an account goes to each of its devices, so nobody may have thousands.
+const MAX_DEVICES: usize = 30;
+const MAX_LIST: usize = 32 << 10;
+/// Ours have 22 to 24 characters.
+const MAX_ID: usize = 64;
 const LINK_PREFIX: &str = "ghosting-link:";
 const JOIN_PREFIX: &str = "ghosting-join:";
 const CONTACT_PREFIX: &str = "ghosting-contact:";
@@ -318,11 +329,14 @@ pub struct Chat {
     /// How this chat looks here; only the app knows what it means.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub theme: String,
+    /// The call that is going on in this group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    room: Option<Going>,
 }
 
 impl Default for Chat {
     fn default() -> Self {
-        Chat { name: String::new(), group: None, msgs: vec![], ttl: None, unread: 0, verified: false, accepted: true, admin: String::new(), admins: BTreeSet::new(), rev: 0, owner_rev: 0, left: false, pinned: false, muted: false, mentioned: false, archived: false, theme: String::new() }
+        Chat { name: String::new(), group: None, msgs: vec![], ttl: None, unread: 0, verified: false, accepted: true, admin: String::new(), admins: BTreeSet::new(), rev: 0, owner_rev: 0, left: false, pinned: false, muted: false, mentioned: false, archived: false, theme: String::new(), room: None }
     }
 }
 
@@ -423,6 +437,8 @@ enum Body {
     StoryGone { id: String },
     /// About the call `id`.
     Call { id: String, part: call::Part },
+    /// About the call `id` in this group.
+    Room { group: String, id: String, part: room::Part },
     /// To my own devices only. None = no link any more.
     Invite { group: String, invite: Option<Invite> },
     /// Primary -> newly linked device: a file with everything said so far.
@@ -430,7 +446,7 @@ enum Body {
     Profile(Profile),
     /// Primary -> newly linked device: who we are and who we talk to (no history).
     /// `waiting`: chats I haven't accepted yet, so they still wait there too.
-    Provision { contacts: Vec<Contact>, groups: Vec<GroupInfo>, #[serde(default)] waiting: Vec<String>, #[serde(default)] blocked: HashSet<String> },
+    Provision { contacts: Vec<Contact>, groups: Vec<GroupInfo>, #[serde(default)] waiting: Vec<String>, #[serde(default)] blocked: HashSet<String>, #[serde(default)] link: String },
     /// To my own devices only.
     Block { id: String, on: bool },
     /// Primary -> newly linked device: what a contact calls themselves.
@@ -547,11 +563,19 @@ struct Known {
     fetched: u64,
 }
 
+/// A group session is looked up together with the device that shared it: a member who passes on somebody else's key as
+/// their own must not get to be the author of what is said with it.
+fn group_key(device: &str, session: &str) -> String {
+    format!("{device}|{session}")
+}
+
 struct InGroup {
     sender: String,
     device: String,
     group: String,
     sess: InboundGroupSession,
+    /// The device has a newer one: delete this at that time. 0 = it is the current one.
+    until: u64,
     /// Message numbers already read. A Megolm message decrypts twice, so a replay must be caught here.
     seen: HashSet<u32>,
 }
@@ -562,6 +586,8 @@ struct InGroupDisk {
     device: String,
     group: String,
     pickle: InboundGroupSessionPickle,
+    #[serde(default)]
+    until: u64,
     #[serde(default)]
     seen: HashSet<u32>,
 }
@@ -634,6 +660,9 @@ pub struct Saved {
     #[serde(default)]
     pub blocked: BTreeSet<String>,
     seen: VecDeque<String>,
+    /// Only in the link code of a new device: whoever links it must have seen the code.
+    #[serde(default)]
+    link: String,
     /// My own devices' names.
     names: HashMap<String, String>,
     /// Where the relay sends an empty wake-up ping.
@@ -750,6 +779,8 @@ pub struct Core {
     heard: HashMap<String, u64>,
     /// The one call there can be. Never saved.
     pub call: Option<Call>,
+    /// Or this one, in a group.
+    pub room: Option<Room>,
 }
 
 fn json<T: Serialize>(v: &T) -> String {
@@ -852,7 +883,9 @@ impl Core {
 
     /// A device waiting to be linked to an existing account by scanning `link_code()`.
     pub fn new_unlinked(server: String, device_name: String) -> Self {
-        Self::from_disk(Self::blank(server, device_name))
+        let mut d = Self::blank(server, device_name);
+        d.saved.link = b64(random::<16>());
+        Self::from_disk(d)
     }
 
     pub fn from_disk(d: Disk) -> Self {
@@ -876,7 +909,9 @@ impl Core {
                 .into_iter()
                 .map(|(k, v)| {
                     let sess = InboundGroupSession::from_pickle(v.pickle);
-                    (k, InGroup { sender: v.sender, device: v.device, group: v.group, sess, seen: v.seen })
+                    // Up to 0.6 the device wasn't part of the name.
+                    let k = if k.contains('|') { k } else { group_key(&v.device, &k) };
+                    (k, InGroup { until: v.until, sender: v.sender, device: v.device, group: v.group, sess, seen: v.seen })
                 })
                 .collect(),
             stash: d.stash,
@@ -899,6 +934,7 @@ impl Core {
             typed: HashMap::new(),
             heard: HashMap::new(),
             call: None,
+            room: None,
         };
         c.upgrade(d.pending_dev, d.pending_acct);
         c
@@ -965,7 +1001,7 @@ impl Core {
                 .in_groups
                 .iter()
                 .map(|(k, v)| {
-                    let d = InGroupDisk { sender: v.sender.clone(), device: v.device.clone(), group: v.group.clone(), pickle: v.sess.pickle(), seen: v.seen.clone() };
+                    let d = InGroupDisk { until: v.until, sender: v.sender.clone(), device: v.device.clone(), group: v.group.clone(), pickle: v.sess.pickle(), seen: v.seen.clone() };
                     (k.clone(), d)
                 })
                 .collect(),
@@ -1015,7 +1051,7 @@ impl Core {
 
     /// Shown as a QR code on a new device; the primary scans it to link.
     pub fn link_code(&self) -> String {
-        format!("{LINK_PREFIX}{}:{}", self.device, self.device_name)
+        format!("{LINK_PREFIX}{}:{}:{}", self.device, self.device_name, self.v2.link)
     }
 
     pub fn devices(&self) -> Vec<DeviceInfo> {
@@ -1074,12 +1110,17 @@ impl Core {
             return Err("Only the main device can add devices".into());
         }
         let (id, name) = code.trim().strip_prefix(LINK_PREFIX).and_then(|r| r.split_once(':')).ok_or("Invalid link code")?;
+        // A device from before 0.7 shows no secret.
+        let (name, secret) = name.rsplit_once(':').filter(|(_, s)| b64d(s).is_ok_and(|s| s.len() == 16)).unwrap_or((name, ""));
         if !valid_id(id) {
             return Err("Invalid link code".into());
         }
         let mut devices: Vec<String> = self.lists[self.me()].list.devices.iter().map(|d| d.id.clone()).collect();
         if devices.iter().any(|d| d == id) {
             return Err("This device is already linked".into());
+        }
+        if devices.len() >= MAX_DEVICES {
+            return Err("There are too many devices".into());
         }
         devices.push(id.to_string());
         self.v2.names.insert(id.to_string(), name.chars().take(40).collect());
@@ -1097,7 +1138,7 @@ impl Core {
             .collect();
         let waiting = self.chats.iter().filter(|(_, c)| !c.accepted).map(|(k, _)| k.clone()).collect();
         let blocked = self.v2.blocked.iter().cloned().collect();
-        self.post(id, control(Body::Provision { contacts, groups, waiting, blocked }));
+        self.post(id, control(Body::Provision { contacts, groups, waiting, blocked, link: secret.into() }));
         // One each: a photo is up to 64 KB and all of them would not fit in one message.
         for (contact, profile) in self.v2.profiles.clone() {
             self.post(id, control(Body::ContactProfile { id: contact, profile }));
@@ -1126,18 +1167,24 @@ impl Core {
 
     /// Take a signed list if it is newer than what we have; forget removed devices.
     fn accept_list(&mut self, account: &str, signed: &str) -> Result<(), String> {
+        if signed.len() > MAX_LIST {
+            return Err("the device list is too long".into());
+        }
         let s: SignedList = serde_json::from_str(signed).map_err(|e| e.to_string())?;
         let list = s.verify().ok_or("device list has a bad signature")?;
         if list.account != account {
             return Err("device list for the wrong account".into());
+        }
+        if list.devices.len() > MAX_DEVICES {
+            return Err("the device list is too long".into());
         }
         if self.v2.restore.is_some() && Some(account) == self.me.as_deref() {
             return Ok(()); // still says we don't exist; finish_restore replaces it
         }
         let old = self.lists.get(account).map(|k| k.list.clone());
         if let Some(o) = &old {
-            if list.version < o.version {
-                // rollback attempt (or stale relay): keep ours, it is still the newest we trust
+            if list.version <= o.version {
+                // rollback attempt (or stale relay), or nothing new: keep ours, it is still the newest we trust
                 self.lists.get_mut(account).expect("present").fetched = now();
                 return Ok(());
             }
@@ -1928,10 +1975,14 @@ impl Core {
         }
         let n = self.v2.stories.len();
         self.v2.stories.retain(|m| m.expires.is_none_or(|e| e > t));
+        let k = self.in_groups.len();
+        self.in_groups.retain(|_, g| g.until == 0 || g.until > t);
+        self.dirty |= k != self.in_groups.len();
         changed |= n != self.v2.stories.len();
         self.dirty |= changed;
         self.tidy |= changed;
         self.sweep_call();
+        self.sweep_room();
         // An offer nobody could be told of for a minute is no use either.
         self.v2.outbox.retain(|q| !matches!(q.item, Item::Send { call: true, .. }) || q.at + 60 > t);
         // Typing that couldn't be told at once is stale.
@@ -1967,10 +2018,16 @@ impl Core {
                 self.accept(&account, from, inner, None)
             }
             Kind::Group { session } => {
-                let Some(ig) = self.in_groups.get_mut(session) else {
+                let Some(ig) = self.in_groups.get_mut(&group_key(from, session)) else {
                     // key not here yet (Olm key-share may still be in flight)
-                    if self.stash.len() >= MAX_STASH {
-                        self.stash.remove(0);
+                    if payload.len() > MAX_WAITING / 4 {
+                        return Err("the message is too long".into());
+                    }
+                    let mut bytes = self.stash.iter().map(|(_, p)| p.len()).sum::<usize>() + payload.len();
+                    while self.stash.len() >= MAX_STASH || bytes > MAX_WAITING {
+                        // Whoever we know nothing of goes first: a stranger's junk must not push out what a friend said.
+                        let i = self.stash.iter().position(|(f, _)| self.owner(f).is_none()).unwrap_or(0);
+                        bytes -= self.stash.remove(i).1.len();
                     }
                     self.stash.push((from.to_string(), payload.to_string()));
                     return Ok(());
@@ -2012,8 +2069,17 @@ impl Core {
         Ok(r.plaintext)
     }
 
-    fn accept(&mut self, from: &str, device: &str, inner: Inner, group: Option<String>) -> Result<(), String> {
+    fn accept(&mut self, from: &str, device: &str, mut inner: Inner, group: Option<String>) -> Result<(), String> {
         let mine = Some(from) == self.me.as_deref();
+        // Not linked to anyone yet: nobody else has anything to say.
+        if self.me.is_none() && !matches!(inner.body, Body::Provision { .. }) {
+            return Ok(());
+        }
+        if inner.id.len() > MAX_ID {
+            return Err("bad message".into());
+        }
+        inner.reply = inner.reply.filter(|r| r.len() <= MAX_ID);
+        inner.mentions.retain(|m| m.len() <= MAX_ID);
         if !mine && self.is_blocked(from) {
             // Groups we share keep working; what this person says or does in them is not shown.
             let needed = match &inner.body {
@@ -2029,11 +2095,16 @@ impl Core {
             self.heard.insert(from.to_string(), now());
         }
         let body = match inner.body {
-            Body::Provision { contacts, groups, waiting, blocked } => {
+            Body::Provision { contacts, groups, waiting, blocked, link } => {
                 // Only an unlinked device takes this, and only for an account whose signed list names it.
                 let ok = self.me.is_none() && self.has_device(from, &self.device);
                 if !ok {
                     return Err("unexpected provisioning message".into());
+                }
+                // The relay knows this device's key too and could name it in a list of its own; the code it hasn't seen.
+                if link != self.v2.link {
+                    self.notice = Some("This device wasn't linked: update Ghosting on your main device, remove this one there and link it again".into());
+                    return Ok(());
                 }
                 self.me = Some(from.to_string());
                 self.claim_account();
@@ -2074,6 +2145,8 @@ impl Core {
                 self.on_profile(from, p);
                 return Ok(());
             }
+            // A little more, because names in it became marks.
+            Body::Text(t) if t.len() > MAX_TEXT + (4 << 10) => return Err("the message is too long".into()),
             Body::Text(t) => MsgBody::Text(t),
             Body::Poll { question, options, multi } => {
                 let p = Poll { question, options, multi, ..Default::default() };
@@ -2094,6 +2167,10 @@ impl Core {
             }
             Body::Call { id, part } => {
                 self.on_call(from, inner.ts, id, part);
+                return Ok(());
+            }
+            Body::Room { group, id, part } => {
+                self.on_room(from, inner.ts, group, id, part);
                 return Ok(());
             }
             Body::Typing { group } => {
@@ -2171,6 +2248,10 @@ impl Core {
         if !inner.id.is_empty() && chat.msgs.iter().any(|m| m.id == inner.id) {
             return Ok(());
         }
+        if !self.is_new_file(&body) {
+            return Err("bad file".into());
+        }
+        let chat = self.chats.get_mut(&chat_id).ok_or("unknown chat")?;
         let id = if inner.id.is_empty() { b64(random::<16>()) } else { inner.id };
         // The other side picks these numbers: no dates in the future, no overflowing timers.
         let ts = inner.ts.min(now());
@@ -2192,6 +2273,29 @@ impl Core {
     }
 }
 
+impl Core {
+    /// A file is stored under the name its sender gave it, so one that is here already (they know some, from a group)
+    /// would be overwritten.
+    fn is_new_file(&self, b: &MsgBody) -> bool {
+        let parts = b.parts();
+        let ids: HashSet<&str> = parts.iter().map(|p| p.id.as_str()).collect();
+        ids.len() == parts.len() && (parts.is_empty() || !self.file_ids().iter().any(|i| ids.contains(i.as_str())))
+    }
+}
+
+/// Characters that nobody sees but that reorder or hide the text around them.
+fn is_hidden(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+}
+
+/// A name to show and to save under: without a folder in it, and nothing that makes "exe" look like "jpg". The end stays,
+/// since it says what kind of file it is.
+fn file_name(s: &str) -> String {
+    let all: Vec<char> = s.chars().filter(|c| !is_hidden(*c)).map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
+    let name: String = all[all.len().saturating_sub(200)..].iter().collect();
+    Some(name.trim().trim_end_matches('.')).filter(|n| !n.is_empty()).unwrap_or("file").into()
+}
+
 /// A file as the other side describes it.
 fn file_body(b: Body) -> Result<MsgBody, String> {
     let Body::File { name, id, key, size, more, once, twice } = b else { return Err("bad file".into()) };
@@ -2199,6 +2303,7 @@ fn file_body(b: Body) -> Result<MsgBody, String> {
     if !proto::valid_blob(&id) || more.iter().any(|p| !proto::valid_blob(&p.id)) || more.len() > MAX_FILE / PART || total > MAX_FILE as u64 {
         return Err("bad file".into());
     }
+    let name = file_name(&name);
     let state = if total > MAX_AUTO as u64 { FileState::Offered } else { FileState::Waiting };
     let file = Part { id, key, size }.waiting(state);
     Ok(MsgBody::File { name, file, more: more.into_iter().map(|p| p.waiting(state)).collect(), once, looks: if once && twice { 2 } else { 0 }, data: String::new() })
@@ -2523,6 +2628,118 @@ mod tests {
     }
 
     #[test]
+    fn a_group_call_connects_everyone_with_everyone() {
+        use room::LinkStep;
+        let mut r = Relay::default();
+        let [mut a, mut b, mut c, mut d, mut e] = ["a", "b", "c", "d", "e"].map(person);
+        online(&mut r, &mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
+        let ids: Vec<String> = [&a, &b, &c, &d, &e].map(acct).to_vec();
+        for (i, id) in ids.iter().enumerate().skip(1) {
+            a.add_contact(id, &format!("p{i}")).unwrap();
+        }
+        let gid = a.create_group("g".into(), ids[1..].to_vec());
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
+        let ringing = |x: &Core| x.room.as_ref().is_some_and(|r| r.ringing);
+        a.start_room(&gid, true).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
+        assert!(!ringing(&b) && b.room_in(&gid).is_none(), "not in a group that wasn't accepted");
+        a.end_room();
+        for x in [&mut b, &mut c, &mut d, &mut e] {
+            x.accept_chat(&gid);
+        }
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
+
+        // What the apps do: every offer and answer that is wanted. Then everyone hears everyone.
+        fn meet(r: &mut Relay, all: &mut [&mut Core]) {
+            for _ in 0..4 {
+                r.pump(all);
+                for x in all.iter_mut() {
+                    let todo: Vec<(String, bool)> = x.room.iter().flat_map(|r| r.links.values()).filter(|l| if l.out { l.step == LinkStep::Offering } else { l.theirs.is_some() }).map(|l| (l.id.clone(), l.out)).collect();
+                    for (l, out) in todo {
+                        x.room.as_mut().unwrap().links.values_mut().filter(|k| k.id == l && !out).for_each(|k| assert_eq!(k.theirs.take().unwrap(), "offer"));
+                        x.room_sdp(&l, if out { "offer" } else { "answer" }.into());
+                    }
+                }
+                r.pump(all);
+                for x in all.iter_mut() {
+                    let up: Vec<String> = x.room.iter().flat_map(|r| r.links.values()).filter(|l| l.step == LinkStep::Connecting && (!l.out || l.theirs.as_deref() == Some("answer"))).map(|l| l.id.clone()).collect();
+                    up.iter().for_each(|l| x.room_live(l));
+                }
+            }
+        }
+        let live = |x: &Core| x.room.iter().flat_map(|r| &r.links).filter(|(_, l)| l.step == LinkStep::Live).map(|(a, _)| a.clone()).collect::<Vec<_>>();
+        let key = |x: &Core, who: &str| x.room.as_ref().unwrap().links[who].key.clone();
+
+        a.start_room(&gid, true).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
+        assert!([&b, &c, &d, &e].iter().all(|x| ringing(x)) && b.start_call(&ids[0], false).is_err());
+        // Two answer at the same moment.
+        b.take_room(false);
+        c.take_room(true);
+        meet(&mut r, &mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
+        assert_eq!((live(&a).len(), live(&b).len(), live(&c).len()), (2, 2, 2));
+        assert!(key(&a, &ids[1]) == key(&b, &ids[0]) && key(&a, &ids[1]) != key(&a, &ids[2]) && key(&b, &ids[2]) == key(&c, &ids[1]));
+        assert!(c.room.as_ref().unwrap().links[&ids[0]].their_camera && !c.room.as_ref().unwrap().links[&ids[1]].their_camera);
+        b.room_camera(true);
+        d.end_room();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
+        assert!(c.room.as_ref().unwrap().links[&ids[1]].their_camera && d.room.is_none() && d.room_in(&gid).unwrap().who.len() == 3);
+
+        // The fourth comes in later; there is no place for a fifth.
+        d.start_room(&gid, false).unwrap();
+        meet(&mut r, &mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
+        assert!([&a, &b, &c, &d].iter().all(|x| live(x).len() == 3));
+        assert!(e.start_room(&gid, false).is_err());
+        // Not even if its app doesn't care; and nobody outside the group gets a word in.
+        let id = a.room.as_ref().unwrap().id.clone();
+        e.enter(&gid, id.clone(), false);
+        meet(&mut r, &mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
+        assert!(e.room.is_none() && e.notice.as_deref() == Some("The call is full") && live(&a).len() == 3);
+
+        // A connection that breaks is made again, once by one of the two.
+        let (l, n) = (a.room.as_ref().unwrap().links[&ids[1]].id.clone(), b.room.as_ref().unwrap().links[&ids[0]].id.clone());
+        a.room_failed(&l);
+        b.room_failed(&n);
+        meet(&mut r, &mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
+        assert!(live(&a).len() == 3 && live(&b).len() == 3 && a.room.as_ref().unwrap().links[&ids[1]].id != l);
+
+        // Whoever goes is gone everywhere, and so is who is taken out of the group.
+        b.end_room();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
+        assert!(live(&a) == [ids[2].clone(), ids[3].clone()] || live(&a) == [ids[3].clone(), ids[2].clone()]);
+        assert!(!e.room_in(&gid).unwrap().who.contains_key(&ids[1]));
+        a.remove_member(&gid, &ids[2]).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
+        for x in [&mut a, &mut b, &mut c, &mut d, &mut e] {
+            x.sweep();
+        }
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
+        assert!(c.room.is_none() && live(&a) == [ids[3].clone()] && live(&d) == [ids[0].clone()]);
+        d.end_room();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
+        // Nobody else comes: the microphone doesn't stay on.
+        a.room_ages(50);
+        a.sweep();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
+        assert!(a.room.is_none() && [&a, &b, &d, &e].iter().all(|x| x.room_in(&gid).is_none()));
+        let last = |x: &Core| x.chats[&gid].msgs.last().map(|m| m.body.clone());
+        assert!(matches!(last(&a), Some(MsgBody::System(t)) if t.starts_with("Call: ")));
+
+        // Two begin at the same time: one call is left, and it rings once for the third.
+        a.start_room(&gid, false).unwrap();
+        b.start_room(&gid, false).unwrap();
+        meet(&mut r, &mut [&mut a, &mut b, &mut d]);
+        assert!(live(&a) == [ids[1].clone()] && live(&b) == [ids[0].clone()] && ringing(&d));
+        assert!(a.room.as_ref().unwrap().id == b.room.as_ref().unwrap().id && d.room.as_ref().unwrap().id == a.room.as_ref().unwrap().id);
+        // It goes on for those who come back to it after a restart.
+        assert_eq!(Core::load(&d.to_disk()).unwrap().room_in(&gid).unwrap().who.len(), 2);
+        a.end_room();
+        b.end_room();
+        r.pump(&mut [&mut a, &mut b, &mut d]);
+        assert!(d.room.is_none() && matches!(last(&d), Some(MsgBody::System(t)) if t == "Missed call"));
+    }
+
+    #[test]
     fn archive_folders_and_messages_for_later() {
         let mut r = Relay::default();
         let (mut a, mut b) = (person("a"), person("b"));
@@ -2802,6 +3019,114 @@ mod tests {
         let ids: HashSet<_> = c.msgs.iter().map(|m| &m.id).collect();
         assert_eq!((ids.len(), c.msgs.iter().filter(|m| matches!(m.body, MsgBody::Text(_))).count()), (c.msgs.len(), 3));
         assert!(c.msgs.iter().all(|m| m.ts <= now() && m.expires.is_none_or(|e| e <= now() + MAX_TTL)));
+    }
+
+    #[test]
+    fn a_member_cannot_pass_as_the_author_of_what_others_say() {
+        let mut r = Relay::default();
+        let (mut a, mut b, mut c) = (person("a"), person("b"), person("c"));
+        online(&mut r, &mut [&mut a, &mut b, &mut c]);
+        let (aid, bid, cid, adev) = (acct(&a), acct(&b), acct(&c), a.device.clone());
+        let gid = b.create_group("g".into(), vec![aid.clone(), cid.clone()]);
+        b.send_text(&gid, "hi".into());
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        // Carl's key reaches Alice too. She gives it to Bob as hers, before Carl's own message gets there.
+        let key = c.group_session(&gid).unwrap().session_key().to_base64();
+        let info = b.group_info(&gid).unwrap();
+        b.on_group_key(&aid, &adev, info, key).unwrap();
+        c.send_text(&gid, "I said this".into());
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        let m = b.chats[&gid].msgs.last().unwrap();
+        assert!(m.sender == cid && matches!(&m.body, MsgBody::Text(t) if t == "I said this"));
+
+        // A key that was replaced opens what is still on its way, and then it is gone.
+        let carl = |b: &Core| b.in_groups.values().filter(|g| g.sender == cid).map(|g| g.until > 0).collect::<Vec<_>>();
+        assert_eq!(carl(&b), [false]);
+        c.out_groups.clear();
+        c.send_text(&gid, "with a new key".into());
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        assert_eq!(carl(&b).iter().filter(|old| **old).count(), 1);
+        b = Core::load(&b.to_disk()).unwrap();
+        b.sweep();
+        assert_eq!(carl(&b).len(), 2);
+        b.in_groups.values_mut().filter(|g| g.until > 0).for_each(|g| g.until = 1);
+        b.sweep();
+        assert_eq!(carl(&b), [false]);
+        c.send_text(&gid, "goes on".into());
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        assert_eq!(texts(&b, &gid), ["hi", "I said this", "with a new key", "goes on"]);
+        assert!(b.notice.is_none(), "{:?}", b.notice);
+        let _ = bid;
+    }
+
+    #[test]
+    fn the_relay_cannot_link_a_new_device_to_an_account_of_its_own() {
+        let mut r = Relay::default();
+        let (mut a, mut eve, mut a2) = (person("a"), person("eve"), Core::new_unlinked(String::new(), "my: phone".into()));
+        online(&mut r, &mut [&mut a, &mut eve, &mut a2]);
+        eve.add_contact(&acct(&a), "a").unwrap();
+        // It knows the device's key, but not the rest of the code on its screen.
+        eve.link_device(&format!("{LINK_PREFIX}{}:x", a2.device)).unwrap();
+        r.pump(&mut [&mut a, &mut eve, &mut a2]);
+        assert!(a2.me.is_none() && a2.chats.is_empty() && a2.take_notice().unwrap().starts_with("This device wasn't linked"));
+        let a2dev = a2.device.clone();
+        a2.accept(&acct(&eve), &eve.device, Inner { id: "x".into(), ts: 0, ttl: None, group: None, to: None, reply: None, mentions: vec![], body: Body::Text("hi".into()) }, None).unwrap();
+        assert!(a2.chats.is_empty(), "nobody writes to a device that is nobody's");
+        a.link_device(&a2.link_code()).unwrap();
+        r.pump(&mut [&mut a, &mut eve, &mut a2]);
+        assert_eq!((a2.me.clone(), a.v2.names[&a2dev].as_str()), (Some(acct(&a)), "my: phone"));
+    }
+
+    #[test]
+    fn nobody_can_fill_this_device_or_replace_its_files() {
+        let mut r = Relay::default();
+        let (mut a, mut b) = (person("a"), person("b"));
+        online(&mut r, &mut [&mut a, &mut b]);
+        let (aid, bid, adev) = (acct(&a), acct(&b), a.device.clone());
+        a.add_contact(&bid, "b").unwrap();
+        b.add_contact(&aid, "a").unwrap();
+        r.pump(&mut [&mut a, &mut b]);
+        // Group messages without a key, from someone I know and from nobody.
+        let junk = |n: usize| json(&Payload { kind: Kind::Group { session: "x".into() }, body: "A".repeat(n) });
+        b.on_payload(&adev, &junk(10)).unwrap();
+        for _ in 0..20 {
+            b.on_payload("nobody", &junk(900 << 10)).unwrap();
+        }
+        assert!(b.stash.iter().map(|s| s.1.len()).sum::<usize>() <= MAX_WAITING && b.stash[0].0 == adev);
+        assert!(b.on_payload("nobody", &junk(MAX_WAITING)).is_err());
+        for _ in 0..500 {
+            b.keep_early(&aid, &adev, Body::Text("x".repeat(60 << 10)));
+        }
+        b.keep_early(&aid, &adev, Body::Text("x".repeat(70 << 10)));
+        assert!(b.v2.early.iter().map(|s| s.2.len()).sum::<usize>() <= MAX_WAITING);
+
+        let say = |id: &str, body: Body| Inner { id: id.into(), ts: now(), ttl: None, group: None, to: None, reply: Some("r".repeat(100)), mentions: vec![], body };
+        assert!(b.accept(&aid, &adev, say("1", Body::Text("x".repeat(100 << 10))), None).is_err());
+        assert!(b.accept(&aid, &adev, say(&"1".repeat(100), Body::Text("x".into())), None).is_err());
+        b.accept(&aid, &adev, say("1", Body::Text("x".into())), None).unwrap();
+        assert!(b.chats[&aid].msgs[0].reply.is_none());
+
+        // A file under the name of one that is here already would take its place.
+        b.set_wallpaper(Some(b"mine"));
+        let file = |id: &str| Body::File { name: "..\\..\\a/ph\u{202e}gpj.exe".into(), id: id.into(), key: b64([0; 32]), size: 1, more: vec![], once: false, twice: false };
+        assert!(b.accept(&aid, &adev, say("2", file(&b.v2.wallpaper.clone().unwrap().id)), None).is_err());
+        b.accept(&aid, &adev, say("2", file(&"ab".repeat(32))), None).unwrap();
+        assert!(b.accept(&aid, &adev, say("3", file(&"ab".repeat(32))), None).is_err());
+        assert!(matches!(&b.chats[&aid].msgs.last().unwrap().body, MsgBody::File { name, .. } if name == ".._.._a_phgpj.exe"));
+        for (given, shown) in [("", "file"), ("...", "file"), (&"ก".repeat(500), &"ก".repeat(200)), ("a.pdf", "a.pdf")] {
+            assert_eq!(file_name(given), shown);
+        }
+
+        // A list with more devices than anybody has would make every message to them cost that much more.
+        let key = Ed25519SecretKey::new();
+        let account = key.public_key().to_base64();
+        let list = |n: usize| {
+            let devices = (0..n).map(|_| Device { id: acct(&person("x")), name: String::new() }).collect();
+            let list = json(&DeviceList { account: account.clone(), version: 1, devices });
+            json(&SignedList { sig: key.sign(list_message(&list).as_bytes()).to_base64(), list })
+        };
+        assert!(b.accept_list(&account, &list(MAX_DEVICES + 1)).is_err() && !b.lists.contains_key(&account));
+        b.accept_list(&account, &list(MAX_DEVICES)).unwrap();
     }
 
     /// Small repeatable random numbers, so a failure can be run again. `FUZZ` = how many rounds.

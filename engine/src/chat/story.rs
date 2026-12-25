@@ -86,6 +86,9 @@ impl Core {
             },
             _ => return Err("bad story".into()),
         };
+        if !self.is_new_file(&body) {
+            return Err("bad story".into());
+        }
         self.v2.stories.push(Msg { mine, ..story(id, from.into(), ts, body) });
         self.dirty = true;
         Ok(())
