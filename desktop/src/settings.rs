@@ -28,7 +28,11 @@ pub enum Page {
     Appearance,
     Network,
     Shortcuts,
+    Report,
 }
+
+/// Where reports of problems go.
+const SUPPORT: &str = "orion_you34@proton.me";
 
 #[derive(Default)]
 pub struct SettingsForm {
@@ -36,6 +40,7 @@ pub struct SettingsForm {
     pub proxy: String,
     pub name: String,
     pub link_code: String,
+    pub report: String,
     pub err: String,
     /// Whether Windows starts the app, once asked.
     pub starts: Option<bool>,
@@ -122,6 +127,7 @@ impl Unlocked {
             Page::Appearance => tr("Appearance"),
             Page::Network => tr("Connection"),
             Page::Shortcuts => tr("Keyboard shortcuts"),
+            Page::Report => tr("Report a problem"),
         }
     }
 
@@ -167,6 +173,7 @@ impl Unlocked {
                     (Page::Appearance, icon::PALETTE, tile::VIOLET, look),
                     (Page::Network, icon::HARD_DRIVES, tile::GREY, if self.c.online { tr("Connected") } else { tr("Connecting…") }),
                     (Page::Shortcuts, icon::KEYBOARD, tile::BLUE, ""),
+                    (Page::Report, icon::BUG, tile::ORANGE, ""),
                 ] {
                     if page == Page::General && !crate::tray::HERE {
                         continue;
@@ -174,6 +181,7 @@ impl Unlocked {
                     if theme::nav_row(ui, (glyph, color), self.page_title(page), value, self.form.page == page, false).clicked() {
                         self.form.page = page;
                         self.form.err.clear();
+                        self.form.report.clear();
                     }
                 }
                 self.update.row(ui, self.c.core.v2.proxy.clone());
@@ -242,6 +250,7 @@ impl Unlocked {
                 }
             }
             Page::Network => self.network_page(ui),
+            Page::Report => self.report_page(ui),
             Page::Shortcuts => theme::section(ui, None, None, |ui| {
                 for (keys, what) in [
                     ("Ctrl + N", tr("New chat")),
@@ -545,9 +554,56 @@ impl Unlocked {
         }
     }
 
+    fn report_page(&mut self, ui: &mut egui::Ui) {
+        if self.form.report.is_empty() {
+            self.form.report = self.c.report(&format!("Ghosting {}, {}", env!("CARGO_PKG_VERSION"), crate::platform::system()));
+        }
+        theme::section(ui, None, Some(tr("Only what you see here is sent, and only when you send it.")), |ui| {
+            theme::inset(ui, |ui| {
+                let hint = tr("What went wrong?");
+                ui.add(egui::TextEdit::multiline(&mut self.form.report).hint_text(hint).desired_rows(12).desired_width(f32::INFINITY).margin(Margin::symmetric(14, 10)))
+            });
+        });
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            let half = (ui.available_width() - 90.0).max(120.0);
+            if theme::primary_button(ui, tr("Write an email"), half).clicked() && !crate::platform::mail(SUPPORT, "Ghosting", &self.form.report) {
+                self.toast(tr("No mail app found. Copy it instead.").into());
+            }
+            if theme::pill_button(ui, tr("Copy"), false).clicked() {
+                crate::platform::copy(&format!("{SUPPORT}\n\n{}", self.form.report));
+                self.toast(tr("Copied").into());
+            }
+        });
+        ui.add_space(8.0);
+        ui.label(RichText::new(SUPPORT).small().color(theme::of(ui).muted));
+    }
+
     fn network_page(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, Some(tr("Proxy")), Some(tr("Tor or SOCKS5. Hides your IP address; if it's down, nothing is sent.")), |ui| {
-            theme::inset(ui, |ui| theme::field(ui, &mut self.form.proxy, "127.0.0.1:9150", false, f32::INFINITY));
+        let mut tor = self.c.uses_tor();
+        let state = match (tor, self.c.online, engine::tor::progress()) {
+            (false, ..) => String::new(),
+            (_, true, _) => tr("Connected through Tor").into(),
+            (.., at) => format!("{} {}%", tr("Connecting to Tor…"), at.unwrap_or(0)),
+        };
+        if tor && !self.c.online {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(400));
+        }
+        theme::section(ui, None, Some(tr("Hides your IP address from everyone, us included. Messages take a little longer.")), |ui| {
+            theme::row(ui, (icon::SPIRAL, tile::VIOLET), tr("Use Tor"), &state, 56.0, |ui| {
+                if theme::switch(ui, &mut tor, tr("Use Tor")).changed() {
+                    self.form.proxy.clear();
+                    if let Err(e) = self.c.set_proxy(tor.then_some(engine::tor::TOR)) {
+                        self.toast(engine_text(&e));
+                    }
+                }
+            });
+        });
+        if tor {
+            return;
+        }
+        theme::section(ui, Some(tr("Proxy")), Some(tr("SOCKS5. If it's down, nothing is sent.")), |ui| {
+            theme::inset(ui, |ui| theme::field(ui, &mut self.form.proxy, "127.0.0.1:1080", false, f32::INFINITY));
         });
         ui.add_space(14.0);
         if theme::primary_button(ui, tr("Save"), ui.available_width()).clicked() {

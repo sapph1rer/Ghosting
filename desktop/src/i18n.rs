@@ -140,7 +140,7 @@ pub fn engine_text(m: &str) -> String {
             trf("%s set disappearing messages: %s", &[who, &value])
         };
     }
-    for prefix in ["Group renamed: ", "Joined the group: ", "Left the group: ", "Now an admin: ", "No longer an admin: ", "Account not found on the server (never online): ", "File is too large (MB limit): ", "Couldn't save: ", "Couldn't decrypt a message from "] {
+    for prefix in ["Call: ", "Group renamed: ", "Joined the group: ", "Left the group: ", "Now an admin: ", "No longer an admin: ", "Account not found on the server (never online): ", "File is too large (MB limit): ", "Couldn't save: ", "Couldn't decrypt a message from "] {
         if let Some(rest) = m.strip_prefix(prefix) {
             return format!("{}{}", dynamic(prefix), who(rest.into()));
         }

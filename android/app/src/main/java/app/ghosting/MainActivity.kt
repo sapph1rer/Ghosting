@@ -2,6 +2,7 @@ package app.ghosting
 
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -40,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -81,6 +83,7 @@ sealed interface Screen {
     data object Backup : Screen
     data object Appearance : Screen
     data object Network : Screen
+    data object Report : Screen
     /** `msg`: scroll to this message. */
     data class Conversation(val id: String, val msg: String? = null) : Screen
     data class Info(val id: String) : Screen
@@ -159,7 +162,10 @@ class AppState(ctx: Context) {
     fun turnLockOn() { OpenKey.clear(app); lockOff = false }
     /** The keys kept on this phone belong to a profile or a password that is gone. */
     fun forgetKeys() { BiometricKey.clear(app); turnLockOn() }
-    fun autoLock() { if (!lockOff) lock() }
+    fun autoLock() {
+        if (calls.now != null) calls.owed = true // when it is over
+        else if (!lockOff) lock()
+    }
     fun changeLockOnScreenOff(on: Boolean) { lockOnScreenOff = on; prefs.edit().putBoolean("lock_on_screen_off", on).apply() }
     fun changeClipboardSeconds(s: Int) { clipboardSeconds = s; prefs.edit().putInt("clipboard_seconds", s).apply() }
 
@@ -274,6 +280,7 @@ class AppState(ctx: Context) {
     }
 
     val sound = SoundPlayer()
+    val calls = Calls(this, app)
     /** Unsent text per chat; only in memory, gone when the app locks. */
     val drafts = mutableStateMapOf<String, String>()
     /** Decoded pictures and video stills, so scrolling back doesn't decode them again. */
@@ -356,6 +363,7 @@ class AppState(ctx: Context) {
         val new = g.takeIncoming().toSet()
         if (!visible) chats.filter { it.id in new }.let { if (it.isNotEmpty()) Notes.show(app, it) { c -> g.photo(c.id)?.let { b -> decodeImage(b, 320) } } }
         g.takeNotice()?.let { toast = rustText(it) }
+        calls.tend(g)
         tick++
     }
 
@@ -410,6 +418,10 @@ class AppState(ctx: Context) {
 
     /** Drops the keys and every decrypted message. */
     fun lock() {
+        if (calls.now != null) {
+            ghost?.run { endCall(); pump() }
+            calls.close()
+        }
         wallpaper = null
         secret = null
         sound.stop()
@@ -429,7 +441,7 @@ class AppState(ctx: Context) {
     fun back(): Boolean {
         screen = when (val s = screen) {
             Screen.Chats -> return false
-            Screen.Devices, Screen.Notifications, Screen.Privacy, Screen.Backup, Screen.Appearance, Screen.Network -> Screen.Settings
+            Screen.Devices, Screen.Notifications, Screen.Privacy, Screen.Backup, Screen.Appearance, Screen.Network, Screen.Report -> Screen.Settings
             Screen.NewGroup, Screen.AddContact -> from
             is Screen.Info -> Screen.Conversation(s.id)
             is Screen.Safety -> Screen.Info(s.id)
@@ -464,6 +476,7 @@ class MainActivity : FragmentActivity() {
         // The one the service kept, if any: a profile can only be open once.
         state = AppState.live?.takeIf { it.staysOpen } ?: AppState(this)
         AppState.live = state
+        if (savedInstanceState == null && intent.action == Calls.ANSWER) answer++
         state.applySecureFlag(this)
         // Ignore taps that pass through another app's overlay (tapjacking).
         window.decorView.filterTouchesWhenObscured = true
@@ -494,6 +507,24 @@ class MainActivity : FragmentActivity() {
     /** Choosing a file takes a while and must not lock under the user's feet; screen-off still locks. */
     private fun awayLimit() = maxOf(state.autoLockMinutes, if (picking) 5 else 0) * 60_000L
 
+    /** "Answer" was pressed on the notification, so many times. */
+    var answer by mutableLongStateOf(0L)
+        private set
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == Calls.ANSWER) answer++
+    }
+
+    /** Only a call may be seen without unlocking the phone. */
+    fun overLock(on: Boolean) {
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(on)
+            setTurnScreenOn(on)
+        }
+        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
     override fun onPause() {
         super.onPause()
         state.inactive = true
@@ -519,6 +550,7 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         handler.removeCallbacks(lockAway)
         state.visible = true
+        state.calls.owed = false
         Notes.clear(this)
         // The posted lock does not run while the phone sleeps, so check the elapsed time too.
         if (stoppedAt != 0L && SystemClock.elapsedRealtime() - stoppedAt >= awayLimit()) state.autoLock()
@@ -598,6 +630,7 @@ fun GhostApp(s: AppState, activity: MainActivity) {
             Screen.Backup -> BackupScreen(s, activity)
             Screen.Appearance -> AppearanceScreen(s)
             Screen.Network -> NetworkScreen(s)
+            Screen.Report -> ReportScreen(s)
             is Screen.Conversation -> ConversationScreen(s, sc.id, sc.msg)
             is Screen.Info -> ChatInfoScreen(s, sc.id)
             is Screen.Safety -> SafetyScreen(s, sc.id)
@@ -608,6 +641,8 @@ fun GhostApp(s: AppState, activity: MainActivity) {
         if (film != null) VideoDialog(film, null, note) { s.secret = null }
         else if (photo != null) OnceViewer(photo, note) { s.secret = null }
     }
+    CallLayer(s, activity)
+    if (s.calls.now == null && activity.getSystemService(KeyguardManager::class.java).isKeyguardLocked) PrivacyCover()
     Toast(s)
 }
 

@@ -92,6 +92,41 @@ impl Playing {
     }
 }
 
+/// Ringing, until it is dropped.
+pub struct Tone {
+    pub incoming: bool,
+    _player: Player,
+    _out: MixerDeviceSink,
+}
+
+impl Tone {
+    /// `incoming`: someone calls me; otherwise what I hear while it rings there.
+    pub fn start(incoming: bool) -> Option<Self> {
+        let mut out = DeviceSinkBuilder::open_default_sink().ok()?;
+        out.log_on_drop(false);
+        let player = Player::connect_new(out.mixer());
+        let one = std::num::NonZero::new(1).expect("one");
+        player.append(rodio::buffer::SamplesBuffer::new(one, SampleRate::new(VOICE_RATE).expect("rate"), ringing(incoming)).repeat_infinite());
+        Some(Tone { incoming, _player: player, _out: out })
+    }
+}
+
+/// Four seconds of it: a little tune, or the tone of a telephone.
+fn ringing(incoming: bool) -> Vec<f32> {
+    let tune: &[(f32, f32, f32)] = if incoming { &[(0.0, 659.3, 0.5), (0.22, 784.0, 0.5), (0.44, 987.8, 0.9), (1.1, 784.0, 0.5), (1.32, 987.8, 1.1)] } else { &[(0.0, 425.0, 1.0)] };
+    let mut v = vec![0.0f32; VOICE_RATE as usize * 4];
+    for &(at, hz, long) in tune {
+        for i in 0..(long * VOICE_RATE as f32) as usize {
+            let t = i as f32 / VOICE_RATE as f32;
+            // Soft at both ends, so it doesn't click; the tune fades like a bell.
+            let edge = (t / 0.01).min(1.0) * ((long - t) / 0.03).min(1.0);
+            let loud = if incoming { 0.22 * (-3.5 * t).exp() } else { 0.09 };
+            v[(at * VOICE_RATE as f32) as usize + i] += (t * hz * std::f32::consts::TAU).sin() * loud * edge;
+        }
+    }
+    v
+}
+
 #[derive(Default)]
 struct Take {
     samples: Vec<i16>,

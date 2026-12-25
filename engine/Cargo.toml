@@ -23,3 +23,10 @@ tokio-socks = "0.5"
 lopdf = { version = "0.48", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+# Tor inside the app, for the switch in the settings.
+arti-client = { version = "0.49", default-features = false, features = ["tokio", "rustls", "compression", "static-sqlite"] }
+tor-rtcompat = { version = "0.49", default-features = false, features = ["tokio", "rustls"] }
+# Signal's own protocol library: PQXDH and the Triple Ratchet. AGPL-3.0, which GPL-3.0 (section 13) allows to be linked in.
+libsignal-protocol = { git = "https://github.com/signalapp/libsignal", tag = "v0.99.4" }
+async-trait = "0.1"
+rand = "0.9"

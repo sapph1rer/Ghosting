@@ -262,6 +262,40 @@ pub fn copy(text: &str) {
     }
 }
 
+/// Windows' version, as it calls itself.
+pub fn system() -> String {
+    #[cfg(windows)]
+    {
+        use windows::core::{h, PCWSTR};
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+        let (mut b, mut n) = ([0u16; 32], 64u32);
+        let key = PCWSTR(h!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion").as_ptr());
+        let _ = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, PCWSTR(h!("CurrentBuild").as_ptr()), RRF_RT_REG_SZ, None, Some(b.as_mut_ptr().cast()), Some(&mut n)) };
+        format!("Windows build {}", String::from_utf16_lossy(&b).trim_end_matches('\0'))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::consts::OS.into()
+    }
+}
+
+/// A new e-mail in the mail program. False: there is none.
+pub fn mail(to: &str, subject: &str, body: &str) -> bool {
+    let escape = |s: &str| s.bytes().fold(String::new(), |o, b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { o + &(b as char).to_string() } else { format!("{o}%{b:02X}") });
+    let url = format!("mailto:{to}?subject={}&body={}", escape(subject), escape(&body.replace('\n', "\r\n")));
+    #[cfg(windows)]
+    {
+        use windows::core::{w, HSTRING, PCWSTR};
+        use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        // More than 32 means it worked.
+        unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) }.0 as usize > 32
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open").arg(url).spawn().is_ok()
+    }
+}
+
 /// Clears the clipboard only if it still holds what we put there.
 pub fn clear_if_still(text: &str) {
     let Ok(mut c) = arboard::Clipboard::new() else { return };

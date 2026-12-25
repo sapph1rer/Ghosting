@@ -97,8 +97,12 @@ enum class Pattern(val label: String, val icons: List<ImageVector>) {
 }
 
 /** Ready-made looks: the background and my bubbles, by day and by night. The computer has the same ones. */
+/** The two of the logo: grey is dark by day, and light by night. */
+private const val CHARCOAL = 0x2B2F35L
+private const val GHOST = 0xD2D4D6L
+
 enum class Preset(val label: String, val back: Long, val night: Long, val mine: Long, val mineNight: Long, val pattern: Pattern) {
-    CLASSIC("Classic", 0xD5E4F1, 0x131C26, 0x1B78CC, 0x2B5F92, Pattern.GHOSTING),
+    CLASSIC("Classic", 0xE2E4E7, 0x0E0F11, CHARCOAL, 0x4A4F56, Pattern.GHOSTING),
     MINT("Mint", 0xD2EBDD, 0x11201A, 0x1C7C50, 0x27664A, Pattern.NATURE),
     LAVENDER("Lavender", 0xE3DCF6, 0x1B1828, 0x6A4FD0, 0x54459E, Pattern.SPACE),
     ROSE("Rose", 0xF9DDE5, 0x25161C, 0xC23A6B, 0x8E3556, Pattern.LOVE),
@@ -107,9 +111,9 @@ enum class Preset(val label: String, val back: Long, val night: Long, val mine: 
     OCEAN("Ocean", 0xCBE8EE, 0x0F2025, 0x0E7486, 0x1D5F6E, Pattern.SEA),
     LEMON("Lemon", 0xF6F1C6, 0x21200F, 0x756A0A, 0x5F5920, Pattern.MUSIC),
     CHERRY("Cherry", 0xF7D9D6, 0x251413, 0xBF3B32, 0x8B3631, Pattern.ANIMALS),
-    MIDNIGHT("Midnight", 0xDFE3FA, 0x0D0F1E, 0x3D4FC4, 0x38459B, Pattern.SPACE),
-    GRAPHITE("Graphite", 0xE4E6EA, 0x15171B, 0x4A5568, 0x434D5C, Pattern.GAMES),
-    PLAIN("Plain", 0xFFFFFF, 0x10171F, 0x1B78CC, 0x2B5F92, Pattern.NONE),
+    MIDNIGHT("Midnight", 0xDFE3FA, 0x0D0F1E, 0x4A5CD0, 0x38459B, Pattern.SPACE),
+    BLUE("Blue", 0xD5E4F1, 0x131C26, 0x1B78CC, 0x2B5F92, Pattern.GAMES),
+    PLAIN("Plain", 0xFFFFFF, 0x111214, CHARCOAL, 0x4A4F56, Pattern.NONE),
 }
 
 /** Besides a hue (0 to 359): the theme's own colour, grey (white behind the messages), black. */
@@ -119,6 +123,9 @@ const val BLACK = 361
 
 private fun rgb(v: Long) = Color(0xFF000000 or v)
 private fun contrast(a: Color, b: Color) = (maxOf(a.luminance(), b.luminance()) + 0.05f) / (minOf(a.luminance(), b.luminance()) + 0.05f)
+
+/** What can be read on this colour. */
+fun on(c: Color) = if (c.luminance() > 0.3f) Color(0xFF111214) else Color.White
 
 /** A bubble in this hue, just dark enough for white text. */
 private fun bubbleOf(hue: Int, dark: Boolean): Color {
@@ -134,7 +141,7 @@ private fun backOf(hue: Int, dark: Boolean) = when (hue) {
     else -> if (dark) Color.hsl(hue.toFloat(), 0.3f, 0.1f) else Color.hsl(hue.toFloat(), 0.55f, 0.9f)
 }
 
-/** The colours a look comes down to. `strong` carries white text, `accent` is for text and icons on the page. */
+/** The colours a look comes down to. `on(strong)` can be read on `strong`; `mine` carries white text; `accent` is for text and icons on the page. */
 class Skin(val back: Color, val ink: Color, val strong: Color, val mine: Color, val theirs: Color, val accent: Color)
 
 /** How chats look. Kept as text: the common one in the app's settings, one chat's own inside the encrypted profile. */
@@ -147,15 +154,18 @@ data class Look(
     fun encode() = listOf(preset.name, bubble, back, pattern?.name ?: "", strength, if (photo) 1 else 0, if (blur) 1 else 0, dim).joinToString(",")
 
     fun skin(dark: Boolean): Skin {
-        val strong = if (bubble == OWN) rgb(preset.mine) else bubbleOf(bubble, false)
-        val mine = if (!dark) strong else if (bubble == OWN) rgb(preset.mineNight) else bubbleOf(bubble, true)
+        val day = if (bubble == OWN) rgb(preset.mine) else bubbleOf(bubble, false)
+        val mine = if (!dark) day else if (bubble == OWN) rgb(preset.mineNight) else bubbleOf(bubble, true)
         val back = if (back != OWN) backOf(back, dark) else rgb(if (dark) preset.night else preset.back)
+        // Dark grey would not be seen on a dark page.
+        val grey = maxOf(day.red, day.green, day.blue) - minOf(day.red, day.green, day.blue) < 0.1f
+        val strong = if (dark && grey) rgb(GHOST) else day
         val theirs = when {
-            dark -> lerp(if (photo) rgb(0x1A232E) else back, Color.White, 0.13f)
-            !photo && back.luminance() > 0.93f -> Color(0xFFE9EEF3)
+            dark -> lerp(if (photo) rgb(0x17191C) else back, Color.White, 0.13f)
+            !photo && back.luminance() > 0.93f -> Color(0xFFEBECEE)
             else -> Color.White
         }
-        return Skin(back, lerp(mine, if (back.luminance() < 0.2f) Color.White else Color.Black, 0.35f), strong, mine, theirs, if (dark) lerp(strong, Color.White, 0.5f) else strong)
+        return Skin(back, lerp(mine, if (back.luminance() < 0.2f) Color.White else Color.Black, 0.35f), strong, mine, theirs, if (dark && !grey) lerp(strong, Color.White, 0.5f) else strong)
     }
 
     companion object {

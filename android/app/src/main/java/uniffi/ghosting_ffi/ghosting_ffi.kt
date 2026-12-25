@@ -964,6 +964,70 @@ internal open class UniffiVTableCallbackInterfaceProgress(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1019,6 +1083,20 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_blocked(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_call(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_call_answer(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_call_camera(`ptr`: Pointer,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_call_failed(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_call_live(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_call_sdp(`ptr`: Pointer,`sdp`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_call_setup(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_can_backup(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     fun uniffi_ghosting_ffi_fn_method_ghost_can_edit_group(`ptr`: Pointer,`chat`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1041,15 +1119,25 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_delete_chat(`ptr`: Pointer,`chat`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_delete_folder(`ptr`: Pointer,`at`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_delete_message(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`msg`: RustBuffer.ByValue,`everyone`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_delete_story(`ptr`: Pointer,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_device_keys(`ptr`: Pointer,`account`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_devices(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_edit_message(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`msg`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_end_call(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_fetch(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`msg`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_file_data(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`msg`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_folders(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_forward(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`msg`: RustBuffer.ByValue,`to`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -1066,6 +1154,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_fn_method_ghost_is_primary(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     fun uniffi_ghosting_ffi_fn_method_ghost_join(`ptr`: Pointer,`code`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_later(`ptr`: Pointer,`chat`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_leave_group(`ptr`: Pointer,`chat`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -1109,13 +1199,19 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_rename(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_report(`ptr`: Pointer,`app`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_revoke_device(`ptr`: Pointer,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_search(`ptr`: Pointer,`query`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_see_story(`ptr`: Pointer,`id`: RustBuffer.ByValue,`emoji`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_send_fd(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`fd`: Int,`looks`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_send_file(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`looks`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_send_later(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`at`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_send_poll(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`question`: RustBuffer.ByValue,`options`: RustBuffer.ByValue,`multi`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -1125,11 +1221,15 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_set_admin(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_set_archived(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_set_blocked(`ptr`: Pointer,`id`: RustBuffer.ByValue,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_set_default_ttl(`ptr`: Pointer,`ttl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_set_duress(`ptr`: Pointer,`password`: RustBuffer.ByValue,`duress`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_set_folder(`ptr`: Pointer,`at`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`chats`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_set_hide_profile(`ptr`: Pointer,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -1145,6 +1245,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_set_push(`ptr`: Pointer,`endpoint`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_set_story_hidden(`ptr`: Pointer,`ids`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_set_theme(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`theme`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_set_ttl(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`ttl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1155,8 +1257,28 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_set_wallpaper(`ptr`: Pointer,`picture`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_start_call(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`video`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_stories(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_story_fd(`ptr`: Pointer,`name`: RustBuffer.ByValue,`fd`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_story_file(`ptr`: Pointer,`name`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_story_hidden(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_story_people(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_story_text(`ptr`: Pointer,`text`: RustBuffer.ByValue,`paper`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_story_viewers(`ptr`: Pointer,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_take_call(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_take_incoming(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_take_later(`ptr`: Pointer,`id`: RustBuffer.ByValue,`now`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_take_notice(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_voice_millis(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`msg`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1199,7 +1321,13 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_func_safety_number(`a`: RustBuffer.ByValue,`b`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_func_same_identity(`me`: RustBuffer.ByValue,`them`: RustBuffer.ByValue,`said`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     fun uniffi_ghosting_ffi_fn_func_short_id(`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_func_tor_home(`dir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_func_tor_progress(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_func_ttl_label(`ttl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1333,7 +1461,13 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_func_safety_number(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_func_same_identity(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_func_short_id(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_func_tor_home(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_func_tor_progress(
     ): Short
     fun uniffi_ghosting_ffi_checksum_func_ttl_label(
     ): Short
@@ -1354,6 +1488,20 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_checksum_method_ghost_backup(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_blocked(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_call(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_call_answer(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_call_camera(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_call_failed(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_call_live(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_call_sdp(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_call_setup(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_can_backup(
     ): Short
@@ -1377,15 +1525,25 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_delete_chat(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_delete_folder(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_delete_message(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_delete_story(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_device_keys(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_devices(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_edit_message(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_end_call(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_fetch(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_file_data(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_folders(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_forward(
     ): Short
@@ -1402,6 +1560,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_checksum_method_ghost_is_primary(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_join(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_later(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_leave_group(
     ): Short
@@ -1445,13 +1605,19 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_rename(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_report(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_revoke_device(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_search(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_see_story(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_send_fd(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_send_file(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_send_later(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_send_poll(
     ): Short
@@ -1461,11 +1627,15 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_set_admin(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_set_archived(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_set_blocked(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_set_default_ttl(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_set_duress(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_set_folder(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_set_hide_profile(
     ): Short
@@ -1481,6 +1651,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_set_push(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_set_story_hidden(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_set_theme(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_set_ttl(
@@ -1491,7 +1663,27 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_set_wallpaper(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_start_call(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_stories(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_story_fd(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_story_file(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_story_hidden(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_story_people(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_story_text(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_story_viewers(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_take_call(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_take_incoming(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_take_later(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_take_notice(
     ): Short
@@ -1566,7 +1758,16 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_func_safety_number() != 45983.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_func_same_identity() != 43671.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_func_short_id() != 27976.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_func_tor_home() != 3666.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_func_tor_progress() != 13003.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_func_ttl_label() != 29670.toShort()) {
@@ -1597,6 +1798,27 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_blocked() != 2788.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_call() != 35385.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_call_answer() != 17987.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_call_camera() != 7869.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_call_failed() != 1087.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_call_live() != 38691.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_call_sdp() != 24345.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_call_setup() != 37044.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_can_backup() != 12671.toShort()) {
@@ -1632,7 +1854,16 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_delete_chat() != 11767.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_delete_folder() != 18906.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_delete_message() != 64656.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_delete_story() != 8291.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_device_keys() != 63256.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_devices() != 38318.toShort()) {
@@ -1641,10 +1872,16 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_edit_message() != 7556.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_end_call() != 54833.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_fetch() != 60784.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_file_data() != 40533.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_folders() != 15902.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_forward() != 29767.toShort()) {
@@ -1669,6 +1906,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_join() != 32059.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_later() != 20784.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_leave_group() != 22577.toShort()) {
@@ -1734,16 +1974,25 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_rename() != 13591.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_report() != 25423.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_revoke_device() != 35274.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_search() != 37380.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_see_story() != 51570.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_send_fd() != 15733.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_send_file() != 3462.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_send_later() != 52943.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_send_poll() != 45692.toShort()) {
@@ -1758,6 +2007,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_set_admin() != 1983.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_set_archived() != 26236.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_set_blocked() != 3725.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1765,6 +2017,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_set_duress() != 51065.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_set_folder() != 11540.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_set_hide_profile() != 11327.toShort()) {
@@ -1788,6 +2043,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_set_push() != 24186.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_set_story_hidden() != 50069.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_set_theme() != 42551.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1803,7 +2061,37 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_set_wallpaper() != 39010.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_start_call() != 33157.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_stories() != 22104.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_story_fd() != 19080.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_story_file() != 28782.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_story_hidden() != 32427.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_story_people() != 40014.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_story_text() != 35416.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_story_viewers() != 52953.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_take_call() != 19048.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_take_incoming() != 24265.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_take_later() != 25029.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_take_notice() != 1733.toShort()) {
@@ -2551,6 +2839,26 @@ public interface GhostInterface {
     
     fun `blocked`(): List<PersonView>
     
+    fun `call`(): CallView?
+    
+    /**
+     * Their half, once, when I called and they answered.
+     */
+    fun `callAnswer`(): kotlin.String?
+    
+    fun `callCamera`(`on`: kotlin.Boolean)
+    
+    fun `callFailed`()
+    
+    fun `callLive`()
+    
+    fun `callSdp`(`sdp`: kotlin.String)
+    
+    /**
+     * Once per call, when there is everything to begin with sound and picture.
+     */
+    fun `callSetup`(): CallSetupView?
+    
     fun `canBackup`(): kotlin.Boolean
     
     fun `canEditGroup`(`chat`: kotlin.String): kotlin.Boolean
@@ -2588,7 +2896,13 @@ public interface GhostInterface {
     
     fun `deleteChat`(`chat`: kotlin.String)
     
+    fun `deleteFolder`(`at`: kotlin.UInt)
+    
     fun `deleteMessage`(`chat`: kotlin.String, `msg`: kotlin.String, `everyone`: kotlin.Boolean)
+    
+    fun `deleteStory`(`id`: kotlin.String)
+    
+    fun `deviceKeys`(`account`: kotlin.String): List<kotlin.String>
     
     fun `devices`(): List<DeviceView>
     
@@ -2598,11 +2912,18 @@ public interface GhostInterface {
     fun `editMessage`(`chat`: kotlin.String, `msg`: kotlin.String, `text`: kotlin.String)
     
     /**
+     * Hang up, or refuse.
+     */
+    fun `endCall`()
+    
+    /**
      * Download a big file now.
      */
     fun `fetch`(`chat`: kotlin.String, `msg`: kotlin.String)
     
     fun `fileData`(`chat`: kotlin.String, `msg`: kotlin.String): kotlin.ByteArray
+    
+    fun `folders`(): List<FolderView>
     
     /**
      * To other chats, as new messages of mine that don't say where they came from.
@@ -2628,6 +2949,11 @@ public interface GhostInterface {
      * Asks to be let in; the group appears when the admin's device answers.
      */
     fun `join`(`code`: kotlin.String): kotlin.String
+    
+    /**
+     * Messages waiting for their time in this chat.
+     */
+    fun `later`(`chat`: kotlin.String): List<LaterView>
     
     fun `leaveGroup`(`chat`: kotlin.String)
     
@@ -2692,9 +3018,13 @@ public interface GhostInterface {
     
     fun `rename`(`chat`: kotlin.String, `name`: kotlin.String)
     
+    fun `report`(`app`: kotlin.String): kotlin.String
+    
     fun `revokeDevice`(`id`: kotlin.String)
     
     fun `search`(`query`: kotlin.String): List<HitView>
+    
+    fun `seeStory`(`id`: kotlin.String, `emoji`: kotlin.String)
     
     /**
      * The same from a detached file descriptor. Call off the main thread.
@@ -2706,6 +3036,8 @@ public interface GhostInterface {
      */
     fun `sendFile`(`chat`: kotlin.String, `name`: kotlin.String, `data`: kotlin.ByteArray, `looks`: kotlin.UByte)
     
+    fun `sendLater`(`chat`: kotlin.String, `text`: kotlin.String, `at`: kotlin.ULong)
+    
     fun `sendPoll`(`chat`: kotlin.String, `question`: kotlin.String, `options`: List<kotlin.String>, `multi`: kotlin.Boolean)
     
     fun `sendText`(`chat`: kotlin.String, `text`: kotlin.String, `reply`: kotlin.String?)
@@ -2713,6 +3045,8 @@ public interface GhostInterface {
     fun `server`(): kotlin.String
     
     fun `setAdmin`(`chat`: kotlin.String, `id`: kotlin.String, `on`: kotlin.Boolean)
+    
+    fun `setArchived`(`chat`: kotlin.String, `on`: kotlin.Boolean)
     
     /**
      * They are not told.
@@ -2725,6 +3059,11 @@ public interface GhostInterface {
      * Slow (Argon2id).
      */
     fun `setDuress`(`password`: kotlin.String, `duress`: kotlin.String)
+    
+    /**
+     * `at`: which one to change; none = a new one.
+     */
+    fun `setFolder`(`at`: kotlin.UInt?, `name`: kotlin.String, `chats`: List<kotlin.String>)
     
     fun `setHideProfile`(`on`: kotlin.Boolean)
     
@@ -2752,6 +3091,8 @@ public interface GhostInterface {
      */
     fun `setPush`(`endpoint`: kotlin.String?)
     
+    fun `setStoryHidden`(`ids`: List<kotlin.String>)
+    
     fun `setTheme`(`chat`: kotlin.String, `theme`: kotlin.String)
     
     fun `setTtl`(`chat`: kotlin.String, `ttl`: kotlin.ULong?)
@@ -2765,10 +3106,42 @@ public interface GhostInterface {
     
     fun `setWallpaper`(`picture`: kotlin.ByteArray?)
     
+    fun `startCall`(`chat`: kotlin.String, `video`: kotlin.Boolean)
+    
+    fun `stories`(): List<StoriesView>
+    
+    fun `storyFd`(`name`: kotlin.String, `fd`: kotlin.Int)
+    
+    /**
+     * A photo, or a video from a detached file descriptor. Call off the main thread.
+     */
+    fun `storyFile`(`name`: kotlin.String, `data`: kotlin.ByteArray)
+    
+    fun `storyHidden`(): List<kotlin.String>
+    
+    /**
+     * Everyone who could see my stories.
+     */
+    fun `storyPeople`(): List<PersonView>
+    
+    /**
+     * `paper`: which of the colours it is written on.
+     */
+    fun `storyText`(`text`: kotlin.String, `paper`: kotlin.UByte)
+    
+    fun `storyViewers`(`id`: kotlin.String): List<ViewerView>
+    
+    fun `takeCall`()
+    
     /**
      * Chats that received something since the last call, for notifications.
      */
     fun `takeIncoming`(): List<kotlin.String>
+    
+    /**
+     * Off the list again; `now`: and sent.
+     */
+    fun `takeLater`(`id`: kotlin.String, `now`: kotlin.Boolean)
     
     fun `takeNotice`(): kotlin.String?
     
@@ -2950,6 +3323,92 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     }
     
 
+    override fun `call`(): CallView? {
+            return FfiConverterOptionalTypeCallView.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_call(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Their half, once, when I called and they answered.
+     */override fun `callAnswer`(): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_call_answer(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `callCamera`(`on`: kotlin.Boolean)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_call_camera(
+        it, FfiConverterBoolean.lower(`on`),_status)
+}
+    }
+    
+    
+
+    override fun `callFailed`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_call_failed(
+        it, _status)
+}
+    }
+    
+    
+
+    override fun `callLive`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_call_live(
+        it, _status)
+}
+    }
+    
+    
+
+    override fun `callSdp`(`sdp`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_call_sdp(
+        it, FfiConverterString.lower(`sdp`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Once per call, when there is everything to begin with sound and picture.
+     */override fun `callSetup`(): CallSetupView? {
+            return FfiConverterOptionalTypeCallSetupView.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_call_setup(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
     override fun `canBackup`(): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     callWithPointer {
@@ -3095,6 +3554,17 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     
     
 
+    override fun `deleteFolder`(`at`: kotlin.UInt)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_delete_folder(
+        it, FfiConverterUInt.lower(`at`),_status)
+}
+    }
+    
+    
+
     override fun `deleteMessage`(`chat`: kotlin.String, `msg`: kotlin.String, `everyone`: kotlin.Boolean)
         = 
     callWithPointer {
@@ -3104,6 +3574,29 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
 }
     }
     
+    
+
+    override fun `deleteStory`(`id`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_delete_story(
+        it, FfiConverterString.lower(`id`),_status)
+}
+    }
+    
+    
+
+    override fun `deviceKeys`(`account`: kotlin.String): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_device_keys(
+        it, FfiConverterString.lower(`account`),_status)
+}
+    }
+    )
+    }
     
 
     override fun `devices`(): List<DeviceView> {
@@ -3134,6 +3627,20 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
 
     
     /**
+     * Hang up, or refuse.
+     */override fun `endCall`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_end_call(
+        it, _status)
+}
+    }
+    
+    
+
+    
+    /**
      * Download a big file now.
      */override fun `fetch`(`chat`: kotlin.String, `msg`: kotlin.String)
         = 
@@ -3153,6 +3660,18 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     uniffiRustCallWithError(GhostException) { _status ->
     UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_file_data(
         it, FfiConverterString.lower(`chat`),FfiConverterString.lower(`msg`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `folders`(): List<FolderView> {
+            return FfiConverterSequenceTypeFolderView.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_folders(
+        it, _status)
 }
     }
     )
@@ -3259,6 +3778,21 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     uniffiRustCallWithError(GhostException) { _status ->
     UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_join(
         it, FfiConverterString.lower(`code`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Messages waiting for their time in this chat.
+     */override fun `later`(`chat`: kotlin.String): List<LaterView> {
+            return FfiConverterSequenceTypeLaterView.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_later(
+        it, FfiConverterString.lower(`chat`),_status)
 }
     }
     )
@@ -3537,6 +4071,18 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     
     
 
+    override fun `report`(`app`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_report(
+        it, FfiConverterString.lower(`app`),_status)
+}
+    }
+    )
+    }
+    
+
     
     @Throws(GhostException::class)override fun `revokeDevice`(`id`: kotlin.String)
         = 
@@ -3559,6 +4105,17 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     }
     )
     }
+    
+
+    override fun `seeStory`(`id`: kotlin.String, `emoji`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_see_story(
+        it, FfiConverterString.lower(`id`),FfiConverterString.lower(`emoji`),_status)
+}
+    }
+    
     
 
     
@@ -3586,6 +4143,18 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     uniffiRustCallWithError(GhostException) { _status ->
     UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_send_file(
         it, FfiConverterString.lower(`chat`),FfiConverterString.lower(`name`),FfiConverterByteArray.lower(`data`),FfiConverterUByte.lower(`looks`),_status)
+}
+    }
+    
+    
+
+    
+    @Throws(GhostException::class)override fun `sendLater`(`chat`: kotlin.String, `text`: kotlin.String, `at`: kotlin.ULong)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(GhostException) { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_send_later(
+        it, FfiConverterString.lower(`chat`),FfiConverterString.lower(`text`),FfiConverterULong.lower(`at`),_status)
 }
     }
     
@@ -3638,6 +4207,17 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     
     
 
+    override fun `setArchived`(`chat`: kotlin.String, `on`: kotlin.Boolean)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_set_archived(
+        it, FfiConverterString.lower(`chat`),FfiConverterBoolean.lower(`on`),_status)
+}
+    }
+    
+    
+
     
     /**
      * They are not told.
@@ -3673,6 +4253,21 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     uniffiRustCallWithError(GhostException) { _status ->
     UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_set_duress(
         it, FfiConverterString.lower(`password`),FfiConverterString.lower(`duress`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * `at`: which one to change; none = a new one.
+     */
+    @Throws(GhostException::class)override fun `setFolder`(`at`: kotlin.UInt?, `name`: kotlin.String, `chats`: List<kotlin.String>)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(GhostException) { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_set_folder(
+        it, FfiConverterOptionalUInt.lower(`at`),FfiConverterString.lower(`name`),FfiConverterSequenceString.lower(`chats`),_status)
 }
     }
     
@@ -3770,6 +4365,17 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     
     
 
+    override fun `setStoryHidden`(`ids`: List<kotlin.String>)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_set_story_hidden(
+        it, FfiConverterSequenceString.lower(`ids`),_status)
+}
+    }
+    
+    
+
     override fun `setTheme`(`chat`: kotlin.String, `theme`: kotlin.String)
         = 
     callWithPointer {
@@ -3829,6 +4435,122 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     
 
     
+    @Throws(GhostException::class)override fun `startCall`(`chat`: kotlin.String, `video`: kotlin.Boolean)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(GhostException) { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_start_call(
+        it, FfiConverterString.lower(`chat`),FfiConverterBoolean.lower(`video`),_status)
+}
+    }
+    
+    
+
+    override fun `stories`(): List<StoriesView> {
+            return FfiConverterSequenceTypeStoriesView.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_stories(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(GhostException::class)override fun `storyFd`(`name`: kotlin.String, `fd`: kotlin.Int)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(GhostException) { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_story_fd(
+        it, FfiConverterString.lower(`name`),FfiConverterInt.lower(`fd`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * A photo, or a video from a detached file descriptor. Call off the main thread.
+     */
+    @Throws(GhostException::class)override fun `storyFile`(`name`: kotlin.String, `data`: kotlin.ByteArray)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(GhostException) { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_story_file(
+        it, FfiConverterString.lower(`name`),FfiConverterByteArray.lower(`data`),_status)
+}
+    }
+    
+    
+
+    override fun `storyHidden`(): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_story_hidden(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Everyone who could see my stories.
+     */override fun `storyPeople`(): List<PersonView> {
+            return FfiConverterSequenceTypePersonView.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_story_people(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * `paper`: which of the colours it is written on.
+     */
+    @Throws(GhostException::class)override fun `storyText`(`text`: kotlin.String, `paper`: kotlin.UByte)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(GhostException) { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_story_text(
+        it, FfiConverterString.lower(`text`),FfiConverterUByte.lower(`paper`),_status)
+}
+    }
+    
+    
+
+    override fun `storyViewers`(`id`: kotlin.String): List<ViewerView> {
+            return FfiConverterSequenceTypeViewerView.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_story_viewers(
+        it, FfiConverterString.lower(`id`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `takeCall`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_take_call(
+        it, _status)
+}
+    }
+    
+    
+
+    
     /**
      * Chats that received something since the last call, for notifications.
      */override fun `takeIncoming`(): List<kotlin.String> {
@@ -3841,6 +4563,20 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     }
     )
     }
+    
+
+    
+    /**
+     * Off the list again; `now`: and sent.
+     */override fun `takeLater`(`id`: kotlin.String, `now`: kotlin.Boolean)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_take_later(
+        it, FfiConverterString.lower(`id`),FfiConverterBoolean.lower(`now`),_status)
+}
+    }
+    
     
 
     override fun `takeNotice`(): kotlin.String? {
@@ -4314,6 +5050,116 @@ public object FfiConverterTypeWatcher: FfiConverter<Watcher, Pointer> {
 
 
 
+/**
+ * For WebRTC: the way through our server, the key for sound and picture, and their half when I'm the one who answers.
+ */
+data class CallSetupView (
+    var `urls`: List<kotlin.String>, 
+    var `user`: kotlin.String, 
+    var `pass`: kotlin.String, 
+    var `key`: kotlin.ByteArray, 
+    var `offer`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCallSetupView: FfiConverterRustBuffer<CallSetupView> {
+    override fun read(buf: ByteBuffer): CallSetupView {
+        return CallSetupView(
+            FfiConverterSequenceString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CallSetupView) = (
+            FfiConverterSequenceString.allocationSize(value.`urls`) +
+            FfiConverterString.allocationSize(value.`user`) +
+            FfiConverterString.allocationSize(value.`pass`) +
+            FfiConverterByteArray.allocationSize(value.`key`) +
+            FfiConverterOptionalString.allocationSize(value.`offer`)
+    )
+
+    override fun write(value: CallSetupView, buf: ByteBuffer) {
+            FfiConverterSequenceString.write(value.`urls`, buf)
+            FfiConverterString.write(value.`user`, buf)
+            FfiConverterString.write(value.`pass`, buf)
+            FfiConverterByteArray.write(value.`key`, buf)
+            FfiConverterOptionalString.write(value.`offer`, buf)
+    }
+}
+
+
+
+data class CallView (
+    var `id`: kotlin.String, 
+    var `peer`: kotlin.String, 
+    var `name`: kotlin.String, 
+    var `photo`: kotlin.String?, 
+    var `out`: kotlin.Boolean, 
+    var `video`: kotlin.Boolean, 
+    var `step`: CallStep, 
+    /**
+     * When it became live.
+     */
+    var `since`: kotlin.ULong, 
+    var `theirCamera`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCallView: FfiConverterRustBuffer<CallView> {
+    override fun read(buf: ByteBuffer): CallView {
+        return CallView(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterTypeCallStep.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CallView) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`peer`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterOptionalString.allocationSize(value.`photo`) +
+            FfiConverterBoolean.allocationSize(value.`out`) +
+            FfiConverterBoolean.allocationSize(value.`video`) +
+            FfiConverterTypeCallStep.allocationSize(value.`step`) +
+            FfiConverterULong.allocationSize(value.`since`) +
+            FfiConverterBoolean.allocationSize(value.`theirCamera`)
+    )
+
+    override fun write(value: CallView, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`peer`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterOptionalString.write(value.`photo`, buf)
+            FfiConverterBoolean.write(value.`out`, buf)
+            FfiConverterBoolean.write(value.`video`, buf)
+            FfiConverterTypeCallStep.write(value.`step`, buf)
+            FfiConverterULong.write(value.`since`, buf)
+            FfiConverterBoolean.write(value.`theirCamera`, buf)
+    }
+}
+
+
+
 data class ChatView (
     var `id`: kotlin.String, 
     var `name`: kotlin.String, 
@@ -4340,6 +5186,7 @@ data class ChatView (
     var `photo`: kotlin.String?, 
     var `pinned`: kotlin.Boolean, 
     var `muted`: kotlin.Boolean, 
+    var `archived`: kotlin.Boolean, 
     /**
      * Groups: I left or was removed.
      */
@@ -4398,6 +5245,7 @@ public object FfiConverterTypeChatView: FfiConverterRustBuffer<ChatView> {
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterString.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterBoolean.read(buf),
@@ -4426,6 +5274,7 @@ public object FfiConverterTypeChatView: FfiConverterRustBuffer<ChatView> {
             FfiConverterOptionalString.allocationSize(value.`photo`) +
             FfiConverterBoolean.allocationSize(value.`pinned`) +
             FfiConverterBoolean.allocationSize(value.`muted`) +
+            FfiConverterBoolean.allocationSize(value.`archived`) +
             FfiConverterBoolean.allocationSize(value.`left`) +
             FfiConverterString.allocationSize(value.`admin`) +
             FfiConverterSequenceString.allocationSize(value.`admins`) +
@@ -4454,6 +5303,7 @@ public object FfiConverterTypeChatView: FfiConverterRustBuffer<ChatView> {
             FfiConverterOptionalString.write(value.`photo`, buf)
             FfiConverterBoolean.write(value.`pinned`, buf)
             FfiConverterBoolean.write(value.`muted`, buf)
+            FfiConverterBoolean.write(value.`archived`, buf)
             FfiConverterBoolean.write(value.`left`, buf)
             FfiConverterString.write(value.`admin`, buf)
             FfiConverterSequenceString.write(value.`admins`, buf)
@@ -4504,6 +5354,38 @@ public object FfiConverterTypeDeviceView: FfiConverterRustBuffer<DeviceView> {
 
 
 
+data class FolderView (
+    var `name`: kotlin.String, 
+    var `chats`: List<kotlin.String>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFolderView: FfiConverterRustBuffer<FolderView> {
+    override fun read(buf: ByteBuffer): FolderView {
+        return FolderView(
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FolderView) = (
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterSequenceString.allocationSize(value.`chats`)
+    )
+
+    override fun write(value: FolderView, buf: ByteBuffer) {
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterSequenceString.write(value.`chats`, buf)
+    }
+}
+
+
+
 data class HitView (
     var `chat`: kotlin.String, 
     var `name`: kotlin.String, 
@@ -4542,6 +5424,42 @@ public object FfiConverterTypeHitView: FfiConverterRustBuffer<HitView> {
             FfiConverterString.write(value.`name`, buf)
             FfiConverterString.write(value.`msg`, buf)
             FfiConverterULong.write(value.`ts`, buf)
+            FfiConverterString.write(value.`text`, buf)
+    }
+}
+
+
+
+data class LaterView (
+    var `id`: kotlin.String, 
+    var `at`: kotlin.ULong, 
+    var `text`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLaterView: FfiConverterRustBuffer<LaterView> {
+    override fun read(buf: ByteBuffer): LaterView {
+        return LaterView(
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LaterView) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterULong.allocationSize(value.`at`) +
+            FfiConverterString.allocationSize(value.`text`)
+    )
+
+    override fun write(value: LaterView, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterULong.write(value.`at`, buf)
             FfiConverterString.write(value.`text`, buf)
     }
 }
@@ -4903,6 +5821,45 @@ public object FfiConverterTypeReactionView: FfiConverterRustBuffer<ReactionView>
 
 
 /**
+ * One person's stories of the last day, the oldest first. `Read` = I have seen it.
+ */
+data class StoriesView (
+    var `who`: PersonView, 
+    var `mine`: kotlin.Boolean, 
+    var `items`: List<MsgView>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeStoriesView: FfiConverterRustBuffer<StoriesView> {
+    override fun read(buf: ByteBuffer): StoriesView {
+        return StoriesView(
+            FfiConverterTypePersonView.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceTypeMsgView.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: StoriesView) = (
+            FfiConverterTypePersonView.allocationSize(value.`who`) +
+            FfiConverterBoolean.allocationSize(value.`mine`) +
+            FfiConverterSequenceTypeMsgView.allocationSize(value.`items`)
+    )
+
+    override fun write(value: StoriesView, buf: ByteBuffer) {
+            FfiConverterTypePersonView.write(value.`who`, buf)
+            FfiConverterBoolean.write(value.`mine`, buf)
+            FfiConverterSequenceTypeMsgView.write(value.`items`, buf)
+    }
+}
+
+
+
+/**
  * A newer version of the app, as signed by its developer.
  */
 data class UpdateView (
@@ -4942,6 +5899,83 @@ public object FfiConverterTypeUpdateView: FfiConverterRustBuffer<UpdateView> {
             FfiConverterString.write(value.`sha256`, buf)
     }
 }
+
+
+
+/**
+ * Someone who looked at a story of mine, and what they thought of it.
+ */
+data class ViewerView (
+    var `who`: PersonView, 
+    var `emoji`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeViewerView: FfiConverterRustBuffer<ViewerView> {
+    override fun read(buf: ByteBuffer): ViewerView {
+        return ViewerView(
+            FfiConverterTypePersonView.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ViewerView) = (
+            FfiConverterTypePersonView.allocationSize(value.`who`) +
+            FfiConverterString.allocationSize(value.`emoji`)
+    )
+
+    override fun write(value: ViewerView, buf: ByteBuffer) {
+            FfiConverterTypePersonView.write(value.`who`, buf)
+            FfiConverterString.write(value.`emoji`, buf)
+    }
+}
+
+
+
+/**
+ * A clock, one tick, two ticks, or two coloured ones; and whether a file is here yet.
+ */
+
+enum class CallStep {
+    
+    /**
+     * Someone calls me.
+     */
+    RINGING,
+    CALLING,
+    /**
+     * It rings there.
+     */
+    THERE,
+    CONNECTING,
+    LIVE;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCallStep: FfiConverterRustBuffer<CallStep> {
+    override fun read(buf: ByteBuffer) = try {
+        CallStep.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: CallStep) = 4UL
+
+    override fun write(value: CallStep, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
 
 
 
@@ -5063,9 +6097,6 @@ public object FfiConverterTypeMsgKind: FfiConverterRustBuffer<MsgKind> {
 
 
 
-/**
- * A clock, one tick, two ticks, or two coloured ones; and whether a file is here yet.
- */
 
 enum class MsgState {
     
@@ -5241,6 +6272,38 @@ public object FfiConverterTypeProgress: FfiConverterCallbackInterface<Progress>(
 /**
  * @suppress
  */
+public object FfiConverterOptionalUByte: FfiConverterRustBuffer<kotlin.UByte?> {
+    override fun read(buf: ByteBuffer): kotlin.UByte? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterUByte.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.UByte?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterUByte.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.UByte?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterUByte.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalUInt: FfiConverterRustBuffer<kotlin.UInt?> {
     override fun read(buf: ByteBuffer): kotlin.UInt? {
         if (buf.get().toInt() == 0) {
@@ -5359,6 +6422,70 @@ public object FfiConverterOptionalByteArray: FfiConverterRustBuffer<kotlin.ByteA
         } else {
             buf.put(1)
             FfiConverterByteArray.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeCallSetupView: FfiConverterRustBuffer<CallSetupView?> {
+    override fun read(buf: ByteBuffer): CallSetupView? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeCallSetupView.read(buf)
+    }
+
+    override fun allocationSize(value: CallSetupView?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeCallSetupView.allocationSize(value)
+        }
+    }
+
+    override fun write(value: CallSetupView?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeCallSetupView.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeCallView: FfiConverterRustBuffer<CallView?> {
+    override fun read(buf: ByteBuffer): CallView? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeCallView.read(buf)
+    }
+
+    override fun allocationSize(value: CallView?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeCallView.allocationSize(value)
+        }
+    }
+
+    override fun write(value: CallView?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeCallView.write(value, buf)
         }
     }
 }
@@ -5549,6 +6676,34 @@ public object FfiConverterSequenceTypeDeviceView: FfiConverterRustBuffer<List<De
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeFolderView: FfiConverterRustBuffer<List<FolderView>> {
+    override fun read(buf: ByteBuffer): List<FolderView> {
+        val len = buf.getInt()
+        return List<FolderView>(len) {
+            FfiConverterTypeFolderView.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FolderView>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFolderView.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FolderView>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFolderView.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeHitView: FfiConverterRustBuffer<List<HitView>> {
     override fun read(buf: ByteBuffer): List<HitView> {
         val len = buf.getInt()
@@ -5567,6 +6722,34 @@ public object FfiConverterSequenceTypeHitView: FfiConverterRustBuffer<List<HitVi
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeHitView.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeLaterView: FfiConverterRustBuffer<List<LaterView>> {
+    override fun read(buf: ByteBuffer): List<LaterView> {
+        val len = buf.getInt()
+        return List<LaterView>(len) {
+            FfiConverterTypeLaterView.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<LaterView>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeLaterView.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<LaterView>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeLaterView.write(it, buf)
         }
     }
 }
@@ -5710,6 +6893,62 @@ public object FfiConverterSequenceTypeReactionView: FfiConverterRustBuffer<List<
         }
     }
 }
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeStoriesView: FfiConverterRustBuffer<List<StoriesView>> {
+    override fun read(buf: ByteBuffer): List<StoriesView> {
+        val len = buf.getInt()
+        return List<StoriesView>(len) {
+            FfiConverterTypeStoriesView.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<StoriesView>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeStoriesView.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<StoriesView>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeStoriesView.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeViewerView: FfiConverterRustBuffer<List<ViewerView>> {
+    override fun read(buf: ByteBuffer): List<ViewerView> {
+        val len = buf.getInt()
+        return List<ViewerView>(len) {
+            FfiConverterTypeViewerView.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<ViewerView>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeViewerView.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<ViewerView>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeViewerView.write(it, buf)
+        }
+    }
+}
         /**
          * None: `mine` is the newest.
          */
@@ -5798,11 +7037,46 @@ public object FfiConverterSequenceTypeReactionView: FfiConverterRustBuffer<List<
     )
     }
     
+
+        /**
+         * `said`: the safety number, public key or QR code the other person showed.
+         */ fun `sameIdentity`(`me`: kotlin.String, `them`: kotlin.String, `said`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_func_same_identity(
+        FfiConverterString.lower(`me`),FfiConverterString.lower(`them`),FfiConverterString.lower(`said`),_status)
+}
+    )
+    }
+    
  fun `shortId`(`id`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_func_short_id(
         FfiConverterString.lower(`id`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Where the app's own Tor keeps its files. Call it first of all. The proxy "tor" then means: through it.
+         */ fun `torHome`(`dir`: kotlin.String)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_func_tor_home(
+        FfiConverterString.lower(`dir`),_status)
+}
+    
+    
+
+        /**
+         * 0 to 100: how ready Tor is; None = not running.
+         */ fun `torProgress`(): kotlin.UByte? {
+            return FfiConverterOptionalUByte.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_func_tor_progress(
+        _status)
 }
     )
     }

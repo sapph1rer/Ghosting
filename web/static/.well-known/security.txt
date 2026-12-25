@@ -1,0 +1,5 @@
+Contact: mailto:orion_you34@proton.me
+Expires: 2027-12-25T00:00:00.000Z
+Preferred-Languages: th, en
+Canonical: https://ghostrelay.link/.well-known/security.txt
+Policy: https://ghostrelay.link/en/whitepaper/

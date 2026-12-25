@@ -1,0 +1,761 @@
+package app.ghosting
+
+import android.Manifest
+import android.app.KeyguardManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Person
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.graphics.SurfaceTexture
+import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.media.ToneGenerator
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.util.Log
+import android.view.TextureView
+import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
+import org.webrtc.Camera2Enumerator
+import org.webrtc.CameraVideoCapturer
+import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
+import org.webrtc.EglRenderer
+import org.webrtc.FrameCryptor
+import org.webrtc.FrameCryptorAlgorithm
+import org.webrtc.FrameCryptorFactory
+import org.webrtc.FrameCryptorKeyDerivationAlgorithm
+import org.webrtc.GlRectDrawer
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RendererCommon
+import org.webrtc.RtpReceiver
+import org.webrtc.RtpTransceiver
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import org.webrtc.SurfaceTextureHelper
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
+import org.webrtc.audio.JavaAudioDeviceModule
+import uniffi.ghosting_ffi.CallSetupView
+import uniffi.ghosting_ffi.CallStep
+import uniffi.ghosting_ffi.CallView
+import uniffi.ghosting_ffi.Ghost
+
+private const val TAG = "Call"
+private const val MAX_BITRATE = 1_500_000
+private val RED = Color(0xFFE5484D)
+private val GREEN = Color(0xFF2FA85C)
+private val NIGHT = Color(0xFF17191C)
+
+private fun has(ctx: Context, permission: String) = ContextCompat.checkSelfPermission(ctx, permission) == PackageManager.PERMISSION_GRANTED
+
+/** Sound packets of one size say nothing about what is being said. */
+private fun even(sdp: String): String {
+    val opus = Regex("a=rtpmap:(\\d+) opus/").find(sdp)?.let { "a=fmtp:${it.groupValues[1]} " } ?: return sdp
+    return sdp.lines().joinToString("\r\n") { if (it.startsWith(opus) && "cbr=1" !in it) "$it;cbr=1" else it }
+}
+
+/**
+ * The sound and picture of a call, the same way as desktop/src/rtc.rs: everything goes through our TURN server, so the
+ * other side never learns this phone's address, and every frame is encrypted once more with a key from the chat.
+ */
+class Rtc(private val ctx: Context, s: CallSetupView, private val onSdp: (String) -> Unit, private val onUp: () -> Unit, private val onFail: () -> Unit) {
+    private val main = Handler(Looper.getMainLooper())
+    val egl: EglBase = EglBase.create()
+    private val adm = JavaAudioDeviceModule.builder(ctx).createAudioDeviceModule()
+    private val factory: PeerConnectionFactory
+    private val pc: PeerConnection
+    private val cryptors = mutableListOf<FrameCryptor>()
+    private val audio: AudioSource
+    private val mic: AudioTrack
+    private val source: org.webrtc.VideoSource
+    val mine: VideoTrack
+    var theirs by mutableStateOf<VideoTrack?>(null)
+        private set
+    private val texture = SurfaceTextureHelper.create("camera", egl.eglBaseContext)
+    private var camera: CameraVideoCapturer? = null
+    var front by mutableStateOf(true)
+        private set
+    private var sent = false
+    private var closed = false
+
+    init {
+        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(ctx).createInitializationOptions())
+        factory = PeerConnectionFactory.builder().setAudioDeviceModule(adm)
+            .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, false))
+            .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext)).createPeerConnectionFactory()
+        val keys = FrameCryptorFactory.createFrameCryptorKeyProvider(true, "ghosting call".toByteArray(), 0, ByteArray(0), -1, 16, true, FrameCryptorKeyDerivationAlgorithm.PBKDF2)
+        keys.setSharedKey(0, s.key)
+        val server = PeerConnection.IceServer.builder(s.urls).setUsername(s.user).setPassword(s.pass).createIceServer()
+        val config = PeerConnection.RTCConfiguration(listOf(server)).apply {
+            iceTransportsType = PeerConnection.IceTransportsType.RELAY
+            // Once would be too soon: right after the app starts, WebRTC doesn't know the phone's networks yet.
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+        }
+        pc = factory.createPeerConnection(config, object : PeerConnection.Observer {
+            override fun onConnectionChange(state: PeerConnection.PeerConnectionState) = later {
+                if (state == PeerConnection.PeerConnectionState.CONNECTED) onUp()
+                if (state == PeerConnection.PeerConnectionState.FAILED) onFail()
+            }
+            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {}
+            override fun onTrack(t: RtpTransceiver) {
+                FrameCryptorFactory.createFrameCryptorForRtpReceiver(factory, t.receiver, "call", FrameCryptorAlgorithm.AES_GCM, keys).also { it.isEnabled = true; synchronized(cryptors) { cryptors += it } }
+                (t.receiver.track() as? VideoTrack)?.let { later { theirs = it } }
+            }
+            override fun onSignalingChange(s: PeerConnection.SignalingState) {}
+            override fun onIceConnectionChange(s: PeerConnection.IceConnectionState) {}
+            override fun onIceConnectionReceivingChange(b: Boolean) {}
+            // A network without a way out takes long to say so; one address is enough, a moment later there may be two.
+            override fun onIceCandidate(c: IceCandidate) { main.postDelayed({ ready() }, 700) }
+            override fun onIceCandidatesRemoved(c: Array<out IceCandidate>) {}
+            override fun onAddStream(s: MediaStream) {}
+            override fun onRemoveStream(s: MediaStream) {}
+            override fun onDataChannel(c: DataChannel) {}
+            override fun onRenegotiationNeeded() {}
+            override fun onAddTrack(r: RtpReceiver, s: Array<out MediaStream>) {}
+        }) ?: error("no connection")
+        pc.setBitrate(null, null, MAX_BITRATE)
+        audio = factory.createAudioSource(MediaConstraints())
+        mic = factory.createAudioTrack("mic", audio)
+        source = factory.createVideoSource(false)
+        mine = factory.createVideoTrack("camera", source)
+
+        // Both are always agreed on, so the camera can go on and off without agreeing anew.
+        fun add() = listOf(mic, mine).forEach { t ->
+            val sender = pc.addTrack(t, listOf("call"))
+            FrameCryptorFactory.createFrameCryptorForRtpSender(factory, sender, "call", FrameCryptorAlgorithm.AES_GCM, keys).also { it.isEnabled = true; synchronized(cryptors) { cryptors += it } }
+        }
+        fun begin(sdp: SessionDescription) = pc.setLocalDescription(done { main.postDelayed({ ready() }, 6000) }, sdp)
+        val offer = s.offer
+        if (offer == null) {
+            add()
+            pc.createOffer(made(::begin), MediaConstraints())
+        } else pc.setRemoteDescription(done { later { add(); pc.createAnswer(made(::begin), MediaConstraints()) } }, SessionDescription(SessionDescription.Type.OFFER, offer))
+    }
+
+    private fun later(f: () -> Unit) { main.post { if (!closed) f() } }
+
+    /** My half with the addresses in it, once; what is found after six seconds comes too late. */
+    private fun ready() {
+        if (sent || closed) return
+        sent = true
+        val sdp = pc.localDescription?.description ?: ""
+        if (" typ relay" in sdp) onSdp(even(sdp)) else onFail()
+    }
+
+    private open inner class Observer : SdpObserver {
+        override fun onCreateSuccess(d: SessionDescription) {}
+        override fun onSetSuccess() {}
+        override fun onCreateFailure(e: String?) = fail(e)
+        override fun onSetFailure(e: String?) = fail(e)
+        private fun fail(e: String?) { Log.w(TAG, "sdp: $e"); later(onFail) }
+    }
+    private fun made(f: (SessionDescription) -> Unit) = object : Observer() { override fun onCreateSuccess(d: SessionDescription) = f(d) }
+    private fun done(f: () -> Unit) = object : Observer() { override fun onSetSuccess() = f() }
+
+    fun answered(sdp: String) = pc.setRemoteDescription(done {}, SessionDescription(SessionDescription.Type.ANSWER, sdp))
+
+    fun mute(on: Boolean) { mic.setEnabled(!on) }
+
+    fun film(on: Boolean): Boolean {
+        if (on == (camera != null)) return true
+        if (!on) {
+            runCatching { camera?.stopCapture() }
+            camera?.dispose()
+            camera = null
+            return true
+        }
+        val all = Camera2Enumerator(ctx)
+        val name = all.deviceNames.firstOrNull { all.isFrontFacing(it) } ?: all.deviceNames.firstOrNull() ?: return false
+        front = all.isFrontFacing(name)
+        camera = all.createCapturer(name, null)?.also {
+            it.initialize(texture, ctx, source.capturerObserver)
+            it.startCapture(1280, 720, 30)
+        }
+        return camera != null
+    }
+
+    fun turnCamera() = camera?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+        override fun onCameraSwitchDone(isFront: Boolean) = later { front = isFront }
+        override fun onCameraSwitchError(e: String?) {}
+    })
+
+    fun close() {
+        if (closed) return
+        film(false)
+        closed = true
+        theirs = null
+        // The renderers let go of their tracks first.
+        main.post {
+            synchronized(cryptors) { cryptors.forEach { it.dispose() } }
+            pc.dispose()
+            mic.dispose(); mine.dispose(); audio.dispose(); source.dispose()
+            texture.dispose()
+            factory.dispose()
+            adm.release()
+            egl.release()
+        }
+    }
+}
+
+/** What goes on around a call: ringing, the loudspeaker, the notification, the service that lets it go on in the background. */
+class Calls(private val s: AppState, private val app: Context) {
+    var now by mutableStateOf<CallView?>(null)
+        private set
+    var rtc by mutableStateOf<Rtc?>(null)
+        private set
+    var muted by mutableStateOf(false)
+        private set
+    var speaker by mutableStateOf(false)
+        private set
+    var camera by mutableStateOf(false)
+        private set
+    /** Behind a bar on top, while the chats are used. */
+    var small by mutableStateOf(false)
+    /** The app would have locked itself, but for the call. */
+    var owed = false
+    private val audio = app.getSystemService(AudioManager::class.java)
+    private var ring: Ringtone? = null
+    private var tone: ToneGenerator? = null
+    private var near: PowerManager.WakeLock? = null
+    private var shown: CallStep? = null
+
+    fun start(id: String, video: Boolean) {
+        s.sound.stop()
+        s.act { it.startCall(id, video) }
+    }
+
+    fun take(video: Boolean) {
+        if (now?.step != CallStep.RINGING) return
+        if (video) camera(true)
+        s.act { it.takeCall() }
+    }
+
+    fun end() = s.act { it.endCall() }
+
+    fun mute(on: Boolean) { muted = on; rtc?.mute(on) }
+
+    fun camera(on: Boolean) {
+        camera = on
+        if (on && !speaker) loud(true)
+        rtc?.let { if (!it.film(on)) { camera = false; s.toast = tr("Couldn't open the camera") } }
+        s.act { it.callCamera(camera) }
+        near()
+    }
+
+    fun loud(on: Boolean) {
+        speaker = on
+        route()
+        near()
+    }
+
+    /** Part of every refresh. */
+    fun tend(g: Ghost) {
+        val c = g.call()
+        val was = now
+        if (was != null && c?.id != was.id) over()
+        if (c == null) {
+            now = null
+            return
+        }
+        if (c.id != was?.id) {
+            muted = false
+            small = false
+            camera = c.out && c.video
+            speaker = c.video
+        }
+        now = c
+        g.callSetup()?.let { setup ->
+            audio.mode = AudioManager.MODE_IN_COMMUNICATION
+            route()
+            rtc = runCatching { Rtc(app, setup, { sdp -> s.act { it.callSdp(sdp) } }, { s.act { it.callLive() } }, { s.act { it.callFailed() } }) }
+                .onFailure { Log.w(TAG, "start", it); main.post { s.act { it.callFailed() } } }.getOrNull()
+            rtc?.mute(muted)
+            if (camera) rtc?.film(true)
+        }
+        if (c.out) g.callAnswer()?.let { rtc?.answered(it) }
+        if (c.step != shown) {
+            shown = c.step
+            ringing(c.step == CallStep.RINGING)
+            beeping(c.step == CallStep.THERE)
+            notice(c)
+            near()
+        }
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+
+    private fun over() {
+        rtc?.close()
+        rtc = null
+        shown = null
+        ringing(false)
+        beeping(false)
+        near?.takeIf { it.isHeld }?.release()
+        near = null
+        if (Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice()
+        else @Suppress("DEPRECATION") { audio.isSpeakerphoneOn = false }
+        audio.mode = AudioManager.MODE_NORMAL
+        manager().cancel(ID)
+        app.stopService(Intent(app, CallService::class.java))
+        if (owed) main.post { if (now == null && owed) { owed = false; if (!s.visible) s.autoLock() } }
+    }
+
+    fun close() { over(); now = null }
+
+    private fun route() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            val all = audio.availableCommunicationDevices
+            fun find(vararg t: Int) = all.firstOrNull { it.type in t }
+            val device = if (speaker) find(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+            else find(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET) ?: find(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+            if (device != null) audio.setCommunicationDevice(device)
+        } else @Suppress("DEPRECATION") { audio.isSpeakerphoneOn = speaker }
+    }
+
+    /** Held to the ear the screen goes dark. */
+    private fun near() {
+        val want = now != null && now?.step != CallStep.RINGING && !speaker && !camera
+        val lock = near ?: app.getSystemService(PowerManager::class.java).takeIf { it.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK) }
+            ?.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "ghosting:call")?.also { near = it } ?: return
+        if (want && !lock.isHeld) lock.acquire(4 * 3600_000L) else if (!want && lock.isHeld) lock.release()
+    }
+
+    private fun ringing(on: Boolean) {
+        val shake = app.getSystemService(Vibrator::class.java)
+        ring?.stop()
+        ring = null
+        shake.cancel()
+        if (!on || (!s.visible && !s.notifications)) return
+        val how = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+        if (audio.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+            ring = RingtoneManager.getRingtone(app, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))?.apply {
+                audioAttributes = how
+                if (Build.VERSION.SDK_INT >= 28) isLooping = true
+                play()
+            }
+        }
+        if (audio.ringerMode != AudioManager.RINGER_MODE_SILENT) @Suppress("DEPRECATION") shake.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 700, 1300), 0), how)
+    }
+
+    /** That it rings there. */
+    private fun beeping(on: Boolean) {
+        tone?.release()
+        tone = null
+        if (on) tone = runCatching { ToneGenerator(AudioManager.STREAM_VOICE_CALL, 60).apply { startTone(ToneGenerator.TONE_SUP_RINGTONE) } }.getOrNull()
+    }
+
+    private fun manager() = app.getSystemService(NotificationManager::class.java)
+
+    private fun notice(c: CallView) {
+        val incoming = c.step == CallStep.RINGING
+        if (!incoming) {
+            // Lets the microphone go on when the app is left. Only needed, and only allowed, while it is on the screen.
+            note = build(c)
+            runCatching { app.startForegroundService(Intent(app, CallService::class.java).putExtra("camera", has(app, Manifest.permission.CAMERA))) }.onFailure { Log.w(TAG, "service", it) }
+        } else if (!s.visible && s.notifications && Notes.allowed(app)) manager().notify(ID, build(c))
+    }
+
+    private fun build(c: CallView): Notification {
+        val incoming = c.step == CallStep.RINGING
+        // It makes its own sound, so it stops when the call is taken.
+        manager().createNotificationChannel(NotificationChannel(if (incoming) "calls" else "call", tr(if (incoming) "Incoming calls" else "Call in progress"), if (incoming) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_LOW).apply { setSound(null, null) })
+        val hidden = s.reveal == Reveal.NOTHING
+        val name = if (hidden) "Ghosting" else c.name
+        val face = Icon.createWithBitmap(avatarBitmap(name, if (hidden) null else s.ghost?.photo(c.peer)?.let { decodeImage(it, 320) }))
+        fun open(code: Int, answer: Boolean) = PendingIntent.getActivity(
+            app, code, Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK).setAction(if (answer) ANSWER else Intent.ACTION_VIEW), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stop = PendingIntent.getBroadcast(app, 12, Intent(app, HangUp::class.java), PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Builder(app, if (incoming) "calls" else "call").setSmallIcon(R.drawable.ic_ghost).setColor(0xFF5E646D.toInt())
+            .setContentTitle(name).setContentText(tr(if (incoming && c.video) "Incoming video call" else if (incoming) "Incoming call" else "Call in progress"))
+            .setContentIntent(open(10, false)).setOngoing(true).setCategory(Notification.CATEGORY_CALL)
+            .setVisibility(if (s.hideOnLockScreen) Notification.VISIBILITY_PRIVATE else Notification.VISIBILITY_PUBLIC).apply {
+                if (incoming) setFullScreenIntent(open(10, false), true)
+                if (Build.VERSION.SDK_INT >= 31) {
+                    val who = Person.Builder().setName(name.ifBlank { "?" }).setIcon(face).setImportant(true).build()
+                    style = if (incoming) Notification.CallStyle.forIncomingCall(who, stop, open(11, true)) else Notification.CallStyle.forOngoingCall(who, stop)
+                } else {
+                    setLargeIcon(face)
+                    addAction(Notification.Action.Builder(null, tr(if (incoming) "Decline" else "Hang up"), stop).build())
+                    if (incoming) addAction(Notification.Action.Builder(null, tr("Answer"), open(11, true)).build())
+                }
+            }.build()
+    }
+
+    companion object {
+        const val ANSWER = "app.ghosting.ANSWER"
+        const val ID = 4
+        var note: Notification? = null
+    }
+}
+
+/** From the notification: no, or enough. */
+class HangUp : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) { AppState.live?.calls?.end() }
+}
+
+class CallService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val note = Calls.note
+        val ok = note != null && runCatching {
+            if (Build.VERSION.SDK_INT >= 30) {
+                val film = if (intent?.getBooleanExtra("camera", false) == true) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
+                startForeground(Calls.ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or film)
+            } else startForeground(Calls.ID, note)
+        }.onFailure { Log.w(TAG, "foreground", it) }.isSuccess
+        if (!ok || AppState.live?.calls?.now == null) stopSelf()
+        return START_NOT_STICKY
+    }
+}
+
+/** Asks for what a call needs, then `go`. */
+@Composable
+fun callPermission(s: AppState, go: (Boolean) -> Unit): (Boolean) -> Unit {
+    val ctx = LocalContext.current
+    var video by remember { mutableStateOf(false) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (!has(ctx, Manifest.permission.RECORD_AUDIO)) s.toast = tr("No access to the microphone")
+        else go(video && has(ctx, Manifest.permission.CAMERA))
+    }
+    return { v ->
+        video = v
+        val need = listOfNotNull(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA.takeIf { v }).filter { !has(ctx, it) }
+        if (need.isEmpty()) go(v) else ask.launch(need.toTypedArray())
+    }
+}
+
+@Composable
+private fun stateText(c: CallView, tick: Int): String = remember(c, tick) {
+    when (c.step) {
+        CallStep.RINGING -> tr(if (c.video) "Incoming video call" else "Incoming call")
+        CallStep.CALLING -> tr("Calling…")
+        CallStep.THERE -> tr("Ringing…")
+        CallStep.CONNECTING -> tr("Connecting…")
+        CallStep.LIVE -> playTime(((nowSecs() - minOf(c.since, nowSecs())) * 1000u).toInt())
+    }
+}
+
+/** On top of everything while there is a call. */
+@Composable
+fun CallLayer(s: AppState, activity: MainActivity) {
+    val calls = s.calls
+    val c = calls.now ?: return
+    val take = callPermission(s) { calls.take(it) }
+    var answered by remember { mutableLongStateOf(0L) }
+    // "Answer" on the notification.
+    if (activity.answer != answered) {
+        answered = activity.answer
+        if (c.step == CallStep.RINGING) LaunchedEffect(answered) { take(c.video) }
+    }
+    DisposableEffect(Unit) {
+        activity.overLock(true)
+        onDispose { activity.overLock(false) }
+    }
+    val locked = activity.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+    val state = stateText(c, s.tick)
+    if (calls.small && c.step != CallStep.RINGING && !locked) {
+        Box(Modifier.fillMaxSize().statusBarsPadding().padding(10.dp), Alignment.TopCenter) {
+            Surface({ calls.small = false }, shape = CircleShape, color = DOCK, contentColor = Color.White, shadowElevation = 8.dp) {
+                Row(Modifier.padding(6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                    Avatar(c.name, 36.dp, photo = s.photo(c.peer, c.photo))
+                    Text(c.name, Modifier.weight(1f, false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                    Text(state, color = Color(0xFF7FD6A0), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                    Knob(Icons.Filled.CallEnd, tr("Hang up"), RED, Color.White, 36.dp) { calls.end() }
+                }
+            }
+        }
+        return
+    }
+    BackHandler { if (c.step != CallStep.RINGING && !locked) calls.small = true }
+    val rtc = calls.rtc
+    val film = rtc?.theirs?.takeIf { c.theirCamera && c.step == CallStep.LIVE }
+    val ringing = c.step == CallStep.RINGING
+    val photo = s.photo(c.peer, c.photo)
+    // Over a picture the buttons go away by themselves; a tap brings them back.
+    var bare by remember { mutableStateOf(false) }
+    var touched by remember { mutableIntStateOf(0) }
+    LaunchedEffect(film != null, bare, touched) {
+        if (film == null) bare = false else if (!bare) { delay(5000); bare = true }
+    }
+    // Swallows the touches meant for what is below.
+    Box(Modifier.fillMaxSize().background(NIGHT).clickable(remember { MutableInteractionSource() }, null) { if (film != null) bare = !bare }) {
+        if (film != null) Picture(film, rtc.egl, s.blockScreenshots, Modifier.align(Alignment.Center))
+        else if (photo != null && Build.VERSION.SDK_INT >= 31) {
+            Image(photo, null, Modifier.fillMaxSize().blur(60.dp), contentScale = ContentScale.Crop)
+            Box(Modifier.fillMaxSize().background(NIGHT.copy(alpha = 0.72f)))
+        }
+        if (film == null) Column(Modifier.align(BiasAlignment(0f, -0.38f)).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Rings(c.step != CallStep.LIVE) { Avatar(c.name, 136.dp, photo = photo) }
+            Text(c.name, color = Color.White, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(state, Modifier.padding(top = 6.dp), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.titleMedium)
+        }
+        if (calls.camera && rtc != null) Small(rtc, bare)
+        AnimatedVisibility(!bare, Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
+            Box(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    if (!ringing && !locked) Knob(Icons.Filled.KeyboardArrowDown, tr("Minimize"), GLASS, Color.White, 44.dp) { calls.small = true } else Spacer(Modifier.size(44.dp))
+                    Row(Modifier.weight(1f, false).padding(horizontal = 10.dp).height(40.dp).background(GLASS, CircleShape).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Lock, tr("End-to-end encrypted"), Modifier.size(14.dp), tint = Color.White.copy(alpha = 0.7f))
+                        if (film == null) Text(tr("End-to-end encrypted"), color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        else {
+                            Text(c.name, Modifier.weight(1f, false), color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(state, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                        }
+                    }
+                    if (calls.camera && rtc != null) Knob(Icons.Filled.Cameraswitch, tr("Switch camera"), GLASS, Color.White, 44.dp) { touched++; rtc.turnCamera() } else Spacer(Modifier.size(44.dp))
+                }
+                if (ringing) Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (c.video) Surface({ take(false) }, Modifier.padding(bottom = 34.dp).height(48.dp), shape = CircleShape, color = GLASS, contentColor = Color.White) {
+                        Row(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                            Icon(Icons.Filled.VideocamOff, null, Modifier.size(20.dp))
+                            Text(tr("Answer without camera"), style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().widthIn(max = 420.dp).padding(horizontal = 28.dp), Arrangement.SpaceBetween) {
+                        Named(tr("Decline")) { Knob(Icons.Filled.CallEnd, tr("Decline"), RED, Color.White, 76.dp) { calls.end() } }
+                        Named(tr("Answer")) {
+                            val wave by rememberInfiniteTransition(label = "answer").animateFloat(0f, 1f, infiniteRepeatable(tween(1300)), "wave")
+                            Box(Modifier.drawBehind { drawCircle(GREEN.copy(alpha = 0.45f * (1 - wave)), size.minDimension / 2 * (1 + 0.55f * wave)) }) {
+                                Knob(if (c.video) Icons.Filled.Videocam else Icons.Filled.Call, tr("Answer"), GREEN, Color.White, 76.dp) { take(c.video) }
+                            }
+                        }
+                    }
+                } else Surface(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp), shape = RoundedCornerShape(38.dp), color = DOCK, shadowElevation = 10.dp) {
+                    val film2 = callPermission(s) { calls.camera(true) }
+                    Row(Modifier.padding(10.dp), Arrangement.spacedBy(8.dp)) {
+                        @Composable
+                        fun toggle(icon: ImageVector, label: String, on: Boolean, f: () -> Unit) {
+                            val fill by animateColorAsState(if (on) Color.White else Color(0xFF34383E), label = "fill")
+                            val ink by animateColorAsState(if (on) NIGHT else Color.White, label = "ink")
+                            Knob(icon, label, fill, ink, 56.dp) { touched++; f() }
+                        }
+                        toggle(Icons.AutoMirrored.Filled.VolumeUp, tr("Speaker"), calls.speaker) { calls.loud(!calls.speaker) }
+                        toggle(if (calls.camera) Icons.Filled.Videocam else Icons.Filled.VideocamOff, tr("Camera"), calls.camera) { if (calls.camera) calls.camera(false) else film2(true) }
+                        toggle(if (calls.muted) Icons.Filled.MicOff else Icons.Filled.Mic, tr(if (calls.muted) "Mic on" else "Mic off"), calls.muted) { calls.mute(!calls.muted) }
+                        Knob(Icons.Filled.CallEnd, tr("Hang up"), RED, Color.White, 56.dp, 86.dp) { calls.end() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val DOCK = Color(0xFF1E2125)
+private val GLASS = Color(0xD91E2125)
+
+@Composable
+private fun Named(label: String, button: @Composable () -> Unit) = Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    button()
+    Text(label, Modifier.clearAndSetSemantics {}, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelLarge)
+}
+
+@Composable
+private fun Knob(icon: ImageVector, label: String, fill: Color, ink: Color, high: Dp, wide: Dp = high, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    Surface(onClick, Modifier.press(source).size(wide, high), shape = CircleShape, color = fill, contentColor = ink, interactionSource = source) {
+        Box(contentAlignment = Alignment.Center) { Icon(icon, label, Modifier.size(high * 0.46f)) }
+    }
+}
+
+/** Around the face; they breathe while it rings. */
+@Composable
+private fun Rings(wait: Boolean, face: @Composable () -> Unit) {
+    val time = if (wait) rememberInfiniteTransition(label = "rings").animateFloat(0f, 6.2832f, infiniteRepeatable(tween(2800, easing = LinearEasing)), "time").value else null
+    Box(Modifier.drawBehind {
+        repeat(3) { i ->
+            val breath = if (time == null) 0f else kotlin.math.sin(time - i * 0.7f) / 2 + 0.5f
+            drawCircle(Color.White.copy(alpha = 0.03f + 0.025f * breath), size.minDimension / 2 - 88.dp.toPx() + 28.dp.toPx() * (i + 1) + 7.dp.toPx() * breath)
+        }
+    }.padding(88.dp)) { face() }
+}
+
+/** My own picture, in whichever corner it is dragged to. */
+@Composable
+private fun Small(rtc: Rtc, bare: Boolean) = BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
+    val density = LocalDensity.current
+    val (w, h) = 112.dp to 158.dp
+    val (right, bottom) = with(density) { (maxWidth - w).toPx() to (maxHeight - h).toPx() }
+    // Out of the way of the bars above and below while they are there.
+    val (over, under) = with(density) { if (bare) 0f to 0f else 60.dp.toPx() to 104.dp.toPx() }
+    var corner by remember { mutableStateOf(true to false) }
+    var drag by remember { mutableStateOf<Offset?>(null) }
+    val home = Offset(if (corner.first) right else 0f, if (corner.second) bottom - under else over)
+    val at by animateOffsetAsState(drag ?: home, if (drag != null) snap() else spring(dampingRatio = 0.8f, stiffness = 400f), label = "corner")
+    key(rtc) {
+        AndroidView(
+            { SmallFilm(it, rtc) },
+            Modifier.offset { IntOffset(at.x.roundToInt(), at.y.roundToInt()) }.size(w, h).clip(RoundedCornerShape(22.dp)).border(1.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(22.dp))
+                .pointerInput(right, bottom) {
+                    detectDragGestures(
+                        onDragStart = { drag = at },
+                        onDragEnd = { drag?.let { corner = (it.x > right / 2) to (it.y > bottom / 2) }; drag = null },
+                        onDragCancel = { drag = null },
+                    ) { change, by -> change.consume(); drag = drag?.let { Offset((it.x + by.x).coerceIn(0f, right), (it.y + by.y).coerceIn(0f, bottom)) } }
+                },
+            onRelease = { it.release() },
+        ) { it.mirror(rtc.front) }
+    }
+}
+
+/** WebRTC's own view is a window of its own, which can't have round corners. */
+private class SmallFilm(ctx: Context, private val rtc: Rtc) : TextureView(ctx), TextureView.SurfaceTextureListener {
+    private val drawer = EglRenderer("small").apply { init(rtc.egl.eglBaseContext, EglBase.CONFIG_PLAIN, GlRectDrawer()) }
+
+    init {
+        surfaceTextureListener = this
+        rtc.mine.addSink(drawer)
+    }
+
+    fun mirror(on: Boolean) = drawer.setMirror(on)
+
+    fun release() {
+        runCatching { rtc.mine.removeSink(drawer) }
+        drawer.release()
+    }
+
+    override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) {
+        drawer.setLayoutAspectRatio(w.toFloat() / h)
+        drawer.createEglSurface(t)
+    }
+    override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) = drawer.setLayoutAspectRatio(w.toFloat() / h)
+    override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean {
+        val gone = CountDownLatch(1)
+        drawer.releaseEglSurface { gone.countDown() }
+        gone.await(1, TimeUnit.SECONDS)
+        return true
+    }
+    override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
+}
+
+/** Their picture: the whole screen when it has the screen's shape, otherwise as much of it as looks good. */
+@Composable
+private fun Picture(track: VideoTrack, egl: EglBase, secret: Boolean, modifier: Modifier) = key(track, egl) {
+    AndroidView(
+        { ctx ->
+            SurfaceViewRenderer(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                init(egl.eglBaseContext, null)
+                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL, RendererCommon.ScalingType.SCALE_ASPECT_BALANCED)
+                setSecure(secret)
+                isClickable = false
+                track.addSink(this)
+            }
+        },
+        modifier,
+        onRelease = { runCatching { track.removeSink(it) }; it.release() },
+    )
+}

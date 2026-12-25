@@ -11,7 +11,7 @@ $root = Split-Path $PSScriptRoot
 wsl.exe -d Ubuntu-24.04 -u root --cd $root -- bash deploy/build.sh
 if ($LASTEXITCODE) { throw 'The Linux build failed.' }
 
-$files = 'relay', 'setup.sh', 'Caddyfile', 'ghosting-relay.service', 'guard.nft', 'ghosting-guard.service', 'ntfy-server.yml' | ForEach-Object {
+$files = 'relay', 'setup.sh', 'Caddyfile', 'ghosting-relay.service', 'guard.nft', 'turnserver.conf', 'coturn.conf', 'ghosting-guard.service', 'ntfy-server.yml' | ForEach-Object {
     if ($_ -eq 'relay') { "$root\target\linux\relay" } else { "$PSScriptRoot\$_" }
 }
 ssh -p $Port $Server 'mkdir -p -m 700 ghosting-setup'

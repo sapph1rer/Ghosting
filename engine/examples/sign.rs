@@ -1,9 +1,10 @@
 //! Signs updates; run by deploy/release.ps1. The password comes in GHOSTING_KEY_PASSWORD.
 //!   sign key <keyfile> <update.pub>                    makes the key if there is none, and writes its public half
 //!   sign note <keyfile> <version> <folder> <platform>=<file>...    writes <folder>/update.json for the files in it
+//!   sign file <keyfile> <file>...                      writes <file>.sig, which `ssh-keygen -Y verify` can check
 use engine::store::{derive_key, open, random, seal};
 use engine::update::{sign, Entry, Note};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::path::Path;
 use vodozemac::Ed25519SecretKey;
 
@@ -13,6 +14,31 @@ fn secret(file: &Path, pass: &str) -> Result<Ed25519SecretKey, String> {
     let (salt, sealed) = d.split_at_checked(16).ok_or("The key file is damaged")?;
     let s = open(&derive_key(pass, salt), sealed).ok_or("Wrong password for the update key")?;
     Ok(Ed25519SecretKey::from_slice(s.as_slice().try_into().map_err(|_| "The key file is damaged")?))
+}
+
+/// OpenSSH's signature format (PROTOCOL.sshsig), because every Windows, Linux and Mac already has the tool to check it.
+fn ssh_signature(key: &Ed25519SecretKey, data: &[u8]) -> String {
+    fn field(out: &mut Vec<u8>, d: &[u8]) {
+        out.extend((d.len() as u32).to_be_bytes());
+        out.extend(d);
+    }
+    let fields = |parts: &[&[u8]]| {
+        let mut out = vec![];
+        parts.iter().for_each(|p| field(&mut out, p));
+        out
+    };
+    let what = fields(&[b"file", b"", b"sha512", &Sha512::digest(data)]);
+    let sig = key.sign(&[b"SSHSIG".as_slice(), &what].concat());
+    let rest = fields(&[&ssh_public(key), b"file", b"", b"sha512", &fields(&[b"ssh-ed25519", &sig.to_bytes()])]);
+    let mut text = vodozemac::base64_encode([b"SSHSIG\0\0\0\x01".as_slice(), &rest].concat());
+    text.extend(std::iter::repeat_n('=', (4 - text.len() % 4) % 4));
+    let lines: Vec<&str> = text.as_bytes().chunks(70).map(|c| std::str::from_utf8(c).expect("base64")).collect();
+    format!("-----BEGIN SSH SIGNATURE-----\n{}\n-----END SSH SIGNATURE-----\n", lines.join("\n"))
+}
+
+fn ssh_public(key: &Ed25519SecretKey) -> Vec<u8> {
+    let key = key.public_key();
+    [&11u32.to_be_bytes(), b"ssh-ed25519".as_slice(), &32u32.to_be_bytes(), key.as_bytes()].concat()
 }
 
 fn run(args: &[&str]) -> Result<(), String> {
@@ -45,7 +71,15 @@ fn run(args: &[&str]) -> Result<(), String> {
             let signed = serde_json::to_string(&sign(&secret(Path::new(file), &pass)?, &note)).expect("serialize");
             std::fs::write(Path::new(folder).join("update.json"), signed).map_err(|e| e.to_string())
         }
-        _ => Err("sign key | sign note".into()),
+        ["file", file, targets @ ..] => {
+            let key = secret(Path::new(file), &pass)?;
+            for f in targets {
+                let d = std::fs::read(f).map_err(|e| format!("{f}: {e}"))?;
+                std::fs::write(format!("{f}.sig"), ssh_signature(&key, &d)).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        _ => Err("sign key | sign note | sign file".into()),
     }
 }
 

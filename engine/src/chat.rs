@@ -15,7 +15,11 @@ use vodozemac::{
     base64_decode as b64d, base64_encode as b64, Curve25519PublicKey, Ed25519PublicKey, Ed25519SecretKey, Ed25519Signature,
 };
 
+mod call;
 mod extra;
+mod story;
+pub use call::{call_key, Call, Step};
+pub use story::{paper, MAX_STORY_TEXT, PAPERS, STORIES};
 pub use extra::{Hit, Profile, MAX_PHOTO};
 use extra::Restore;
 
@@ -100,6 +104,11 @@ pub const VIDEOS: [&str; 6] = ["mp4", "mov", "m4v", "webm", "mkv", "3gp"];
 
 pub fn is_video(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, e)| VIDEOS.contains(&e.to_lowercase().as_str()))
+}
+
+/// A picture or a video.
+pub fn is_visual(name: &str) -> bool {
+    is_video(name) || [".jpg", ".jpeg", ".png", ".webp", ".gif"].iter().any(|e| name.to_lowercase().ends_with(e))
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -303,6 +312,9 @@ pub struct Chat {
     /// Something unread mentions me.
     #[serde(default)]
     pub mentioned: bool,
+    /// Out of the way until someone writes there. A muted one stays.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     /// How this chat looks here; only the app knows what it means.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub theme: String,
@@ -310,7 +322,7 @@ pub struct Chat {
 
 impl Default for Chat {
     fn default() -> Self {
-        Chat { name: String::new(), group: None, msgs: vec![], ttl: None, unread: 0, verified: false, accepted: true, admin: String::new(), admins: BTreeSet::new(), rev: 0, owner_rev: 0, left: false, pinned: false, muted: false, mentioned: false, theme: String::new() }
+        Chat { name: String::new(), group: None, msgs: vec![], ttl: None, unread: 0, verified: false, accepted: true, admin: String::new(), admins: BTreeSet::new(), rev: 0, owner_rev: 0, left: false, pinned: false, muted: false, mentioned: false, archived: false, theme: String::new() }
     }
 }
 
@@ -404,6 +416,13 @@ enum Body {
     AskProfile,
     /// Let me into a group; the token is from its invite link.
     Join { group: String, token: String },
+    /// For everyone I chat with, for a day. A text or a file.
+    Story { body: Box<Body> },
+    /// To its author: I looked at it, and maybe what I thought of it.
+    StorySeen { id: String, emoji: String },
+    StoryGone { id: String },
+    /// About the call `id`.
+    Call { id: String, part: call::Part },
     /// To my own devices only. None = no link any more.
     Invite { group: String, invite: Option<Invite> },
     /// Primary -> newly linked device: a file with everything said so far.
@@ -462,6 +481,8 @@ enum Kind {
     /// `account`: sender's account. `list` (SignedList JSON) and `seal` (envelope key) come with
     /// session-opening messages, so the other side can answer without asking the relay about us.
     Olm { ty: usize, curve_sig: String, account: String, list: Option<String>, #[serde(default)] seal: Option<SignedKey> },
+    /// The same with Signal's PQXDH and Triple Ratchet (pq.rs).
+    Signal { ty: u8, sig: String, account: String, list: Option<String>, seal: Option<SignedKey> },
     Group { session: String },
 }
 
@@ -485,6 +506,9 @@ struct Job {
     /// Now or never.
     #[serde(default)]
     live: bool,
+    /// About a call: before everything else.
+    #[serde(default)]
+    call: bool,
 }
 
 /// Version 1 kept waiting messages in this form.
@@ -497,7 +521,7 @@ enum OldJob {
 /// Work for the anonymous HTTP side, saved until the relay confirms it.
 #[derive(Serialize, Deserialize, Clone)]
 pub enum Item {
-    Send { to: String, payload: String, msg: Option<String>, #[serde(default)] quiet: bool, #[serde(default)] live: bool },
+    Send { to: String, payload: String, msg: Option<String>, #[serde(default)] quiet: bool, #[serde(default)] live: bool, #[serde(default)] call: bool },
     /// `msg`: the message that must not go before it.
     Upload { id: String, #[serde(default)] msg: String },
     Reads { id: String, count: u32 },
@@ -563,11 +587,29 @@ pub struct Disk {
     saved: Saved,
 }
 
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Folder {
+    pub name: String,
+    pub chats: BTreeSet<String>,
+}
+
+/// A message that waits on this device.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Later {
+    pub id: String,
+    pub chat: String,
+    pub at: u64,
+    pub text: String,
+}
+
 /// State added in version 2; empty when an older profile is opened.
 #[derive(Serialize, Deserialize, Default)]
 pub struct Saved {
     /// Our envelope key pair (secret half).
     seal_sk: String,
+    /// Post-quantum sessions, with every device whose app has them.
+    #[serde(default)]
+    pq: crate::pq::Keys,
     /// Other devices' envelope keys, checked against their signature.
     seals: HashMap<String, String>,
     fallback: Option<SignedKey>,
@@ -635,6 +677,18 @@ pub struct Saved {
     /// Don't show my name and photo to someone who added me until I accept them.
     #[serde(default)]
     pub hide_profile: bool,
+    /// Everyone's stories of the last day. Of mine: `reactions` says who looked. Of others: `Read` = I did.
+    #[serde(default)]
+    pub stories: Vec<Msg>,
+    /// Who doesn't get mine.
+    #[serde(default)]
+    pub story_hide: BTreeSet<String>,
+    /// My own folders above the chat list.
+    #[serde(default)]
+    pub folders: Vec<Folder>,
+    /// Messages to send at a certain time.
+    #[serde(default)]
+    pub later: Vec<Later>,
     /// Who asked for my profile, and when, so nobody can make this device answer all day.
     #[serde(default)]
     answered: HashMap<String, u64>,
@@ -683,6 +737,10 @@ pub struct Core {
     pub revoked: bool,
     /// Accounts / devices already reported as unreachable, so retries don't repeat the notice.
     unreachable: HashSet<String>,
+    /// The last few notices, for a report of a problem. In memory only.
+    recent: VecDeque<String>,
+    /// Devices with only an Olm session: when their keys were last asked for, to see if their app is newer now.
+    asked: HashMap<String, u64>,
     /// Chats that received something since the app last took this (for notifications).
     pub incoming: HashSet<String>,
     /// Chat -> who is writing there -> until when to show it.
@@ -690,6 +748,8 @@ pub struct Core {
     /// When I last said that I'm writing, by chat; and when I last heard from people.
     typed: HashMap<String, u64>,
     heard: HashMap<String, u64>,
+    /// The one call there can be. Never saved.
+    pub call: Option<Call>,
 }
 
 fn json<T: Serialize>(v: &T) -> String {
@@ -705,9 +765,10 @@ fn verify(id: &str, msg: &str, sig: &str) -> Result<(), String> {
 /// A message that isn't shown in a chat.
 fn control(body: Body) -> Job {
     let inner = Inner { id: String::new(), ts: now(), ttl: None, group: None, to: None, reply: None, mentions: vec![], body };
-    let quiet = matches!(inner.body, Body::Receipt { .. } | Body::Read { .. } | Body::Opened { .. } | Body::AskProfile | Body::Profile(_) | Body::Typing { .. });
+    let quiet = matches!(inner.body, Body::Receipt { .. } | Body::Read { .. } | Body::Opened { .. } | Body::AskProfile | Body::Profile(_) | Body::StorySeen { .. } | Body::StoryGone { .. } | Body::Typing { .. })
+        || matches!(&inner.body, Body::Call { part, .. } if !matches!(part, call::Part::Offer { .. }));
     let live = matches!(inner.body, Body::Typing { .. });
-    Job { body: json(&inner), raw: false, msg: None, quiet, live }
+    Job { body: json(&inner), raw: false, msg: None, quiet, live, call: false }
 }
 
 /// None = from a newer app that can say things this one doesn't know.
@@ -737,6 +798,13 @@ pub fn safety_number(a: &str, b: &str) -> String {
         .map(|c| format!("{:05}", c.iter().fold(0u64, |acc, b| acc << 8 | *b as u64) % 100_000))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Whether what somebody was told by `them` (their safety number, public key or QR code) fits the key we have.
+pub fn same_identity(me: &str, them: &str, said: &str) -> bool {
+    let said: String = said.split_whitespace().collect();
+    let key = said.strip_prefix(CONTACT_PREFIX).map_or(said.as_str(), |c| c.split(':').next().unwrap_or(""));
+    key == them || said == safety_number(me, them).replace(' ', "")
 }
 
 pub fn ttl_label(t: Option<u64>) -> String {
@@ -793,6 +861,7 @@ impl Core {
         if v2.seal_sk.is_empty() {
             v2.seal_sk = envelope::keypair().0;
         }
+        v2.pq.ready();
         let mut c = Core {
             device: acc.ed25519_key().to_base64(),
             acc,
@@ -823,10 +892,13 @@ impl Core {
             notice: None,
             revoked: false,
             unreachable: HashSet::new(),
+            asked: HashMap::new(),
+            recent: VecDeque::new(),
             incoming: HashSet::new(),
             typing: HashMap::new(),
             typed: HashMap::new(),
             heard: HashMap::new(),
+            call: None,
         };
         c.upgrade(d.pending_dev, d.pending_acct);
         c
@@ -837,7 +909,7 @@ impl Core {
         let mut dropped = false;
         let mut job = |body: String, raw: bool, att: bool| {
             dropped |= att;
-            (!att).then_some(Job { body, raw, msg: None, quiet: false, live: false })
+            (!att).then_some(Job { body, raw, msg: None, quiet: false, live: false, call: false })
         };
         for (id, v) in dev {
             self.v2.wait_dev.entry(id).or_default().extend(v.into_iter().filter_map(|(inner, att)| job(inner, false, att.is_some())));
@@ -953,6 +1025,11 @@ impl Core {
             let name = if this { Some(&self.device_name) } else { self.v2.names.get(&d.id) };
             DeviceInfo { id: d.id.clone(), name: name.cloned().unwrap_or_else(|| short_id(&d.id)), this }
         }).collect()
+    }
+
+    /// The keys of an account's devices, as its signed list names them.
+    pub fn device_keys(&self, account: &str) -> Vec<String> {
+        self.lists.get(account).map_or(vec![], |k| k.list.devices.iter().map(|d| d.id.clone()).collect())
     }
 
     fn has_device(&self, account: &str, device: &str) -> bool {
@@ -1074,6 +1151,7 @@ impl Core {
                 removed.into_iter().filter(|d| !self.lists.iter().any(|(a, k)| a != account && k.list.devices.iter().any(|x| x.id == *d))).collect();
             for d in &removed {
                 self.sessions.remove(d);
+                self.v2.pq.forget(d);
                 self.v2.seals.remove(d);
                 self.v2.wait_dev.remove(d);
             }
@@ -1115,8 +1193,11 @@ impl Core {
                 let sig = self.acc.sign(proto::auth_message(&nonce)).to_base64();
                 self.out.push(Out::Hello(json(&C2S::Hello { id: self.device.clone(), sig })));
             }
-            S2C::Ready { otk_count } => {
+            S2C::Ready { otk_count, pq } => {
                 self.publish_keys(otk_count);
+                if let Some(left) = pq {
+                    self.publish_pq(left);
+                }
                 // The relay may not have our list any more.
                 self.claim_account();
                 if self.v2.push.is_some() {
@@ -1186,6 +1267,36 @@ impl Core {
         self.dirty = true;
     }
 
+    fn publish_pq(&mut self, left: usize) {
+        let acc = &self.acc;
+        match self.v2.pq.publish(TARGET_OTKS.saturating_sub(left), now(), FALLBACK_AGE, &|m| acc.sign(m).to_base64()) {
+            Ok((last, one)) => self.send(C2S::PublishPq { last, one }),
+            Err(e) => self.notice = Some(e),
+        }
+        self.dirty = true;
+    }
+
+    pub fn recent(&self) -> impl Iterator<Item = &String> {
+        self.recent.iter()
+    }
+
+    /// For the app to show, once.
+    pub fn take_notice(&mut self) -> Option<String> {
+        let n = self.notice.take()?;
+        // Without the name in it.
+        let quiet = n.strip_prefix("Couldn't decrypt a message from ").and_then(|r| r.split_once(": ")).map(|(_, e)| format!("Couldn't decrypt a message: {e}"));
+        self.recent.push_back(quiet.unwrap_or_else(|| n.clone()));
+        if self.recent.len() > 5 {
+            self.recent.pop_front();
+        }
+        Some(n)
+    }
+
+    /// Something can be encrypted for this device right away.
+    fn has_session(&self, device: &str) -> bool {
+        self.v2.pq.knows(device) || (!self.v2.pq.met(device) && self.sessions.get(device).is_some_and(|v| !v.is_empty()))
+    }
+
     fn seal_key(&self) -> SignedKey {
         let key = envelope::public(&self.v2.seal_sk).expect("our own key");
         SignedKey { sig: self.acc.sign(seal_message(&key)).to_base64(), key }
@@ -1199,12 +1310,23 @@ impl Core {
 
     pub fn on_keys(&mut self, id: String, keys: Option<PreKeys>) {
         // A second answer to a retried request: nothing is waiting any more.
-        if !self.v2.wait_dev.contains_key(&id) {
+        if !self.v2.wait_dev.contains_key(&id) && !self.asked.contains_key(&id) {
             return;
         }
         let res = keys.ok_or_else(|| "This device has never been online".to_string()).and_then(|k| {
             // The relay is untrusted: every key must be signed by the device we asked for.
             self.learn_seal(&id, &k.seal)?;
+            if self.v2.pq.knows(&id) {
+                return Ok(());
+            }
+            if let Some(b) = &k.pq {
+                let me = self.device.clone();
+                return self.v2.pq.start(&me, &id, b, |m, s| verify(&id, m, s));
+            }
+            // shortcut: a relay that hides `pq` from us gets Olm inside the post-quantum envelope. Refuse once 0.5 is gone.
+            if self.v2.pq.met(&id) {
+                return Err("The server gave no keys for this device".into());
+            }
             if self.sessions.contains_key(&id) {
                 return Ok(());
             }
@@ -1297,12 +1419,17 @@ impl Core {
     /// Encrypt for one device and put it in the outbox, or wait for its keys.
     fn post(&mut self, to: &str, job: Job) {
         let seal_pk = self.v2.seals.get(to).cloned();
-        let ready = seal_pk.filter(|_| job.raw || self.sessions.get(to).is_some_and(|v| !v.is_empty()));
+        let ready = seal_pk.filter(|_| job.raw || self.has_session(to));
         let Some(seal_pk) = ready else {
             self.v2.wait_dev.entry(to.to_string()).or_default().push(job);
             self.want_keys.push(to.to_string());
             return;
         };
+        // Perhaps that app has been updated since.
+        if !job.raw && !self.v2.pq.met(to) && self.asked.get(to).is_none_or(|t| now().saturating_sub(*t) > 86400) {
+            self.asked.insert(to.into(), now());
+            self.want_keys.push(to.into());
+        }
         let sealed = self.payload_for(to, &job).and_then(|payload| {
             let letter = Letter { from: self.device.clone(), payload };
             envelope::seal(&seal_pk, to, json(&letter).as_bytes())
@@ -1312,7 +1439,7 @@ impl Core {
                 if let Some((_, n)) = job.msg.as_ref().and_then(|m| self.v2.uploads.get_mut(m)) {
                     *n += 1;
                 }
-                self.enqueue(Item::Send { to: to.to_string(), payload, msg: job.msg, quiet: job.quiet, live: job.live });
+                self.enqueue(Item::Send { to: to.to_string(), payload, msg: job.msg, quiet: job.quiet, live: job.live, call: job.call });
             }
             Err(e) => self.notice = Some(e),
         }
@@ -1322,8 +1449,17 @@ impl Core {
         if job.raw {
             return Ok(job.body.clone());
         }
-        let curve_sig = self.sign_key(self.acc.curve25519_key()).sig;
         let account = self.me().to_string();
+        if self.v2.pq.knows(to) {
+            let acc = &self.acc;
+            let (ty, ct, sig) = self.v2.pq.encrypt(&self.device, to, job.body.as_bytes(), &|m| acc.sign(m).to_base64())?;
+            // Signed only in messages that open a session.
+            let first = !sig.is_empty();
+            let list = first.then(|| self.lists.get(&account).map(|k| json(&k.signed))).flatten();
+            let kind = Kind::Signal { ty, sig, account, list, seal: first.then(|| self.seal_key()) };
+            return Ok(json(&Payload { kind, body: b64(ct) }));
+        }
+        let curve_sig = self.sign_key(self.acc.curve25519_key()).sig;
         let s = self.sessions.get_mut(to).and_then(|v| v.last_mut()).ok_or("No session")?;
         let msg = s.encrypt(&job.body).map_err(|e| e.to_string())?;
         let first = matches!(msg, OlmMessage::PreKey(_));
@@ -1341,6 +1477,11 @@ impl Core {
         self.dirty = true;
     }
 
+    /// Something about a call, which doesn't wait for anything.
+    pub fn next_call_item(&self) -> Option<&Queued> {
+        self.v2.outbox.iter().find(|q| matches!(q.item, Item::Send { call: true, .. }) && q.after <= now())
+    }
+
     /// The next thing for the relay. A message waits for its file, and whatever else goes to the same device waits
     /// with it: Olm keeps only a few keys for messages that arrive out of order. Everyone else needn't wait.
     pub fn next_item(&self) -> Option<&Queued> {
@@ -1349,6 +1490,7 @@ impl Core {
         let mut other = None;
         for q in &self.v2.outbox {
             match &q.item {
+                Item::Send { call: true, .. } => {}
                 Item::Send { to, msg, .. } => {
                     if devices.contains(to) || msg.as_ref().is_some_and(|m| files.contains(m)) {
                         devices.insert(to);
@@ -1418,7 +1560,7 @@ impl Core {
     }
 
     fn find(&mut self, msg: &str) -> Option<&mut Msg> {
-        self.chats.values_mut().flat_map(|c| c.msgs.iter_mut().rev()).find(|m| m.mine && m.id == msg)
+        self.chats.values_mut().flat_map(|c| c.msgs.iter_mut().rev()).chain(&mut self.v2.stories).find(|m| m.mine && m.id == msg)
     }
 
     /// Confirm what arrived since the last call, one message per person.
@@ -1435,14 +1577,14 @@ impl Core {
 
     /// The next attachment to download.
     pub fn next_download(&self, skip: &HashSet<String>) -> Option<&FileRef> {
-        let shown = self.chats.values().filter(|c| c.accepted).flat_map(|c| &c.msgs).flat_map(|m| m.body.parts());
+        let shown = self.chats.values().filter(|c| c.accepted).flat_map(|c| &c.msgs).chain(&self.v2.stories).flat_map(|m| m.body.parts());
         self.v2.history.iter().chain(shown).find(|f| f.state == FileState::Waiting && !skip.contains(&f.id))
     }
 
     /// `ct` = what the relay had; None = it is gone.
     pub fn downloaded(&mut self, id: &str, ct: Option<Vec<u8>>) {
         let mut done = false;
-        let shown = self.chats.values_mut().flat_map(|c| &mut c.msgs).flat_map(|m| m.body.parts_mut());
+        let shown = self.chats.values_mut().flat_map(|c| &mut c.msgs).chain(&mut self.v2.stories).flat_map(|m| m.body.parts_mut());
         for file in self.v2.history.iter_mut().chain(shown) {
             if file.id != id || file.state != FileState::Waiting {
                 continue;
@@ -1464,7 +1606,7 @@ impl Core {
     /// Ids of every attachment still in a chat or waiting to be uploaded.
     pub fn file_ids(&self) -> HashSet<String> {
         // Not my own view-once photos: they only stay until they are uploaded.
-        let shown = self.chats.values().flat_map(|c| &c.msgs).filter(|m| !(m.mine && m.body.is_once())).flat_map(|m| m.body.parts());
+        let shown = self.chats.values().flat_map(|c| &c.msgs).chain(&self.v2.stories).filter(|m| !(m.mine && m.body.is_once())).flat_map(|m| m.body.parts());
         let leaving = self.v2.outbox.iter().filter_map(|q| if let Item::Upload { id, .. } = &q.item { Some(id.clone()) } else { None });
         shown.chain(&self.v2.history).chain(&self.v2.wallpaper).map(|f| f.id.clone()).chain(leaving).collect()
     }
@@ -1663,14 +1805,14 @@ impl Core {
             None => {
                 let mut to = vec![chat_id.to_string(), self.me().to_string()];
                 to.dedup(); // notes to myself
-                self.deliver(&to, Job { body: json(&inner), raw: false, msg, quiet: false, live: false });
+                self.deliver(&to, Job { body: json(&inner), raw: false, msg, quiet: false, live: false, call: false });
             }
             Some(members) => {
                 let Some(gs) = self.group_session(chat_id) else { return };
                 let session = gs.session_id();
                 let body = gs.encrypt(json(&inner)).to_base64();
                 let payload = json(&Payload { kind: Kind::Group { session }, body });
-                self.deliver(&members, Job { body: payload, raw: true, msg, quiet: false, live: false });
+                self.deliver(&members, Job { body: payload, raw: true, msg, quiet: false, live: false, call: false });
             }
         }
     }
@@ -1682,7 +1824,7 @@ impl Core {
         let Some(body) = wire(&m.body) else { return };
         let (chat, group) = (id.clone(), c.group.is_some());
         let inner = Inner { id: m.id.clone(), ts: m.ts, ttl: c.ttl, group: group.then(|| id.clone()), to: (!group).then(|| id.clone()), reply: m.reply.clone(), mentions: m.mentions.clone(), body };
-        let mut job = Job { body: json(&inner), raw: false, msg: Some(msg.into()), quiet: false, live: false };
+        let mut job = Job { body: json(&inner), raw: false, msg: Some(msg.into()), quiet: false, live: false, call: false };
         if group {
             let Some(gs) = self.group_session(&chat) else { return };
             let session = gs.session_id();
@@ -1732,6 +1874,8 @@ impl Core {
             self.v2.gone.insert(chat.to_string(), until);
         }
         self.chats.remove(chat);
+        self.v2.later.retain(|l| l.chat != chat);
+        self.v2.folders.iter_mut().for_each(|f| f.chats.retain(|c| c != chat));
         self.out_groups.remove(chat);
         self.tidy = true;
         self.dirty = true;
@@ -1759,6 +1903,7 @@ impl Core {
                 c.mentioned |= named;
                 if !c.muted || named {
                     self.incoming.insert(chat.to_string());
+                    c.archived = false;
                 }
                 c.unread += 1;
             }
@@ -1781,8 +1926,14 @@ impl Core {
             c.msgs.retain(|m| m.expires.is_none_or(|e| e > t));
             changed |= n != c.msgs.len();
         }
+        let n = self.v2.stories.len();
+        self.v2.stories.retain(|m| m.expires.is_none_or(|e| e > t));
+        changed |= n != self.v2.stories.len();
         self.dirty |= changed;
         self.tidy |= changed;
+        self.sweep_call();
+        // An offer nobody could be told of for a minute is no use either.
+        self.v2.outbox.retain(|q| !matches!(q.item, Item::Send { call: true, .. }) || q.at + 60 > t);
         // Typing that couldn't be told at once is stale.
         self.v2.outbox.retain(|q| !matches!(q.item, Item::Send { live: true, .. }) || q.at + TYPING_SHOWN > t);
         changed
@@ -1792,8 +1943,9 @@ impl Core {
 
     fn on_payload(&mut self, from: &str, payload: &str) -> Result<(), String> {
         let p: Payload = serde_json::from_str(payload).map_err(|e| e.to_string())?;
-        match p.kind {
-            Kind::Olm { ty, curve_sig, account, list, seal } => {
+        match &p.kind {
+            Kind::Olm { account, list, seal, .. } | Kind::Signal { account, list, seal, .. } => {
+                let (account, list, seal) = (account.clone(), list.clone(), seal.clone());
                 if let Some(l) = list {
                     self.accept_list(&account, &l)?;
                 }
@@ -1802,8 +1954,11 @@ impl Core {
                     return Err("The sending device isn't in that account (it may have been revoked)".into());
                 }
                 let ct = b64d(&p.body).map_err(|e| e.to_string())?;
-                let msg = OlmMessage::from_parts(ty, &ct).map_err(|e| e.to_string())?;
-                let pt = self.olm_decrypt(from, &msg, &curve_sig)?;
+                let pt = match &p.kind {
+                    Kind::Olm { ty, curve_sig, .. } => self.olm_decrypt(from, &OlmMessage::from_parts(*ty, &ct).map_err(|e| e.to_string())?, curve_sig)?,
+                    Kind::Signal { ty, sig, .. } => self.v2.pq.decrypt(&self.device, from, *ty, &ct, sig, |m, s| verify(from, m, s))?,
+                    Kind::Group { .. } => unreachable!("matched above"),
+                };
                 // Only now is `from` proven.
                 if let Some(k) = seal {
                     self.learn_seal(from, &k)?;
@@ -1812,7 +1967,7 @@ impl Core {
                 self.accept(&account, from, inner, None)
             }
             Kind::Group { session } => {
-                let Some(ig) = self.in_groups.get_mut(&session) else {
+                let Some(ig) = self.in_groups.get_mut(session) else {
                     // key not here yet (Olm key-share may still be in flight)
                     if self.stash.len() >= MAX_STASH {
                         self.stash.remove(0);
@@ -1927,14 +2082,19 @@ impl Core {
                 }
                 MsgBody::Poll(p)
             }
-            Body::File { name, id, key, size, more, once, twice } => {
-                let total = more.iter().fold(size, |n, p| n.saturating_add(p.size));
-                if !proto::valid_blob(&id) || more.iter().any(|p| !proto::valid_blob(&p.id)) || more.len() > MAX_FILE / PART || total > MAX_FILE as u64 {
-                    return Err("bad file".into());
-                }
-                let state = if total > MAX_AUTO as u64 { FileState::Offered } else { FileState::Waiting };
-                let file = Part { id, key, size }.waiting(state);
-                MsgBody::File { name, file, more: more.into_iter().map(|p| p.waiting(state)).collect(), once, looks: if once && twice { 2 } else { 0 }, data: String::new() }
+            b @ Body::File { .. } => file_body(b)?,
+            Body::Story { body } => return self.on_story(from, inner.id, inner.ts, *body),
+            Body::StorySeen { id, emoji } => {
+                self.on_story_seen(from, &id, emoji);
+                return Ok(());
+            }
+            Body::StoryGone { id } => {
+                self.on_story_gone(from, &id);
+                return Ok(());
+            }
+            Body::Call { id, part } => {
+                self.on_call(from, inner.ts, id, part);
+                return Ok(());
             }
             Body::Typing { group } => {
                 self.on_typing(from, group);
@@ -2032,6 +2192,18 @@ impl Core {
     }
 }
 
+/// A file as the other side describes it.
+fn file_body(b: Body) -> Result<MsgBody, String> {
+    let Body::File { name, id, key, size, more, once, twice } = b else { return Err("bad file".into()) };
+    let total = more.iter().fold(size, |n, p| n.saturating_add(p.size));
+    if !proto::valid_blob(&id) || more.iter().any(|p| !proto::valid_blob(&p.id)) || more.len() > MAX_FILE / PART || total > MAX_FILE as u64 {
+        return Err("bad file".into());
+    }
+    let state = if total > MAX_AUTO as u64 { FileState::Offered } else { FileState::Waiting };
+    let file = Part { id, key, size }.waiting(state);
+    Ok(MsgBody::File { name, file, more: more.into_iter().map(|p| p.waiting(state)).collect(), once, looks: if once && twice { 2 } else { 0 }, data: String::new() })
+}
+
 /// What the others get for a message of mine.
 fn wire(m: &MsgBody) -> Option<Body> {
     Some(match m {
@@ -2068,6 +2240,9 @@ mod tests {
     #[derive(Default)]
     struct Relay {
         prekeys: HashMap<String, (SignedKey, SignedKey, Vec<SignedKey>)>,
+        pq: HashMap<String, (SignedKey, Vec<SignedKey>)>,
+        /// Devices whose app is from before post-quantum sessions.
+        old: HashSet<String>,
         lists: HashMap<String, String>,
         blobs: HashMap<String, Vec<u8>>,
         /// Everything ever sent: (to, envelope).
@@ -2094,6 +2269,11 @@ mod tests {
                                 e.1 = seal;
                                 e.2.extend(otks);
                             }
+                            C2S::PublishPq { last, one } => {
+                                let e = self.pq.entry(me.clone()).or_insert((last.clone(), vec![]));
+                                e.0 = last;
+                                e.1.extend(one);
+                            }
                             C2S::PublishDevices { list } => {
                                 let l = serde_json::from_str::<SignedList>(&list).unwrap().verify().unwrap();
                                 self.lists.insert(l.account, list);
@@ -2102,7 +2282,8 @@ mod tests {
                         }
                     }
                     for id in std::mem::take(&mut c.want_keys) {
-                        let keys = self.prekeys.get_mut(&id).map(|(i, s, o)| PreKeys { identity: i.clone(), seal: s.clone(), otk: o.pop().unwrap() });
+                        let pq = self.pq.get_mut(&id).filter(|_| !self.old.contains(&me)).map(|(last, one)| one.pop().unwrap_or(last.clone()));
+                        let keys = self.prekeys.get_mut(&id).map(|(i, s, o)| PreKeys { identity: i.clone(), seal: s.clone(), otk: o.pop().unwrap(), pq });
                         c.on_keys(id, keys);
                     }
                     for a in std::mem::take(&mut c.want_devices) {
@@ -2110,7 +2291,7 @@ mod tests {
                         c.on_devices(a, list);
                     }
                     c.flush_receipts();
-                    while let Some(q) = c.next_item().cloned() {
+                    while let Some(q) = c.next_call_item().or(c.next_item()).cloned() {
                         c.item_done(q.n, Outcome::Ok);
                         match q.item {
                             Item::Send { to, payload, .. } => deliveries.push((to, payload)),
@@ -2144,7 +2325,8 @@ mod tests {
 
     fn online(r: &mut Relay, cores: &mut [&mut Core]) {
         for c in cores.iter_mut() {
-            c.on_server(S2C::Ready { otk_count: 0 });
+            let pq = (!r.old.contains(&c.device)).then_some(0);
+            c.on_server(S2C::Ready { otk_count: 0, pq });
         }
         r.pump(cores);
     }
@@ -2184,6 +2366,198 @@ mod tests {
         a2.send_text(&bid, "after reload".into());
         r.pump(&mut [&mut a2, &mut b, &mut c]);
         assert_eq!(texts(&b, &aid).last().unwrap(), "after reload");
+    }
+
+    #[test]
+    fn olm_with_old_apps_and_post_quantum_once_they_are_updated() {
+        let mut r = Relay::default();
+        let (mut a, mut b) = (Core::new_account(String::new(), "a".into()), Core::new_account(String::new(), "b".into()));
+        let (aid, bid) = (acct(&a), acct(&b));
+        r.old.insert(b.device.clone());
+        online(&mut r, &mut [&mut a, &mut b]);
+        a.add_contact(&bid, "bob").unwrap();
+        a.send_text(&bid, "one".into());
+        r.pump(&mut [&mut a, &mut b]);
+        b.send_text(&aid, "two".into());
+        r.pump(&mut [&mut a, &mut b]);
+        assert_eq!((texts(&a, &bid), texts(&b, &aid)), (vec!["one".into(), "two".into()], vec!["one".into(), "two".into()]));
+        assert!(!a.v2.pq.met(&b.device) && !b.v2.pq.met(&a.device), "Olm so far");
+
+        r.old.clear();
+        b = Core::load(&b.to_disk()).unwrap();
+        online(&mut r, &mut [&mut a, &mut b]);
+        a.send_text(&bid, "three".into());
+        r.pump(&mut [&mut a, &mut b]);
+        assert!(!a.v2.pq.met(&b.device), "asked once a day, not for every message");
+        a.asked.clear();
+        a.send_text(&bid, "four".into());
+        r.pump(&mut [&mut a, &mut b]);
+        a.send_text(&bid, "five".into());
+        r.pump(&mut [&mut a, &mut b]);
+        assert!(a.v2.pq.met(&b.device) && b.v2.pq.met(&a.device));
+        (a, b) = (Core::load(&a.to_disk()).unwrap(), Core::load(&b.to_disk()).unwrap());
+        b.send_text(&aid, "six".into());
+        r.pump(&mut [&mut a, &mut b]);
+        assert_eq!(texts(&a, &bid), ["one", "two", "three", "four", "five", "six"]);
+        assert_eq!(texts(&b, &aid), texts(&a, &bid));
+        assert!(a.notice.is_none() && b.notice.is_none(), "{:?} {:?}", a.notice, b.notice);
+
+        // The relay can't talk us back into Olm by hiding the new keys.
+        a.v2.pq.expire(&b.device);
+        r.old.insert(a.device.clone());
+        a.send_text(&bid, "seven".into());
+        r.pump(&mut [&mut a, &mut b]);
+        assert_eq!(texts(&b, &aid).len(), 6);
+        r.old.clear();
+        a.retry();
+        r.pump(&mut [&mut a, &mut b]);
+        assert_eq!(texts(&b, &aid).last().unwrap(), "seven");
+    }
+
+    #[test]
+    fn stories_reach_the_people_i_picked_for_a_day() {
+        let mut r = Relay::default();
+        let [mut a, mut b, mut c, mut d] = ["a", "b", "c", "d"].map(|n| Core::new_account(String::new(), n.into()));
+        online(&mut r, &mut [&mut a, &mut b, &mut c, &mut d]);
+        let (aid, bid, cid) = (acct(&a), acct(&b), acct(&c));
+        assert!(a.story_text("nobody there", 0).is_err());
+        for id in [&bid, &cid, &acct(&d)] {
+            a.add_contact(id, "x").unwrap();
+        }
+        b.add_contact(&aid, "x").unwrap();
+        c.add_contact(&aid, "x").unwrap();
+        a.hide_stories_from(vec![cid.clone()]);
+        a.story_text(" hello ", 4).unwrap();
+        assert_eq!(paper(&a.v2.stories[0].id), 4);
+        let (f, ct) = FileRef::make(b"picture");
+        a.files.insert(f.id.clone(), ct);
+        a.story_file("x.jpg".into(), vec![f]).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+        let s = b.stories();
+        assert_eq!((s.len(), s[0].1.len(), &s[0].0), (1, 2, &aid));
+        assert!(matches!(&s[0].1[0].body, MsgBody::Text(t) if t == "hello"));
+        let MsgBody::File { file, .. } = &s[0].1[1].body else { panic!() };
+        assert_eq!(file.open(&b.files[&file.id]).unwrap(), b"picture");
+        assert!(b.file_ids().contains(&file.id) && a.v2.stories.iter().all(|m| m.state == State::Sent));
+        assert!(c.stories().is_empty() && d.stories().is_empty(), "left out, and someone who hasn't added me");
+        assert!(b.incoming.is_empty() && b.chats[&aid].msgs.is_empty());
+
+        let (one, two) = (a.v2.stories[0].id.clone(), a.v2.stories[1].id.clone());
+        b.see_story(&one, "");
+        b.see_story(&one, "❤");
+        b.see_story(&one, "");
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        assert_eq!(a.v2.stories[0].reactions[&bid], "❤");
+        assert!(b.stories()[0].1[0].state == State::Read && b.stories()[0].1[1].state != State::Read);
+        // Nobody else can take it back or claim to be it.
+        b.deliver(&[aid.clone()], control(Body::StoryGone { id: two.clone() }));
+        b.deliver(&[aid.clone()], control(Body::StoryGone { id: one.clone() }));
+        r.pump(&mut [&mut a, &mut b]);
+        assert_eq!(a.v2.stories.len(), 2);
+        a.delete_story(&one);
+        r.pump(&mut [&mut a, &mut b]);
+        assert_eq!((a.v2.stories.len(), b.v2.stories.len()), (1, 1));
+        let mut b = Core::load(&b.to_disk()).unwrap();
+        b.v2.stories[0].expires = Some(now());
+        assert!(b.sweep() && b.stories().is_empty() && b.file_ids().is_empty());
+    }
+
+    #[test]
+    fn a_call_rings_is_answered_on_one_device_and_ends() {
+        let mut r = Relay::default();
+        let [mut a, mut b] = ["a", "b"].map(|n| Core::new_account(String::new(), n.into()));
+        let mut b2 = Core::new_unlinked(String::new(), "b2".into());
+        online(&mut r, &mut [&mut a, &mut b, &mut b2]);
+        b.link_device(&b2.link_code()).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        let (aid, bid) = (acct(&a), acct(&b));
+        a.add_contact(&bid, "b").unwrap();
+        a.start_call(&bid, true).unwrap();
+        a.call_sdp("offer".into());
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        // Not from strangers.
+        assert!(b.call.is_none() && a.call.as_ref().unwrap().step == Step::Calling(false));
+        a.end_call();
+        b.add_contact(&aid, "a").unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        let last = |c: &Core, chat: &str| c.chats[chat].msgs.last().map(|m| (m.body.clone(), m.mine));
+        let said = |c: &Core, chat: &str, want: &str, mine: bool| matches!(last(c, chat), Some((MsgBody::System(t), m)) if t == want && m == mine);
+        assert!(said(&a, &bid, "Cancelled call", true));
+        b2.add_contact(&aid, "a").unwrap();
+
+        a.start_call(&bid, false).unwrap();
+        assert!(a.start_call(&bid, false).is_err());
+        a.call_sdp("offer".into());
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        assert_eq!(a.call.as_ref().unwrap().step, Step::Calling(true));
+        assert!([&b, &b2].iter().all(|x| x.call.as_ref().is_some_and(|c| c.step == Step::Ringing && c.theirs.as_deref() == Some("offer") && c.key == a.call.as_ref().unwrap().key)));
+        b2.take_call();
+        b2.call_sdp("answer".into());
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        assert!(b.call.is_none() && a.call.as_ref().is_some_and(|c| c.step == Step::Connecting && c.theirs.as_deref() == Some("answer")));
+        a.call_live();
+        b2.call_live();
+        b2.call_camera(true);
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        assert!(a.call.as_ref().unwrap().their_camera);
+        a.end_call();
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        assert!(a.call.is_none() && b2.call.is_none());
+        assert!(said(&a, &bid, "Call: 0:00", true) && said(&b2, &aid, "Call: 0:00", true));
+
+        // Nobody picks up; and one that waited too long on the relay only says that it was missed.
+        a.start_call(&bid, false).unwrap();
+        a.call_sdp("offer".into());
+        a.call_ages(50);
+        a.sweep();
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        assert!(said(&a, &bid, "No answer", true) && said(&b, &aid, "Missed call", false));
+        // Both at once: one call is left, and it is the same.
+        a.start_call(&bid, false).unwrap();
+        b.start_call(&aid, false).unwrap();
+        a.call_sdp("x".into());
+        b.call_sdp("y".into());
+        r.pump(&mut [&mut a, &mut b]);
+        let (x, y) = (a.call.as_ref().unwrap(), b.call.as_ref().unwrap());
+        assert!(x.id == y.id && x.out != y.out);
+    }
+
+    #[test]
+    fn archive_folders_and_messages_for_later() {
+        let mut r = Relay::default();
+        let (mut a, mut b) = (person("a"), person("b"));
+        online(&mut r, &mut [&mut a, &mut b]);
+        let (aid, bid) = (acct(&a), acct(&b));
+        a.add_contact(&bid, "b").unwrap();
+        b.add_contact(&aid, "a").unwrap();
+        a.set_archived(&bid, true);
+        a.set_folder(None, " Work ", vec![bid.clone(), "unknown".into()]).unwrap();
+        assert!(a.set_folder(None, " ", vec![]).is_err());
+        assert_eq!((a.v2.folders[0].name.as_str(), a.v2.folders[0].chats.len()), ("Work", 1));
+
+        assert!(a.send_later(&bid, "too late", now() - 5).is_err());
+        a.send_later(&bid, "in time", now() + 60).unwrap();
+        a.send_later(&bid, "tomorrow", now() + 86400).unwrap();
+        a.send_due();
+        assert!(texts(&a, &bid).is_empty());
+        let mut a = Core::load(&a.to_disk()).unwrap();
+        a.v2.later[0].at = now();
+        a.send_due();
+        r.pump(&mut [&mut a, &mut b]);
+        assert_eq!((texts(&b, &aid), a.v2.later.len()), (vec!["in time".to_string()], 1));
+        assert!(a.chats[&bid].archived, "my own message leaves it there");
+        a.set_muted(&bid, true);
+        b.send_text(&aid, "x".into());
+        r.pump(&mut [&mut a, &mut b]);
+        assert!(a.chats[&bid].archived);
+        a.set_muted(&bid, false);
+        b.send_text(&aid, "y".into());
+        r.pump(&mut [&mut a, &mut b]);
+        assert!(!a.chats[&bid].archived);
+        a.delete_chat(&bid);
+        assert!(a.v2.later.is_empty() && a.v2.folders[0].chats.is_empty());
+        a.delete_folder(0);
+        a.delete_folder(0);
     }
 
     #[test]
@@ -2861,7 +3235,7 @@ mod tests {
 
     #[test]
     fn a_message_waits_for_its_file_and_others_dont() {
-        let (mut a, other) = (person("a"), |to: &str, msg: Option<&str>| Item::Send { to: to.into(), payload: String::new(), msg: msg.map(Into::into), quiet: false, live: false });
+        let (mut a, other) = (person("a"), |to: &str, msg: Option<&str>| Item::Send { to: to.into(), payload: String::new(), msg: msg.map(Into::into), quiet: false, live: false, call: false });
         a.v2.outbox.clear();
         a.enqueue(Item::Upload { id: "f1".into(), msg: "m".into() });
         a.enqueue(Item::Upload { id: "f2".into(), msg: "m".into() });
@@ -3129,5 +3503,16 @@ mod tests {
     fn safety_number_symmetric() {
         assert_eq!(safety_number("a", "b"), safety_number("b", "a"));
         assert_eq!(safety_number("a", "b").len(), 12 * 5 + 11);
+    }
+
+    #[test]
+    fn identity_is_compared_whole() {
+        let number = safety_number("a", "b");
+        for said in [number.as_str(), &number.replace(' ', "\n"), " b ", "ghosting-contact:b:Bob the Great"] {
+            assert!(same_identity("a", "b", said), "{said}");
+        }
+        for said in ["", "a", "ghosting-contact:", "ghosting-contact:a:b", &number[..65], &safety_number("a", "c")] {
+            assert!(!same_identity("a", "b", said), "{said}");
+        }
     }
 }

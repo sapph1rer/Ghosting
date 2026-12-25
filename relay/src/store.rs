@@ -54,6 +54,8 @@ impl Store {
              CREATE INDEX IF NOT EXISTS devs_push ON devs(push);
              CREATE TABLE IF NOT EXISTS otks(n INTEGER PRIMARY KEY, dev TEXT, key TEXT);
              CREATE INDEX IF NOT EXISTS otks_dev ON otks(dev);
+             CREATE TABLE IF NOT EXISTS pqs(n INTEGER PRIMARY KEY, dev TEXT, key TEXT);
+             CREATE INDEX IF NOT EXISTS pqs_dev ON pqs(dev);
              CREATE TABLE IF NOT EXISTS lists(account TEXT PRIMARY KEY, version INT, list TEXT);
              CREATE TABLE IF NOT EXISTS queue(id INTEGER PRIMARY KEY AUTOINCREMENT, dev TEXT, at INT, payload TEXT);
              CREATE INDEX IF NOT EXISTS queue_dev ON queue(dev, id);
@@ -63,13 +65,28 @@ impl Store {
         if db.prepare("SELECT quiet FROM queue").is_err() {
             db.execute("ALTER TABLE queue ADD COLUMN quiet INT NOT NULL DEFAULT 0", [])?;
         }
+        // And from before post-quantum sessions.
+        if db.prepare("SELECT pq FROM devs").is_err() {
+            db.execute("ALTER TABLE devs ADD COLUMN pq TEXT", [])?;
+        }
         Ok(Store { db, max_bytes })
     }
 
-    /// A device proved its key. Returns how many one-time keys it has left here.
-    pub fn hello(&self, dev: &str) -> Result<usize> {
+    /// A device proved its key. Returns how many one-time keys and post-quantum bundles it has left here.
+    pub fn hello(&self, dev: &str) -> Result<(usize, usize)> {
         self.db.execute("INSERT INTO devs(id, seen) VALUES(?1, ?2) ON CONFLICT(id) DO UPDATE SET seen = ?2", params![dev, hour()])?;
-        self.db.query_row("SELECT count(*) FROM otks WHERE dev = ?1", [dev], |r| r.get::<_, i64>(0)).map(|n| n as usize)
+        let count = |sql| self.db.query_row(sql, [dev], |r| r.get::<_, i64>(0)).map(|n| n as usize);
+        Ok((count("SELECT count(*) FROM otks WHERE dev = ?1")?, count("SELECT count(*) FROM pqs WHERE dev = ?1")?))
+    }
+
+    pub fn publish_pq(&mut self, dev: &str, last: &SignedKey, one: &[SignedKey]) -> Result<()> {
+        let t = self.db.transaction()?;
+        t.execute("UPDATE devs SET pq = ?2 WHERE id = ?1", params![dev, json(last)])?;
+        for k in one.iter().take(MAX_OTKS as usize) {
+            t.execute("INSERT INTO pqs(dev, key) VALUES(?1, ?2)", params![dev, json(k)])?;
+        }
+        t.execute("DELETE FROM pqs WHERE dev = ?1 AND n NOT IN (SELECT n FROM pqs WHERE dev = ?1 ORDER BY n DESC LIMIT ?2)", params![dev, MAX_OTKS])?;
+        t.commit()
     }
 
     pub fn publish_keys(&mut self, dev: &str, identity: &SignedKey, seal: &SignedKey, fallback: &SignedKey, otks: &[SignedKey]) -> Result<()> {
@@ -86,18 +103,17 @@ impl Store {
     pub fn keys(&self, dev: &str) -> Result<Option<PreKeys>> {
         let row = self
             .db
-            .query_row("SELECT identity, seal, fallback FROM devs WHERE id = ?1 AND identity IS NOT NULL", [dev], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            .query_row("SELECT identity, seal, fallback, pq FROM devs WHERE id = ?1 AND identity IS NOT NULL", [dev], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?))
             })
             .optional()?;
-        let Some((identity, seal, fallback)) = row else { return Ok(None) };
-        let otk = self
-            .db
-            .query_row("DELETE FROM otks WHERE n = (SELECT min(n) FROM otks WHERE dev = ?1) RETURNING key", [dev], |r| r.get::<_, String>(0))
-            .optional()?
-            .unwrap_or(fallback);
+        let Some((identity, seal, fallback, last)) = row else { return Ok(None) };
+        let take = |sql| self.db.query_row(sql, [dev], |r| r.get::<_, String>(0)).optional();
+        // A device with post-quantum bundles needs its Olm keys only for older apps, but the relay can't tell who asks.
+        let otk = take("DELETE FROM otks WHERE n = (SELECT min(n) FROM otks WHERE dev = ?1) RETURNING key")?.unwrap_or(fallback);
+        let pq = take("DELETE FROM pqs WHERE n = (SELECT min(n) FROM pqs WHERE dev = ?1) RETURNING key")?.or(last);
         let key = |s: &str| serde_json::from_str(s).ok();
-        Ok((|| Some(PreKeys { identity: key(&identity)?, seal: key(&seal)?, otk: key(&otk)? }))())
+        Ok((|| Some(PreKeys { identity: key(&identity)?, seal: key(&seal)?, otk: key(&otk)?, pq: pq.and_then(|k| key(&k)) }))())
     }
 
     /// `new` is already verified. Only a device on the list may publish it.
@@ -119,7 +135,7 @@ impl Store {
         let mine: Vec<String> = t.prepare("SELECT id FROM devs WHERE account = ?1")?.query_map([&new.account], |r| r.get(0))?.collect::<Result<_>>()?;
         let dropped: Vec<String> = mine.into_iter().filter(|d| !has(new, d)).collect();
         for d in &dropped {
-            for sql in ["DELETE FROM devs WHERE id = ?1", "DELETE FROM otks WHERE dev = ?1", "DELETE FROM queue WHERE dev = ?1"] {
+            for sql in ["DELETE FROM devs WHERE id = ?1", "DELETE FROM otks WHERE dev = ?1", "DELETE FROM pqs WHERE dev = ?1", "DELETE FROM queue WHERE dev = ?1"] {
                 t.execute(sql, [d])?;
             }
         }
@@ -209,6 +225,7 @@ impl Store {
         self.db.execute("DELETE FROM blobs WHERE at < ?1", [hour - KEEP_HOURS])?;
         self.db.execute("DELETE FROM devs WHERE seen < ?1", [hour - FORGET_HOURS])?;
         self.db.execute("DELETE FROM otks WHERE dev NOT IN (SELECT id FROM devs)", [])?;
+        self.db.execute("DELETE FROM pqs WHERE dev NOT IN (SELECT id FROM devs)", [])?;
         self.db.execute_batch("PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(TRUNCATE);")
     }
 }

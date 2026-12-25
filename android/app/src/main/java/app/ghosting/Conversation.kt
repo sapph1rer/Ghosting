@@ -1,19 +1,10 @@
 package app.ghosting
 
-import android.system.Os
-import android.system.OsConstants
-import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.filled.Poll
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import uniffi.ghosting_ffi.ChatView
-import uniffi.ghosting_ffi.PersonView
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.system.Os
+import android.system.OsConstants
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -43,6 +34,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -60,21 +52,26 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
@@ -84,21 +81,31 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -139,8 +146,10 @@ import androidx.core.content.ContextCompat
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import uniffi.ghosting_ffi.ChatView
 import uniffi.ghosting_ffi.MsgKind
 import uniffi.ghosting_ffi.MsgView
+import uniffi.ghosting_ffi.PersonView
 
 val TTL_CHOICES: List<ULong?> = listOf(null, 30UL, 300UL, 3600UL, 86400UL, 604800UL)
 
@@ -171,6 +180,8 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
     // It tells the other side, so only when someone is looking.
     LaunchedEffect(s.tick, s.inactive) { if (chat.unread > 0u && !s.inactive) s.ghost?.markRead(id) }
     val byId = remember(msgs) { msgs.associateBy { it.id } }
+    // An answer to a story, as long as it is there.
+    val stories = remember(s.tick) { s.ghost?.stories()?.flatMap { it.items }?.associateBy { it.id } ?: emptyMap() }
     val people = remember(chat.members, s.tick) { chat.members.mapNotNull { m -> s.ghost?.person(m) }.associateBy { it.id } }
     var reply by remember { mutableStateOf<String?>(null) }
     val typing = remember { FocusRequester() }
@@ -204,6 +215,9 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
     var camera by remember { mutableStateOf(false) }
     var emoji by remember { mutableStateOf(false) }
     var polling by remember { mutableStateOf(false) }
+    val later = remember(s.tick, id) { s.ghost?.later(id) ?: emptyList() }
+    var waiting by remember { mutableStateOf(false) }
+    var timing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -234,6 +248,7 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
     val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) record() else s.toast = tr("No access to the microphone")
     }
+    val ring = callPermission(s) { recorder?.finish(); recorder = null; s.calls.start(id, it) }
     // Leaving the chat or the app throws an unfinished recording away.
     DisposableEffect(Unit) { onDispose { recorder?.finish() } }
     LaunchedEffect(s.inactive) { if (s.inactive) { recorder?.finish(); recorder = null } }
@@ -289,10 +304,12 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
                             }
                         }
                     }
+                    if (!chat.group && !chat.notes && chat.accepted && !chat.blocked) BarButton(Icons.Outlined.Call, tr("Voice call")) { ring(false) }
                     Box {
                         BarButton(Icons.Outlined.MoreVert, tr("Menu")) { menu = true }
                         DropdownMenu(menu, { menu = false }, shape = RoundedCornerShape(16.dp)) {
                             val pick = { block: () -> Unit -> menu = false; block() }
+                            if (!chat.group && !chat.notes && chat.accepted && !chat.blocked) DropdownMenuItem({ Text(tr("Video call")) }, { pick { ring(true) } }, leadingIcon = { Icon(Icons.Outlined.Videocam, null) })
                             DropdownMenuItem({ Text(tr(if (chat.group) "Group info" else "Chat info")) }, { pick { s.screen = Screen.Info(id) } }, leadingIcon = { Icon(Icons.Outlined.Info, null) })
                             DropdownMenuItem(
                                 { Text(tr(if (chat.muted) "Unmute" else "Mute")) }, { pick { s.act { it.setMuted(id, !chat.muted) } } },
@@ -320,24 +337,19 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
                                 val text = input.text.replaceRange(at.range, "@${p.name} ")
                                 type(TextFieldValue(text, TextRange(at.range.first + p.name.length + 2)))
                             }
+                            if (later.isNotEmpty() && rec == null) Row(
+                                Modifier.fillMaxWidth().clickable { waiting = true }.padding(horizontal = 18.dp, vertical = 9.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Outlined.Schedule, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                Text(tr("Scheduled messages") + " · ${later.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            }
                             if (rec == null) editing?.let { byId[it] }?.let { ReplyBar(it, tr("Edit message"), Icons.Outlined.Edit) { edit(null) } }
                                 ?: reply?.let { byId[it] }?.let { ReplyBar(it, whoText(it.senderName)) { reply = null } }
                             Row(verticalAlignment = Alignment.Bottom) {
                                 if (rec != null) Box(Modifier.weight(1f)) { Recording(rec, { rec.finish(); recorder = null }, finish) }
                                 else {
-                                    IconButton(
-                                        {
-                                            emoji = !emoji
-                                            if (emoji) {
-                                                focus.clearFocus()
-                                                keyboard?.hide()
-                                            }
-                                        },
-                                        Modifier.size(50.dp),
-                                    ) {
-                                        Crossfade(emoji, label = "emoji") {
-                                            Icon(Icons.Outlined.EmojiEmotions, tr("Emoji, stickers, GIF"), tint = if (it) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
+                                    IconButton({ keyboard?.hide(); emoji = false; attach = true }, Modifier.size(50.dp)) {
+                                        Icon(Icons.Outlined.AttachFile, tr("Attach"), Modifier.graphicsLayer { rotationZ = 45f }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     BasicTextField(
                                         input, ::type,
@@ -352,8 +364,19 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
                                             }
                                         },
                                     )
-                                    IconButton({ keyboard?.hide(); emoji = false; attach = true }, Modifier.size(50.dp)) {
-                                        Icon(Icons.Outlined.AttachFile, tr("Attach"), Modifier.graphicsLayer { rotationZ = 45f }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    IconButton(
+                                        {
+                                            emoji = !emoji
+                                            if (emoji) {
+                                                focus.clearFocus()
+                                                keyboard?.hide()
+                                            }
+                                        },
+                                        Modifier.size(50.dp),
+                                    ) {
+                                        Crossfade(emoji, label = "emoji") {
+                                            Icon(Icons.Outlined.EmojiEmotions, tr("Emoji, stickers, GIF"), tint = if (it) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
                                     }
                                 }
                                 val ready = rec != null || editing != null || input.text.isNotBlank()
@@ -361,7 +384,8 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
                                     ready, Modifier.padding(3.dp), label = "send",
                                     transitionSpec = { scaleIn(spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium), 0.4f) + fadeIn(tween(120)) togetherWith scaleOut(tween(120), 0.4f) + fadeOut(tween(120)) },
                                 ) { r ->
-                                    if (r) RoundButton(Icons.AutoMirrored.Filled.Send, tr("Send"), 44.dp) {
+                                    // Held down: at another time.
+                                    if (r) RoundButton(Icons.AutoMirrored.Filled.Send, tr("Send"), 44.dp, if (rec == null && editing == null) ({ timing = true }) else null) {
                                         if (rec != null) return@RoundButton finish()
                                         val t = input.text.trim()
                                         val changing = editing
@@ -413,7 +437,7 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
                             if (m.kind == MsgKind.SYSTEM) Pill(rustText(m.text), Modifier.padding(vertical = 4.dp))
                             else MessageRow(
                                 s, chat, m, first = !together(prev, m), last = !together(m, rev.getOrNull(i - 1)), fresh = m.ts >= opened,
-                                quoted = m.reply?.let { byId[it] }, lit = jump == m.id, hidden = held?.m?.id == m.id, from = people[m.sender],
+                                quoted = m.reply?.let { byId[it] ?: stories[it] }, lit = jump == m.id, hidden = held?.m?.id == m.id, from = people[m.sender],
                                 onJump = { jump = it }, onReply = { if (editing != null) edit(null); reply = m.id }, onHold = { held = Held(m, it) }, onSave = { onSave(m) },
                             )
                         }
@@ -476,6 +500,28 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
             AttachChoice(Icons.Filled.Poll, tr("Poll"), Tile.green, 3) { attach = false; polling = true }
         }
     }
+    if (timing) PickTime({ timing = false }) { at ->
+        timing = false
+        s.act { it.sendLater(id, input.text, at); type(TextFieldValue("")) }
+    }
+    if (waiting && later.isNotEmpty()) ModalBottomSheet({ waiting = false }) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 32.dp), Arrangement.spacedBy(12.dp)) {
+            Section(tr("Scheduled messages"), tr("Kept on this phone and sent when the app is unlocked at that time or later.")) {
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    items(later, key = { it.id }) { l ->
+                        Row(Modifier.fillMaxWidth().animateItem().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(l.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text("${dayLabel(l.at)}, ${clock(l.at)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            }
+                            IconButton({ s.act { it.takeLater(l.id, true) } }) { Icon(Icons.AutoMirrored.Filled.Send, tr("Send now"), tint = MaterialTheme.colorScheme.primary) }
+                            IconButton({ s.act { it.takeLater(l.id, false) } }) { Icon(Icons.Outlined.Delete, tr("Delete"), tint = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                }
+            }
+        }
+    }
     if (polling) PollDialog({ polling = false }) { q, options, multi -> polling = false; s.act { it.sendPoll(id, q, options, multi) } }
     if (camera) CameraDialog({ camera = false }, { f, looks -> camera = false; send(f, looks) }) { fd, looks ->
         camera = false
@@ -484,6 +530,32 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
             it.sendFd(id, photoName("mp4", "video"), fd.detachFd(), looks.toUByte()) // Rust closes it
         }
     }
+}
+
+/** A day, then a time on it. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PickTime(onClose: () -> Unit, onPick: (ULong) -> Unit) {
+    val soon = remember { java.time.ZonedDateTime.now().plusHours(1) }
+    // The calendar counts in UTC days.
+    val day = rememberDatePickerState(
+        soon.toLocalDate().atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli(),
+        selectableDates = object : SelectableDates {
+            val today = java.time.LocalDate.now().atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+            override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis >= today
+        },
+    )
+    val time = rememberTimePickerState(soon.hour, soon.minute, true)
+    var second by remember { mutableStateOf(false) }
+    val at = day.selectedDateMillis?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneOffset.UTC).toLocalDate().atTime(time.hour, time.minute).atZone(java.time.ZoneId.systemDefault()).toEpochSecond() }
+    if (!second) DatePickerDialog(onClose, { TextButton({ second = true }, enabled = at != null) { Text(tr("Next")) } }, dismissButton = { TextButton(onClose) { Text(tr("Cancel")) } }) { DatePicker(day) }
+    else AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(tr("Send later")) },
+        text = { Box(Modifier.fillMaxWidth(), Alignment.Center) { TimePicker(time) } },
+        confirmButton = { TextButton({ at?.let { onPick(it.toULong()) } }, enabled = at != null && at > nowSecs().toLong()) { Text(tr("Schedule")) } },
+        dismissButton = { TextButton({ second = false }) { Text(tr("Back")) } },
+    )
 }
 
 /** What the next message answers or changes. */
@@ -577,7 +649,7 @@ private fun ForwardDialog(s: AppState, from: String, m: MsgView, onClose: () -> 
                         val on = me in picks
                         PersonRow(
                             tr("Saved messages"), null, Modifier.semantics { selected = on }, trailing = { Tick(on) },
-                            lead = { Box(Modifier.size(46.dp).background(strongColor, CircleShape), Alignment.Center) { Icon(Icons.Filled.Bookmark, null, tint = Color.White) } },
+                            lead = { Box(Modifier.size(46.dp).background(strongColor, CircleShape), Alignment.Center) { Icon(Icons.Filled.Bookmark, null, tint = onStrong) } },
                         ) { picks = if (on) picks - me else picks + me }
                     }
                 }
@@ -650,7 +722,7 @@ private fun RowScope.AttachChoice(icon: ImageVector, label: String, color: Color
 @Composable
 private fun Pill(label: String, modifier: Modifier = Modifier) = Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
     Text(
-        label, Modifier.background(if (LocalDark.current) Color(0xB3222B3A) else Color(0x8C3D4F78), CircleShape).padding(horizontal = 12.dp, vertical = 5.dp),
+        label, Modifier.background(if (LocalDark.current) Color(0xB326292E) else Color(0x9E4A4E54), CircleShape).padding(horizontal = 12.dp, vertical = 5.dp),
         color = Color.White, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
     )
 }

@@ -1,0 +1,9 @@
+# libsignal's build needs protoc, the desktop app's calls need libwebrtc. tools/get-protoc.ps1 and
+# tools/get-webrtc.ps1 fetch them.
+[env]
+PROTOC = { value = "tools/protoc.exe", relative = true }
+LK_CUSTOM_WEBRTC = { value = "tools/webrtc", relative = true }
+
+# libwebrtc is built this way, and all of one program must be. The app also runs without Visual C++ installed.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

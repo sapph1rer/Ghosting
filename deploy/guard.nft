@@ -1,4 +1,4 @@
-# Limits what one address can do to the web ports; the rest waits its turn at the programs' own limits.
+# Limits what one address can do to the web ports and the one for calls; the rest waits its turn at the programs' own limits.
 # Generous, because a mobile network puts many people behind one address. The addresses live in memory only and are never logged.
 # A flood bigger than the line itself can only be stopped by the VPS provider.
 table inet ghosting
@@ -17,6 +17,7 @@ table inet ghosting {
 	}
 	chain in {
 		type filter hook input priority filter - 5; policy accept;
-		tcp dport { 80, 443 } ct state new jump web
+		tcp dport { 80, 443, 3478 } ct state new jump web
+		udp dport 3478 ct state new jump web
 	}
 }

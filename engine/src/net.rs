@@ -1,6 +1,7 @@
 //! Two dumb pipes to the relay on background threads. All crypto stays in `core`.
 //! The WebSocket proves which device this is and only receives. Sending and lookups go over separate
 //! HTTP connections that carry no identity.
+use crate::tor::{self, TOR};
 use futures_util::{SinkExt, StreamExt};
 use proto::{Lookup, PreKeys, Reads, S2C};
 use std::path::PathBuf;
@@ -26,6 +27,7 @@ pub enum Req {
     Reads { n: u64, id: String, count: u32 },
     Done { n: u64, id: String },
     Get(String),
+    Turn,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -47,11 +49,15 @@ pub enum Event {
     Item(u64, Outcome),
     /// None = it expired or was deleted. Err = try again later.
     File(String, Result<Option<Vec<u8>>, ()>),
+    /// None: no calls through this relay.
+    Turn(Option<proto::Turn>),
 }
 
 pub struct Net {
     pub ws: UnboundedSender<Out>,
     pub http: std::sync::mpsc::Sender<Req>,
+    /// A second line for calls, so they don't wait for a big file.
+    pub fast: std::sync::mpsc::Sender<Req>,
     pub events: std::sync::mpsc::Receiver<Event>,
 }
 
@@ -84,9 +90,9 @@ pub fn valid_server(url: &str, proxy: bool) -> bool {
         || h.parse::<std::net::Ipv6Addr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unique_local())
 }
 
-/// host:port, nothing else: it ends up inside a URL.
+/// host:port, nothing else: it ends up inside a URL. Or the word for our own Tor.
 pub fn valid_proxy(p: &str) -> bool {
-    p.rsplit_once(':').is_some_and(|(h, port)| {
+    p == TOR || p.rsplit_once(':').is_some_and(|(h, port)| {
         !h.is_empty() && h.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)) && port.parse::<u16>().is_ok_and(|n| n > 0)
     })
 }
@@ -96,11 +102,15 @@ pub fn valid_proxy(p: &str) -> bool {
 struct Socks {
     addr: String,
     user: String,
+    password: String,
 }
 
 impl Socks {
-    fn new(addr: &str) -> Self {
-        Socks { addr: addr.into(), user: crate::store::random::<8>().iter().map(|b| format!("{b:02x}")).collect() }
+    /// None = the app's own Tor can't start. Then there is no connection; never one around it.
+    fn new(proxy: &str) -> Option<Self> {
+        let user: String = crate::store::random::<8>().iter().map(|b| format!("{b:02x}")).collect();
+        let (addr, password) = if proxy == TOR { tor::door()? } else { (proxy.into(), user.clone()) };
+        Some(Socks { addr, user, password })
     }
 }
 
@@ -116,7 +126,10 @@ pub(crate) fn agent(proxy: Option<&str>, limit: Duration) -> Option<ureq::Agent>
     // Fails only if one is already installed, which is just as good.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     // socks5h: the proxy looks up the name, so not even DNS goes around it.
-    let proxy = proxy.map(Socks::new).map(|p| ureq::Proxy::new(&format!("socks5h://{0}:{0}@{1}", p.user, p.addr))).transpose().ok()?;
+    let proxy = match proxy {
+        Some(p) => Some(ureq::Proxy::new(&Socks::new(p).map(|p| format!("socks5h://{}:{}@{}", p.user, p.password, p.addr))?).ok()?),
+        None => None,
+    };
     let c = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(if proxy.is_some() { 60 } else { 10 })))
         .timeout_global(Some(limit))
@@ -133,26 +146,28 @@ pub fn spawn(url: String, proxy: Option<String>, notify: Notify) -> Net {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let (ws, wrx) = unbounded_channel();
     let (http, hrx) = std::sync::mpsc::channel();
+    let (fast, frx) = std::sync::mpsc::channel();
     let (etx, events) = std::sync::mpsc::channel();
     let base = http_base(&url);
-    let (e2, n2) = (etx.clone(), notify.clone());
-    let p1 = proxy.as_deref().map(Socks::new);
+    for (rx, secs) in [(hrx, 120), (frx, 15)] {
+        let (etx, notify, base, proxy) = (etx.clone(), notify.clone(), base.clone(), proxy.clone());
+        std::thread::spawn(move || {
+            let Some(a) = agent(proxy.as_deref(), Duration::from_secs(secs)) else { return };
+            while let Ok(r) = rx.recv() {
+                if let Some(ev) = request(&a, &base, r) {
+                    if etx.send(ev).is_err() {
+                        return;
+                    }
+                    notify();
+                }
+            }
+        });
+    }
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio");
-        rt.block_on(websocket(url, p1, wrx, etx, notify));
+        rt.block_on(websocket(url, proxy, wrx, etx, notify));
     });
-    std::thread::spawn(move || {
-        let Some(a) = agent(proxy.as_deref(), Duration::from_secs(120)) else { return };
-        while let Ok(r) = hrx.recv() {
-            if let Some(ev) = request(&a, &base, r) {
-                if e2.send(ev).is_err() {
-                    return;
-                }
-                n2();
-            }
-        }
-    });
-    Net { ws, http, events }
+    Net { ws, http, fast, events }
 }
 
 /// How long the relay may take to answer a ping before the connection counts as dead.
@@ -160,21 +175,22 @@ const ANSWER: Duration = Duration::from_secs(10);
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn connect(url: &str, proxy: Option<&Socks>) -> Option<Ws> {
+async fn connect(url: &str, proxy: Option<&str>) -> Option<Ws> {
     let Some(p) = proxy else { return Some(tokio_tungstenite::connect_async(url).await.ok()?.0) };
     let uri: tokio_tungstenite::tungstenite::http::Uri = url.parse().ok()?;
     let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("wss") { 443 } else { 80 });
-    let s = tokio_socks::tcp::Socks5Stream::connect_with_password(p.addr.as_str(), (uri.host()?, port), &p.user, &p.user).await.ok()?;
+    let p = Socks::new(p)?;
+    let s = tokio_socks::tcp::Socks5Stream::connect_with_password(p.addr.as_str(), (uri.host()?, port), &p.user, &p.password).await.ok()?;
     Some(tokio_tungstenite::client_async_tls(url, s.into_inner()).await.ok()?.0)
 }
 
-async fn websocket(url: String, proxy: Option<Socks>, mut orx: UnboundedReceiver<Out>, etx: Events, notify: Notify) {
+async fn websocket(url: String, proxy: Option<String>, mut orx: UnboundedReceiver<Out>, etx: Events, notify: Notify) {
     const PING: Duration = Duration::from_secs(25);
     let mut wait = 1;
     loop {
         // Building a Tor route takes a while.
         let patience = Duration::from_secs(if proxy.is_some() { 60 } else { 15 });
-        if let Ok(Some(ws)) = tokio::time::timeout(patience, connect(&url, proxy.as_ref())).await {
+        if let Ok(Some(ws)) = tokio::time::timeout(patience, connect(&url, proxy.as_deref())).await {
             let (mut w, mut r) = ws.split();
             let (mut challenged, mut authed) = (false, false);
             let mut ping = tokio::time::interval(PING);
@@ -247,7 +263,7 @@ pub fn watch(server: &str, proxy: Option<&str>, token: String, wake: Notify) -> 
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let base = server.trim_end_matches('/');
     let url = format!("{}/wake", base.strip_suffix("/ws").unwrap_or(base));
-    let proxy = proxy.map(Socks::new);
+    let proxy = proxy.map(String::from);
     let (tx, rx) = unbounded_channel();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio");
@@ -256,13 +272,13 @@ pub fn watch(server: &str, proxy: Option<&str>, token: String, wake: Notify) -> 
     Some(tx)
 }
 
-async fn watching(url: String, proxy: Option<Socks>, token: String, mut poke: UnboundedReceiver<()>, wake: Notify) {
+async fn watching(url: String, proxy: Option<String>, token: String, mut poke: UnboundedReceiver<()>, wake: Notify) {
     let mut wait = 1;
     // The relay says the number of the newest envelope: each one is announced once, however often we reconnect.
     let mut told = 0;
     loop {
         let patience = Duration::from_secs(if proxy.is_some() { 60 } else { 15 });
-        if let Ok(Some(mut ws)) = tokio::time::timeout(patience, connect(&url, proxy.as_ref())).await {
+        if let Ok(Some(mut ws)) = tokio::time::timeout(patience, connect(&url, proxy.as_deref())).await {
             if ws.send(Message::Text(token.clone().into())).await.is_ok() {
                 // No timer of ours runs while the phone sleeps: the relay does the pinging.
                 let mut until: Option<Instant> = None;
@@ -338,6 +354,10 @@ fn request(a: &ureq::Agent, base: &str, r: Req) -> Option<Event> {
             let r = a.post(url("blob/put")).header(proto::BLOB_HEADER, id).send(&data[..]);
             // A full store empties again, so for uploads "later" means everything behind waits too.
             Event::Item(n, r.map_or(Outcome::Offline, |r| outcome(r.status().as_u16())))
+        }
+        Req::Turn => {
+            let r = a.post(url("turn")).send_empty().ok().filter(|r| r.status() == 200);
+            Event::Turn(r.and_then(|mut r| serde_json::from_str(&r.body_mut().read_to_string().ok()?).ok()))
         }
         Req::Get(id) => {
             let got = a.post(url("blob/get")).header(proto::BLOB_HEADER, &id).send_empty().map_err(|_| ()).and_then(|mut r| match r.status().as_u16() {

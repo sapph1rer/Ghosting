@@ -17,6 +17,9 @@ pub struct PreKeys {
     pub otk: SignedKey,
     /// HPKE (X-Wing) public key: seals the envelope that hides the sender from the relay.
     pub seal: SignedKey,
+    /// Everything for a post-quantum session (PQXDH), as the device signed it. None: its app is older than 0.6.
+    #[serde(default)]
+    pub pq: Option<SignedKey>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -72,6 +75,8 @@ pub enum C2S {
     /// `id` = base64 Ed25519 device key, `sig` signs `auth_message(nonce)`.
     Hello { id: String, sig: String },
     PublishKeys { identity: SignedKey, seal: SignedKey, fallback: SignedKey, otks: Vec<SignedKey> },
+    /// Post-quantum bundles: `last` for when there is none left of `one`. Only after a `Ready` with `pq`.
+    PublishPq { last: SignedKey, one: Vec<SignedKey> },
     /// SignedList JSON.
     PublishDevices { list: String },
     Ack { id: i64 },
@@ -83,7 +88,8 @@ pub enum C2S {
 #[serde(tag = "t")]
 pub enum S2C {
     Challenge { nonce: String },
-    Ready { otk_count: usize },
+    /// `pq`: how many post-quantum bundles are left. None = this relay doesn't take them.
+    Ready { otk_count: usize, #[serde(default)] pq: Option<usize> },
     /// A sealed envelope. The relay doesn't know who sent it.
     Deliver { id: i64, payload: String },
     /// This device was removed from its account. `list` is the signed proof; without it the relay could wipe anyone.
@@ -114,6 +120,15 @@ pub struct Send {
 pub struct Reads {
     pub id: String,
     pub n: u32,
+}
+
+/// Answer to POST /v2/turn: where the sound and picture of a call go through, and a name and password that work for a
+/// few hours and belong to nobody.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Turn {
+    pub urls: Vec<String>,
+    pub user: String,
+    pub pass: String,
 }
 
 /// Header naming an attachment on /v2/blob/put, /v2/blob/get and /v2/blob/done.

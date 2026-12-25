@@ -1,0 +1,39 @@
+# Changelog
+
+What changed in every public version. The newest is first.
+
+## 0.6.0 · 26 December 2026
+
+New
+
+- Voice and video calls, one to one, through our server: neither side sees the other's IP address.
+- Post-quantum messages: Signal's PQXDH and Triple Ratchet in one-to-one chats when both sides have 0.6.0.
+- Tor built in, with one switch.
+- Stories that disappear after 24 hours.
+- An archive, your own chat folders, and scheduled messages.
+- Verify identity: scan, read out or paste to compare keys, on the PC too. All public keys can be seen and copied.
+- New stickers, and a new look for calls.
+- Black and grey as the main look. The blue one is still there as a theme.
+- Report a problem: you see the whole text and send it yourself.
+
+Changed
+
+- The attach button is on the left, emoji on the right.
+- The server forgets addresses it counted against floods within about an hour.
+
+Open
+
+- The source code is public.
+- The checksums of every version are signed, and it is written down what each was built with.
+
+Talks to 0.5.0, but calls, stories and post-quantum sessions need 0.6.0 on both sides.
+
+## 0.5.0 · 25 December 2026
+
+The first public version.
+
+- End-to-end encrypted chats and groups on Windows and Android, with several devices for one account.
+- Photos, videos, files up to 100 MB, voice messages, stickers and polls.
+- Photos and videos to view once or twice, disappearing messages, delete for everyone.
+- Recovery phrase, encrypted backup, emergency password, quick unlock.
+- Updates inside the app, installed only when they carry our signature.

@@ -1,0 +1,43 @@
+{
+  "version": "0.5.0",
+  "source": "https://github.com/sapph1rer/Ghosting/tree/11656bcc76cc48ebc77e642a1a2cdfbf4204b59a",
+  "commit": "11656bcc76cc48ebc77e642a1a2cdfbf4204b59a",
+  "tree": "f8a158d62faf6f2668f41d2319b552edc9a78d98",
+  "files": {
+    "Ghosting-0.5.0-android.apk": {
+      "size": 24813420,
+      "sha256": "2ab8d1a766a9cbaa8859a2dd5cf672069545a9c15614b2adb783467598720206"
+    },
+    "Ghosting-0.5.0-windows-x64-setup.exe": {
+      "size": 10930954,
+      "sha256": "c93c2a816e994ba4eb871d35fb2368687b860928927982c5648f755a7e432ba4"
+    }
+  },
+  "android_certificate_sha256": "ef735e244147d137625a7a01027fbafc445af765a538a5cad385cd8712155bd0",
+  "cargo_lock_sha256": "9714bdeb3f6f2db9984fce94de45e05ee576acae116fed852d076460920e81c9",
+  "windows_rustflags": "-C target-feature=+crt-static --remap-path-prefix",
+  "tools": {
+    "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+    "cargo": "cargo 1.99.0 (5f94df478 2026-08-27)",
+    "visual_c++": "14.44.35207",
+    "android_ndk": "27.3.13750724",
+    "android_build_tools": "36.0.0",
+    "android_gradle_plugin": "9.5.3",
+    "kotlin": "2.5.0",
+    "gradle": "9.9.4",
+    "java": "25.0.4.1",
+    "inno_setup": "6"
+  },
+  "libraries": {
+    "vodozemac": "0.12.0",
+    "hpke": "0.15.3",
+    "aes-gcm": "0.10.3",
+    "argon2": "0.5.3",
+    "rustls": "0.23.49",
+    "eframe": "0.38.0"
+  },
+  "note": {
+    "en": "Written down after the release. The source was committed within the hour after the build, so small differences are possible.",
+    "th": "บันทึกหลังปล่อยรุ่นนี้แล้ว ซอร์สโค้ดถูกบันทึกภายในหนึ่งชั่วโมงหลัง build จึงอาจต่างกันเล็กน้อย"
+  }
+}

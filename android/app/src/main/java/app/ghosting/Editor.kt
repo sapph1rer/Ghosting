@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -123,12 +124,12 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.res.ResourcesCompat
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Everything on a photo is measured as if it were this wide, so it looks the same on the screen and in the real pixels. */
 private const val WIDE = 1000f
@@ -252,7 +253,7 @@ private fun Bitmap.with(marks: List<Mark>): Bitmap {
 /** Write, draw and stick things on a photo, choose how often it can be looked at, send. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PhotoEditor(photo: Bitmap, onBack: () -> Unit, onSend: (PickedFile, Int) -> Unit) {
+fun PhotoEditor(photo: Bitmap, onBack: () -> Unit, onSend: (PickedFile, Int) -> Unit, once: Boolean) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val marks = remember { mutableStateListOf<Mark>() }
@@ -357,7 +358,7 @@ fun PhotoEditor(photo: Bitmap, onBack: () -> Unit, onSend: (PickedFile, Int) -> 
                 }
                 Inks(ink) { ink = it }
             } else Row(Modifier.fillMaxWidth().padding(20.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                LooksButton(looks) { looks = it }
+                if (once) LooksButton(looks) { looks = it } else Spacer(Modifier)
                 SendButton(busy) {
                     busy = true
                     scope.launch {
@@ -445,9 +446,9 @@ private fun StickerSheet(onPick: (Bitmap) -> Unit) {
     Column(Modifier.fillMaxWidth().height(420.dp)) {
         PrimaryTabRow(tab) { listOf("Stickers", "Emoji").forEachIndexed { i, t -> Tab(tab == i, { tab = i }, text = { Text(tr(t)) }) } }
         if (tab == 0) {
-            val previews = remember { STICKERS.associateWith { stickerBitmap(it, 192).asImageBitmap() } }
+            val previews = remember { STICKERS.associateWith { stickerBitmap(it).asImageBitmap() } }
             LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize().padding(8.dp)) {
-                items(STICKERS) { mood -> Image(previews.getValue(mood), mood, Modifier.aspectRatio(1f).padding(8.dp).clickable { onPick(stickerBitmap(mood, 768)) }) }
+                items(STICKERS) { mood -> Image(previews.getValue(mood), mood, Modifier.aspectRatio(1f).padding(8.dp).clickable { onPick(stickerBitmap(mood)) }) }
             }
         } else Emojis { onPick(emojiBitmap(it)) }
     }

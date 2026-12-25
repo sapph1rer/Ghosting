@@ -21,3 +21,6 @@ testdata/
 *.key
 .env*
 __pycache__/
+*.tor/
+tools/protoc.exe
+tools/webrtc/

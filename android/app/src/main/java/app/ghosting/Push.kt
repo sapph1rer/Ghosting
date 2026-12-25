@@ -73,7 +73,7 @@ object Notes {
 
     private fun post(ctx: Context, tag: String?, title: String, text: String, face: Icon? = null) {
         fun build(title: String, text: String) = Notification.Builder(ctx, CHANNEL)
-            .setSmallIcon(R.drawable.ic_ghost).setColor(0xFF1B78CC.toInt())
+            .setSmallIcon(R.drawable.ic_ghost).setColor(0xFF5E646D.toInt())
             .setContentTitle(title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
             .setContentIntent(open(ctx)).setAutoCancel(true)
         val hidden = settings(ctx).getBoolean("hide_on_lock_screen", true)
@@ -110,7 +110,7 @@ object Notes {
     fun background(ctx: Context): Notification {
         Lang.pref = settings(ctx).getString("lang", "system")!!
         manager(ctx).createNotificationChannel(NotificationChannel("background", tr("Stay connected"), NotificationManager.IMPORTANCE_MIN))
-        return Notification.Builder(ctx, "background").setSmallIcon(R.drawable.ic_ghost).setColor(0xFF1B78CC.toInt())
+        return Notification.Builder(ctx, "background").setSmallIcon(R.drawable.ic_ghost).setColor(0xFF5E646D.toInt())
             .setContentTitle(tr("Waiting for messages")).setContentIntent(open(ctx)).setVisibility(Notification.VISIBILITY_SECRET).build()
     }
 

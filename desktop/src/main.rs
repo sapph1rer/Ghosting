@@ -6,6 +6,7 @@ mod i18n;
 mod media;
 mod platform;
 mod settings;
+mod rtc;
 mod sound;
 mod theme;
 mod tray;
@@ -139,6 +140,8 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let path = args.iter().find(|a| *a != tray::QUIET).map_or_else(default_profile, PathBuf::from);
     let path = std::path::absolute(&path).unwrap_or(path);
+    // Beside the profile, wherever that is.
+    engine::tor::home(path.with_extension("tor"));
     let Some(bell) = tray::Bell::new(&path) else { return Ok(()) };
     let _ = tray::PROFILE.set(path.clone());
     let quiet = args.iter().any(|a| a == tray::QUIET);
@@ -194,6 +197,8 @@ struct Start {
     phrase: String,
     /// First run: a backup file to restore instead.
     backup: Option<(String, Vec<u8>)>,
+    /// First run: connect through Tor from the start.
+    tor: bool,
     /// First run: the proxy field is shown.
     network: bool,
     proxy: String,
@@ -382,6 +387,10 @@ impl App {
 
     fn lock(&mut self) {
         self.told = None;
+        if let Some(u) = self.u.as_mut().filter(|u| u.calling()) {
+            u.c.core.end_call();
+            u.c.pump();
+        }
         // Dropping it takes the keys and decoded pictures out of memory.
         if self.u.take().is_some() {
             platform::clear_notifications(); // they may name who wrote
@@ -441,7 +450,7 @@ impl eframe::App for App {
         let Some(u) = &mut self.u else { return };
         let minimized = (minimized || self.away) && self.prefs.lock_minutes == 0;
         // A Hello prompt is its own window; don't lock under it.
-        if !lock_off && !self.hello_busy && (idle || minimized || (self.prefs.lock_with_windows && platform::session_locked())) {
+        if !lock_off && !self.hello_busy && !u.calling() && (idle || minimized || (self.prefs.lock_with_windows && platform::session_locked())) {
             self.lock();
             return;
         }
@@ -464,6 +473,14 @@ impl eframe::App for App {
             }
         }
         let focused = !self.away && ctx.input(|i| i.viewport().focused == Some(true));
+        if let Some(who) = u.tend_call(ctx) {
+            if !focused && self.prefs.notify != Notices::Off {
+                let name = if self.prefs.notify == Notices::Hidden { "Ghosting".into() } else { chat::title(&u.c.core, &who) };
+                let call = self.call.clone();
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
+                let _ = platform::notify(&name, tr("Incoming call"), None, move || call(tray::Call::Show(None)));
+            }
+        }
         for id in std::mem::take(&mut u.c.core.incoming) {
 
             if focused && u.is_open(&id) {
@@ -493,7 +510,7 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().title.as_deref() != Some(title.as_str())) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
-        if let Some(n) = u.c.core.notice.take() {
+        if let Some(n) = u.c.core.take_notice() {
             u.toast(engine_text(&n));
         }
         ctx.request_repaint_after(Duration::from_secs(1));
@@ -639,10 +656,17 @@ impl App {
                         if !exists {
                             if self.start.network {
                                 ui.add_space(6.0);
-                                theme::field(ui, &mut self.start.proxy, tr("Proxy (Tor or SOCKS5)"), false, width - 28.0);
+                                ui.horizontal(|ui| {
+                                    theme::switch(ui, &mut self.start.tor, tr("Use Tor"));
+                                    ui.label(tr("Use Tor"));
+                                });
+                            }
+                            if self.start.network && !self.start.tor {
+                                ui.add_space(6.0);
+                                theme::field(ui, &mut self.start.proxy, tr("SOCKS5 proxy"), false, width - 28.0);
                             }
                             ui.add_space(6.0);
-                            if !self.start.network && ui.link(tr("Proxy")).clicked() {
+                            if !self.start.network && ui.link(tr("Tor or proxy")).clicked() {
                                 self.start.network = true;
                             }
                             if ui.link(tr("Restore from a backup")).clicked() {
@@ -750,7 +774,8 @@ impl App {
             Client::unlock(self.path.clone(), &pass, Self::notify(ctx))
         } else {
             platform::forget(&self.path); // a key left by an older profile would not open this one
-            let proxy = Some(self.start.proxy.trim().to_string()).filter(|p| !p.is_empty());
+            let proxy = if self.start.tor { engine::tor::TOR } else { self.start.proxy.trim() };
+            let proxy = Some(proxy.to_string()).filter(|p| !p.is_empty());
             Client::create_via(self.path.clone(), &pass, SERVER.into(), proxy, device_name(), self.start.link, Self::notify(ctx))
         };
         match res {
@@ -771,6 +796,55 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Not a check: makes a profile with friends and a group in the new folder GHOSTING_TRY, open without a password,
+    /// for looking at the app with a relay on this computer.
+    #[test]
+    #[ignore]
+    fn a_profile_to_try_things_on() {
+        let dir = PathBuf::from(std::env::var("GHOSTING_TRY").unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let pass = "only-for-trying-out";
+        let mut all: Vec<Client> = ["Me", "Anna", "Ben", "Chai", "Dao"].iter().map(|n| {
+            let mut c = Client::create(dir.join(format!("{}.db", n.to_lowercase())), pass, SERVER.into(), "PC".into(), false, Box::new(|| {})).unwrap();
+            c.core.set_profile(n, None).unwrap();
+            c
+        }).collect();
+        let pump = |all: &mut Vec<Client>, done: &dyn Fn(&[Client]) -> bool| {
+            for _ in 0..1000 {
+                all.iter_mut().for_each(|c| {
+                    c.pump();
+                });
+                if done(all) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("waited too long");
+        };
+        pump(&mut all, &|c| c.iter().all(|c| c.online));
+        let ids: Vec<String> = all.iter().map(|c| c.core.me.clone().unwrap()).collect();
+        for i in 1..5 {
+            all[0].core.add_contact(&ids[i], "").unwrap();
+            all[0].core.send_text(&ids[i], "Hello!".into());
+        }
+        pump(&mut all, &|c| c[1..].iter().all(|c| c.core.chats.contains_key(&ids[0])));
+        for c in &mut all[1..] {
+            c.core.accept_chat(&ids[0]);
+            c.core.send_text(&ids[0], "Hi, how are you?".into());
+        }
+        all[0].core.create_group("Weekend".into(), ids[1..].to_vec());
+        pump(&mut all, &|c| c[0].core.chats.values().filter(|c| c.unread > 0).count() == 4 && c[1..].iter().all(|c| c.core.chats.len() > 1));
+        for _ in 0..50 {
+            pump(&mut all, &|_| true);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let keys: Vec<_> = all.iter().map(|c| c.open_key(pass).unwrap()).collect();
+        drop(all);
+        for (n, k) in ["me", "anna", "ben", "chai", "dao"].iter().zip(keys) {
+            platform::turn_lock_off(&dir.join(format!("{n}.db")), k).unwrap();
+        }
+    }
 
     #[test]
     fn prefs_roundtrip_and_stay_protective_on_junk() {

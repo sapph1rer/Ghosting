@@ -88,13 +88,13 @@ fun Emojis(onEmoji: (String) -> Unit) {
 @Composable
 private fun Stickers(onSend: (PickedFile) -> Unit) {
     val scope = rememberCoroutineScope()
-    val previews = remember { STICKERS.associateWith { stickerBitmap(it, 192).asImageBitmap() } }
+    val previews = remember { STICKERS.associateWith { stickerBitmap(it).asImageBitmap() } }
     LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize().padding(8.dp)) {
         items(STICKERS) { mood ->
             Image(
                 previews.getValue(mood), mood,
                 Modifier.aspectRatio(1f).padding(8.dp).clickable {
-                    scope.launch { bg { PickedFile("sticker_$mood.png", stickerBitmap(mood).encode(png = true)) }.onSuccess(onSend) }
+                    scope.launch { bg { PickedFile("sticker_$mood.png", stickerPng(mood)) }.onSuccess(onSend) }
                 },
             )
         }

@@ -76,6 +76,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -132,9 +133,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -145,7 +143,10 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -159,6 +160,12 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.common.util.concurrent.ListenableFuture
+import java.io.File
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -166,12 +173,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.File
-import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.exp
-import kotlin.math.ln
-import kotlin.math.roundToInt
 
 /** A minute at this rate stays well below the biggest file that can be sent. */
 private const val MAX_CLIP_MILLIS = 60_000L
@@ -328,10 +329,10 @@ private class Shooter(private val ctx: Context) {
 
 /**
  * Full-screen camera: tap for a photo, hold for a video, or take one from the gallery; then decorate and send.
- * Nothing is ever written to the gallery. `onClip` gets the recording and closes it.
+ * Nothing is ever written to the gallery. `onClip` gets the recording and closes it. `once`: offer to have it looked at only once or twice.
  */
 @Composable
-fun CameraDialog(onDismiss: () -> Unit, onSend: (PickedFile, Int) -> Unit, onClip: (ParcelFileDescriptor, Int) -> Unit) =
+fun CameraDialog(onDismiss: () -> Unit, onSend: (PickedFile, Int) -> Unit, once: Boolean = true, onClip: (ParcelFileDescriptor, Int) -> Unit) =
     Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val ctx = LocalContext.current
         var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
@@ -362,8 +363,8 @@ fun CameraDialog(onDismiss: () -> Unit, onSend: (PickedFile, Int) -> Unit, onCli
                 },
             ) { got ->
                 when (got) {
-                    is Bitmap -> PhotoEditor(got, { shot = null }, onSend)
-                    is ParcelFileDescriptor -> ClipReview(got, { clip = null; got.close() }) { looks -> clip = null; onClip(got, looks) }
+                    is Bitmap -> PhotoEditor(got, { shot = null }, onSend, once)
+                    is ParcelFileDescriptor -> ClipReview(got, { clip = null; got.close() }, once) { looks -> clip = null; onClip(got, looks) }
                     else -> if (granted) Finder(gallery, onDismiss, { shot = it }, { clip = it }) { error = it }
                     else Column(Modifier.fillMaxSize().padding(32.dp), Arrangement.spacedBy(16.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
                         Text(tr("Camera access is needed to take photos. Photos are never saved to the gallery."), color = Color.White, textAlign = TextAlign.Center)
@@ -787,7 +788,7 @@ private class ClipSource(private val fd: ParcelFileDescriptor) : MediaDataSource
 
 /** The recording, over and over, before it is sent. */
 @Composable
-private fun ClipReview(fd: ParcelFileDescriptor, onBack: () -> Unit, onSend: (Int) -> Unit) {
+private fun ClipReview(fd: ParcelFileDescriptor, onBack: () -> Unit, once: Boolean, onSend: (Int) -> Unit) {
     var looks by remember { mutableIntStateOf(0) }
     BackHandler(onBack = onBack)
     val player = remember { MediaPlayer() }
@@ -818,7 +819,7 @@ private fun ClipReview(fd: ParcelFileDescriptor, onBack: () -> Unit, onSend: (In
         GlassButton(Icons.Filled.Close, tr("Retake"), Modifier.align(Alignment.TopStart).padding(12.dp), onClick = onBack)
         Text("${playTime(total)} · ${sizeLabel(fd.statSize.toULong())}", Modifier.align(Alignment.TopCenter).padding(top = 14.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape).padding(16.dp, 10.dp), color = Color.White)
         Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(20.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            LooksButton(looks) { looks = it }
+            if (once) LooksButton(looks) { looks = it } else Spacer(Modifier)
             SendButton(false) { onSend(looks) }
         }
     }
@@ -827,7 +828,7 @@ private fun ClipReview(fd: ParcelFileDescriptor, onBack: () -> Unit, onSend: (In
 @Composable
 fun SendButton(busy: Boolean, onClick: () -> Unit) {
     val k by animateFloatAsState(if (busy) 0.85f else 1f, spring(0.5f, Spring.StiffnessMedium), label = "send")
-    Button(onClick, Modifier.height(52.dp).graphicsLayer { scaleX = k; scaleY = k }, enabled = !busy, colors = ButtonDefaults.buttonColors(containerColor = strongColor, contentColor = Color.White)) {
+    Button(onClick, Modifier.height(52.dp).graphicsLayer { scaleX = k; scaleY = k }, enabled = !busy, colors = ButtonDefaults.buttonColors(containerColor = strongColor, contentColor = onStrong)) {
         Text(tr("Send") + "  ")
         Icon(Icons.AutoMirrored.Filled.Send, null)
     }

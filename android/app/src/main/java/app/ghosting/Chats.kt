@@ -1,9 +1,5 @@
 package app.ghosting
 
-import androidx.compose.material.icons.outlined.AlternateEmail
-import androidx.compose.material.icons.outlined.GroupAdd
-import androidx.compose.material.icons.outlined.Poll
-import uniffi.ghosting_ffi.inviteName
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -33,6 +29,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,7 +50,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -63,15 +62,19 @@ import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.outlined.AlternateEmail
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.Gif
+import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
@@ -79,10 +82,12 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.Poll
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -103,6 +108,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -131,8 +137,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import uniffi.ghosting_ffi.ChatView
+import uniffi.ghosting_ffi.FolderView
 import uniffi.ghosting_ffi.HitView
 import uniffi.ghosting_ffi.MsgKind
+import uniffi.ghosting_ffi.inviteName
 
 private enum class Folder(val label: String) { ALL("All"), UNREAD("Unread"), PEOPLE("Personal"), GROUPS("Groups") }
 
@@ -148,7 +156,17 @@ private fun Folder.has(c: ChatView) = when (this) {
 fun ChatListScreen(s: AppState) {
     var focused by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    var folder by rememberSaveable { mutableStateOf(Folder.ALL) }
+    // The four that are always there, then my own.
+    val folders = remember(s.tick) { s.ghost?.folders() ?: emptyList() }
+    var folder by rememberSaveable { mutableIntStateOf(0) }
+    if (folder >= Folder.entries.size + folders.size) folder = 0
+    // Put into a folder by hand, a chat stays there, archived or not.
+    fun inFolder(i: Int, c: ChatView) = if (i < Folder.entries.size) !c.archived && Folder.entries[i].has(c) else c.id in folders[i - Folder.entries.size].chats
+    var archive by rememberSaveable { mutableStateOf(false) }
+    val archived = s.chats.filter { it.archived }
+    if (archived.isEmpty()) archive = false
+    // Which folder to change; -1 = a new one.
+    var changing by remember { mutableStateOf<Int?>(null) }
     // Long-press a chat to start picking; then a tap picks more.
     var picked by remember { mutableStateOf(setOf<String>()) }
     val selected = s.chats.filter { it.id in picked }
@@ -157,10 +175,11 @@ fun ChatListScreen(s: AppState) {
     val searching = focused || query.isNotEmpty()
     val focus = LocalFocusManager.current
     val stop = { query = ""; focus.clearFocus() }
+    BackHandler(archive) { archive = false }
     BackHandler(searching, stop)
     BackHandler(selected.isNotEmpty()) { picked = emptySet() }
     val hits = remember(s.tick, query) { if (query.isBlank()) emptyList() else s.ghost?.search(query) ?: emptyList() }
-    val shown = s.chats.filter { if (searching) query.isBlank() || it.title.contains(query.trim(), ignoreCase = true) else folder.has(it) }
+    val shown = s.chats.filter { if (searching) query.isBlank() || it.title.contains(query.trim(), ignoreCase = true) else if (archive) it.archived else inFolder(folder, it) }
     val list = rememberLazyListState()
     Scaffold(
         topBar = {
@@ -174,7 +193,10 @@ fun ChatListScreen(s: AppState) {
                 ) else Column {
                     Row(Modifier.statusBarsPadding().fillMaxWidth().padding(start = 22.dp, end = 14.dp, top = 6.dp, bottom = 6.dp).height(48.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                         AnimatedContent(s.online, Modifier.weight(1f), transitionSpec = { slideInVertically { it } + fadeIn() togetherWith slideOutVertically { -it } + fadeOut() }, label = "online") { on ->
-                            if (on) BarTitle("Ghosting") else Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (archive) Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton({ archive = false }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, tr("Back")) }
+                                BarTitle(tr("Archived"))
+                            } else if (on) BarTitle("Ghosting") else Row(verticalAlignment = Alignment.CenterVertically) {
                                 CircularProgressIndicator(Modifier.padding(end = 12.dp).size(18.dp), strokeWidth = 2.5.dp)
                                 BarTitle(tr("Connecting…"))
                             }
@@ -183,10 +205,20 @@ fun ChatListScreen(s: AppState) {
                     }
                     SearchPill(query, { query = it }, searching, { focused = it }, stop)
                     if (!searching) UpdateBar(s)
-                    AnimatedVisibility(s.chats.isNotEmpty() && !searching) {
+                    AnimatedVisibility(s.chats.isNotEmpty() && !searching && !archive) {
                         Surface(Modifier.padding(horizontal = 14.dp, vertical = 5.dp).fillMaxWidth(), CircleShape, MaterialTheme.colorScheme.surfaceContainerLow) {
-                            Segments(Folder.entries.size, folder.ordinal, Modifier.padding(4.dp).height(34.dp)) {
-                                Folder.entries.forEach { f -> FolderTab(tr(f.label), if (f == Folder.UNREAD) 0 else s.chats.count { f.has(it) && it.unread > 0u }, f == folder) { folder = f } }
+                            Row(Modifier.padding(4.dp).height(34.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val count = { i: Int -> if (i == Folder.UNREAD.ordinal) 0 else s.chats.count { inFolder(i, it) && it.unread > 0u } }
+                                if (folders.isEmpty()) Segments(Folder.entries.size, folder, Modifier.weight(1f)) {
+                                    Folder.entries.forEach { f -> FolderTab(tr(f.label), count(f.ordinal), f.ordinal == folder, Modifier.weight(1f)) { folder = f.ordinal } }
+                                } else Row(Modifier.weight(1f).clip(CircleShape).horizontalScroll(rememberScrollState()).selectableGroup()) {
+                                    (Folder.entries.map { tr(it.label) } + folders.map { it.name }).forEachIndexed { i, name ->
+                                        val on = i == folder
+                                        val back by animateColorAsState(if (on) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent, label = "back")
+                                        FolderTab(name, count(i), on, Modifier.clip(CircleShape).background(back).padding(horizontal = 14.dp), if (i < Folder.entries.size) null else ({ changing = i - Folder.entries.size })) { folder = i }
+                                    }
+                                }
+                                IconButton({ changing = -1 }, Modifier.size(34.dp)) { Icon(Icons.Outlined.CreateNewFolder, tr("New folder"), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
                         }
                     }
@@ -202,8 +234,11 @@ fun ChatListScreen(s: AppState) {
         },
     ) { pad ->
         Column(Modifier.padding(top = pad.calculateTopPadding())) {
-            if (shown.isEmpty() && hits.isEmpty()) Empty(s, if (searching) tr("No results") else if (s.chats.isEmpty()) tr("No chats yet") else tr("Nothing here"), s.chats.isEmpty() && !searching)
+            val stories = !searching && !archive && folder == 0
+            if (shown.isEmpty() && hits.isEmpty() && (archived.isEmpty() || !stories)) Empty(s, if (searching) tr("No results") else if (s.chats.isEmpty()) tr("No chats yet") else tr("Nothing here"), s.chats.isEmpty() && !searching)
             else LazyColumn(Modifier.fillMaxSize().imePadding(), list, contentPadding = PaddingValues(top = 4.dp, bottom = tabSpace() + 56.dp)) {
+                if (stories) item(key = "stories") { StoryRow(s) }
+                if (stories && archived.isNotEmpty()) item(key = "archive") { ArchiveRow(archived, Modifier.animateItem()) { archive = true } }
                 items(shown, key = { it.id }) { c ->
                     val on = c.id in picked
                     val toggle = { picked = if (on) picked - c.id else picked + c.id }
@@ -219,6 +254,7 @@ fun ChatListScreen(s: AppState) {
         }
     }
     renaming?.let { chat -> RenameDialog(s, chat) { renaming = null; picked = emptySet() } }
+    changing?.let { at -> FolderDialog(s, at, folders.getOrNull(at)) { changing = null } }
     if (deleting) DeleteChats(s, selected.map { it.id }, { deleting = false }) { picked = emptySet() }
 }
 
@@ -246,10 +282,54 @@ private fun SearchPill(query: String, onChange: (String) -> Unit, active: Boolea
     }
 }
 
+/** One line instead of all the chats that are out of the way. */
 @Composable
-private fun RowScope.FolderTab(label: String, count: Int, on: Boolean, onClick: () -> Unit) {
+private fun ArchiveRow(chats: List<ChatView>, modifier: Modifier, onClick: () -> Unit) = Row(
+    modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+) {
+    Box(Modifier.size(56.dp), Alignment.Center) { Icon(Icons.Outlined.Archive, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+    Column(Modifier.weight(1f)) {
+        Text(tr("Archived"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(chats.joinToString { it.title }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    Text(chats.size.toString(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** The name of a folder and what is in it. `at` = -1: a new one. */
+@Composable
+private fun FolderDialog(s: AppState, at: Int, now: FolderView?, onClose: () -> Unit) {
+    var name by remember { mutableStateOf(now?.name ?: "") }
+    var picks by remember { mutableStateOf(now?.chats?.toSet() ?: emptySet()) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(tr(if (now == null) "New folder" else "Edit folder")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Field(name, tr("Name")) { name = it.take(40) }
+                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    items(s.chats.filter { it.accepted }, key = { it.id }) { c ->
+                        val on = c.id in picks
+                        PersonRow(c.title, s.photo(c.id, c.photo), Modifier.semantics { selected = on }, trailing = { Tick(on) }, lead = { ChatAvatar(s, c, 46.dp) }) { picks = if (on) picks - c.id else picks + c.id }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton({ s.act { it.setFolder(if (now == null) null else at.toUInt(), name, picks.toList()) }; onClose() }, enabled = name.isNotBlank()) { Text(tr("Save")) } },
+        dismissButton = {
+            if (now != null) TextButton({ s.act { it.deleteFolder(at.toUInt()) }; onClose() }) { Text(tr("Delete"), color = MaterialTheme.colorScheme.error) }
+            TextButton(onClose) { Text(tr("Cancel")) }
+        },
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FolderTab(label: String, count: Int, on: Boolean, modifier: Modifier, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     val ink by animateColorAsState(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, label = "ink")
-    Row(Modifier.weight(1f).fillMaxHeight().clip(CircleShape).selectable(on, role = Role.Tab, onClick = onClick), Arrangement.Center, Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxHeight().clip(CircleShape).combinedClickable(role = Role.Tab, onLongClick = onLongClick, onLongClickLabel = onLongClick?.let { tr("Edit folder") }, onClick = onClick).semantics { selected = on }.then(modifier),
+        Arrangement.Center, Alignment.CenterVertically,
+    ) {
         Text(label, color = ink, style = MaterialTheme.typography.labelLarge, maxLines = 1)
         if (count > 0) Box(Modifier.padding(start = 5.dp).defaultMinSize(18.dp, 18.dp).background(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape).padding(horizontal = 5.dp), Alignment.Center) {
             Text(count.toString(), color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
@@ -259,7 +339,7 @@ private fun RowScope.FolderTab(label: String, count: Int, on: Boolean, onClick: 
 
 /** A ghost that floats while there is nothing to show. */
 @Composable
-fun FloatingGhost(size: Dp, mood: String) = Image(remember(mood) { stickerBitmap(mood, 384).asImageBitmap() }, null, Modifier.size(size).floating())
+fun FloatingGhost(size: Dp, mood: String) = Image(remember(mood) { stickerBitmap(mood).asImageBitmap() }, null, Modifier.size(size).floating())
 
 /** Bobs up and down. */
 @Composable
@@ -273,7 +353,7 @@ private fun Empty(s: AppState, text: String, start: Boolean) = Column(
     Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
 ) {
-    FloatingGhost(132.dp, if (start) "happy" else "sleepy")
+    FloatingGhost(132.dp, if (start) "boo" else "sad")
     Text(text, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (start) FilledTonalButton({ s.screen = Screen.NewChat }) { Text(tr("Start chat")) }
 }
@@ -289,6 +369,7 @@ private fun SelectionBar(
     val one = selected.singleOrNull()
     val pin = selected.any { !it.pinned }
     val mute = selected.any { !it.muted }
+    val archive = selected.any { !it.archived }
     TopAppBar(
         title = { BarTitle(selected.size.toString()) },
         navigationIcon = { IconButton(onClear) { Icon(Icons.Outlined.Close, tr("Cancel")) } },
@@ -300,6 +381,11 @@ private fun SelectionBar(
             IconButton(onDelete) { Icon(Icons.Outlined.Delete, tr("Delete")) }
             IconButton({ more = true }) { Icon(Icons.Outlined.MoreVert, tr("Menu")) }
             DropdownMenu(more, { more = false }, shape = RoundedCornerShape(16.dp)) {
+                DropdownMenuItem(
+                    { Text(tr(if (archive) "Archive" else "Unarchive")) },
+                    { more = false; s.act { g -> selected.forEach { g.setArchived(it.id, archive) } }; onClear() },
+                    leadingIcon = { Icon(if (archive) Icons.Outlined.Archive else Icons.Outlined.Unarchive, null) },
+                )
                 DropdownMenuItem({ Text(tr("Select all")) }, { more = false; onAll() }, leadingIcon = { Icon(Icons.Outlined.SelectAll, null) })
                 DropdownMenuItem(
                     { Text(tr("Mark as read")) },
@@ -348,7 +434,7 @@ private fun SwipeRow(s: AppState, c: ChatView, enabled: Boolean, modifier: Modif
                 val k = (abs(shift) / reach).coerceIn(0f, 1f)
                 Icon(
                     if (right) Icons.Outlined.PushPin else if (c.muted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
-                    null, Modifier.graphicsLayer { scaleX = 0.6f + 0.5f * k; scaleY = scaleX; alpha = k }, tint = Color.White,
+                    null, Modifier.graphicsLayer { scaleX = 0.6f + 0.5f * k; scaleY = scaleX; alpha = k }, tint = if (right) onStrong else Color.White,
                 )
             }
         }
@@ -391,15 +477,15 @@ private fun ChatRow(s: AppState, c: ChatView, picked: Boolean, onLongClick: () -
         Row(Modifier.heightIn(min = 22.dp), verticalAlignment = Alignment.CenterVertically) {
             Preview(c, s.drafts[c.id], Modifier.weight(1f))
             if (c.pinned && c.unread == 0u) Icon(Icons.Filled.PushPin, tr("Pinned"), Modifier.padding(start = 8.dp).size(16.dp).graphicsLayer { rotationZ = 45f }, tint = quiet.copy(alpha = 0.6f))
-            if (c.mentioned) Box(Modifier.padding(start = 8.dp).size(22.dp).background(strongColor, CircleShape), Alignment.Center) { Icon(Icons.Outlined.AlternateEmail, tr("You were mentioned"), Modifier.size(15.dp), tint = Color.White) }
+            if (c.mentioned) Box(Modifier.padding(start = 8.dp).size(22.dp).background(strongColor, CircleShape), Alignment.Center) { Icon(Icons.Outlined.AlternateEmail, tr("You were mentioned"), Modifier.size(15.dp), tint = onStrong) }
             AnimatedVisibility(c.unread > 0u, enter = scaleIn(spring(Spring.DampingRatioMediumBouncy)) + fadeIn(), exit = scaleOut() + fadeOut()) {
                 // Kept while it shrinks away.
                 var last by remember { mutableStateOf(c.unread) }
                 if (c.unread > 0u) last = c.unread
                 Box(
-                    Modifier.padding(start = 8.dp).defaultMinSize(22.dp, 22.dp).background(if (c.muted) Color(0xFF5B7083) else strongColor, CircleShape).padding(horizontal = 7.dp),
+                    Modifier.padding(start = 8.dp).defaultMinSize(22.dp, 22.dp).background(if (c.muted) Color(0xFF6B7076) else strongColor, CircleShape).padding(horizontal = 7.dp),
                     Alignment.Center,
-                ) { Text(last.toString(), color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold) }
+                ) { Text(last.toString(), color = if (c.muted) Color.White else onStrong, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold) }
             }
         }
     }

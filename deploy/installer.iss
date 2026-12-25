@@ -24,7 +24,7 @@ PrivilegesRequired=lowest
 MinVersion=10.0.17763
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-LicenseFile=LICENSE.txt
+LicenseFile=..\LICENSE
 SetupIconFile=..\assets\logo\icon.ico
 UninstallDisplayIcon={app}\ghosting.exe
 UninstallDisplayName=Ghosting
@@ -54,7 +54,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
 
 [Files]
 Source: "..\target\release\ghosting.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "{#Out}\third-party.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

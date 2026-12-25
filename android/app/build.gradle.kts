@@ -12,10 +12,10 @@ android {
         applicationId = "app.ghosting"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.5.0"
+        versionCode = 10
+        versionName = "0.6.0"
         // Built by ../build-rust.ps1 into src/main/jniLibs.
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     // The key lives outside the project; ../release.ps1 asks for its password and passes both in.
@@ -28,6 +28,8 @@ android {
     }
 
     buildTypes {
+        // The emulator. Phones are arm64, and x86 would double the size of the download.
+        debug { ndk { abiFilters += "x86_64" } }
         release {
             signingConfig = signingConfigs.findByName("own")
             isMinifyEnabled = true
@@ -38,6 +40,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    sourceSets["main"].resources.srcDir("../../assets/stickers")
     buildFeatures { compose = true; buildConfig = true }
 }
 
@@ -53,6 +56,8 @@ dependencies {
     implementation("androidx.camera:camera-view:1.7.0")
     implementation("androidx.camera:camera-video:1.7.0")
     implementation("androidx.camera:camera-extensions:1.7.0")
+    // Calls: the library browsers use, in the build that can encrypt every frame.
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
     // Quick unlock: a Keystore key released by the phone's PIN / fingerprint / face.
     implementation("androidx.fragment:fragment-ktx:1.9.1")
     implementation("androidx.biometric:biometric:1.4.0")

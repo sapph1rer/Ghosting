@@ -30,11 +30,34 @@ if [ -n "$ntfy" ] && ! command -v ntfy >/dev/null; then
     apt_get install ntfy
 fi
 
+if ! command -v turnserver >/dev/null; then
+    apt_get update
+    apt_get install coturn
+fi
+
 # Every port SSH listens on stays open, so turning the firewall on can't lock you out.
 ports=$({ sshd -T 2>/dev/null || true; } | awk '$1 == "port" { print $2 }')
 for p in ${ports:-22} ${SSH_CONNECTION:+${SSH_CONNECTION##* }} 80 443; do ufw allow "$p/tcp" >/dev/null; done
+ufw allow 3478 >/dev/null # calls, udp and tcp
 ufw logging off >/dev/null # it would write down the addresses of blocked visitors
 ufw --force enable >/dev/null
+
+# The TURN server and the relay know the same secret, made here once.
+secret=/etc/ghosting-turn.secret
+[ -s "$secret" ] || (umask 077; openssl rand -hex 32 >"$secret")
+address=$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+[ -n "$address" ] || { echo "This server has no IPv4 address." >&2; exit 1; }
+turn=$(sed "s/ghostrelay\.link/$domain/g; s/ADDRESS/$address/g; s/SECRET/$(cat "$secret")/" turnserver.conf)
+mkdir -p /etc/systemd/system/coturn.service.d
+if [ "$turn" != "$(cat /etc/turnserver.conf 2>/dev/null)" ] || ! cmp -s coturn.conf /etc/systemd/system/coturn.service.d/ghosting.conf || ! systemctl is-active -q coturn; then
+    install -m 640 -g turnserver /dev/null /etc/turnserver.conf
+    echo "$turn" >/etc/turnserver.conf
+    install -m 644 coturn.conf /etc/systemd/system/coturn.service.d/ghosting.conf
+    sed -i 's/^#*TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' /etc/default/coturn
+    systemctl daemon-reload
+    systemctl enable -q coturn
+    systemctl restart coturn || echo "The server for calls didn't start; everything else works." >&2
+fi
 
 unit=$(sed "s/ghostrelay\.link/$domain/g" ghosting-relay.service)
 [ -n "$ntfy" ] || unit=$(sed '/GHOSTING_PUSH/d' <<<"$unit")

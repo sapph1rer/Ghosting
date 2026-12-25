@@ -1,0 +1,245 @@
+//! Calls between two people: who rings, who answers, when it is over. The offer and the answer (SDP) travel like
+//! messages, encrypted for each device, so nobody on the way learns of a call or can put themselves in the middle of
+//! it. Sound and picture are the app's business; it gets a random key for them that came the same way.
+use super::*;
+
+/// After this long nobody is going to pick up.
+const RING: u64 = 45;
+/// Both agreed, but no connection.
+const CONNECT: u64 = 30;
+/// An offer that waited longer on the relay only says that someone tried. Clocks may differ a little.
+const STALE: u64 = 60;
+/// With all its addresses and codecs an SDP is about 6 KB.
+const MAX_SDP: usize = 24 << 10;
+
+#[derive(Serialize, Deserialize, Clone)]
+pub(super) enum Part {
+    /// `key`: 32 random bytes (base64) for sound and picture.
+    Offer { sdp: String, key: String, video: bool },
+    /// It rings here.
+    Ringing,
+    Answer { sdp: String },
+    Busy,
+    /// Also: no, thank you.
+    End,
+    /// Taken, but no connection from here.
+    Failed,
+    /// To my own devices: I took it, or refused it, here.
+    Taken,
+    Camera { on: bool },
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Step {
+    /// Someone calls me.
+    Ringing,
+    /// I call; `true`: it rings there.
+    Calling(bool),
+    Connecting,
+    /// Both sides hear each other, since this time.
+    Live(u64),
+}
+
+#[derive(Clone)]
+pub struct Call {
+    pub id: String,
+    /// Who with.
+    pub peer: String,
+    /// I called.
+    pub out: bool,
+    /// It began as a video call.
+    pub video: bool,
+    pub step: Step,
+    pub key: String,
+    pub their_camera: bool,
+    /// What the other side said, for the app to hand to WebRTC once.
+    pub theirs: Option<String>,
+    since: u64,
+}
+
+pub fn call_key(key: &str) -> Vec<u8> {
+    b64d(key).unwrap_or_default()
+}
+
+/// As in "3:12".
+fn length(secs: u64) -> String {
+    match secs / 3600 {
+        0 => format!("{}:{:02}", secs / 60, secs % 60),
+        h => format!("{h}:{:02}:{:02}", secs / 60 % 60, secs % 60),
+    }
+}
+
+impl Core {
+    pub fn start_call(&mut self, peer: &str, video: bool) -> Result<(), String> {
+        if self.call.is_some() {
+            return Err("You are already in a call".into());
+        }
+        if self.v2.proxy.is_some() {
+            return Err("Calls don't work over Tor or a proxy".into());
+        }
+        if self.is_notes(peer) || self.is_blocked(peer) || !self.chats.get(peer).is_some_and(|c| c.group.is_none() && c.accepted) {
+            return Err("You can't call here".into());
+        }
+        self.call = Some(Call {
+            id: b64(random::<16>()),
+            peer: peer.into(),
+            out: true,
+            video,
+            step: Step::Calling(false),
+            key: b64(random::<32>()),
+            their_camera: false,
+            theirs: None,
+            since: now(),
+        });
+        Ok(())
+    }
+
+    /// Yes. The app then makes the answer from `theirs`.
+    pub fn take_call(&mut self) {
+        let Some(c) = self.call.as_mut().filter(|c| c.step == Step::Ringing) else { return };
+        (c.step, c.since) = (Step::Connecting, now());
+        self.tell_mine(Part::Taken);
+    }
+
+    /// WebRTC has my half ready.
+    pub fn call_sdp(&mut self, sdp: String) {
+        let Some(c) = &self.call else { return };
+        let part = if c.out { Part::Offer { sdp, key: c.key.clone(), video: c.video } } else { Part::Answer { sdp } };
+        self.tell_peer(part);
+    }
+
+    pub fn call_live(&mut self) {
+        if let Some(c) = self.call.as_mut().filter(|c| c.step == Step::Connecting) {
+            c.step = Step::Live(now());
+        }
+    }
+
+    pub fn call_camera(&mut self, on: bool) {
+        self.tell_peer(Part::Camera { on });
+    }
+
+    /// Hang up, or refuse.
+    pub fn end_call(&mut self) {
+        let Some(c) = &self.call else { return };
+        let refused = c.step == Step::Ringing;
+        self.tell_peer(Part::End);
+        if refused {
+            self.tell_mine(Part::Taken);
+        }
+        self.close_call(if refused { "Call declined" } else { "Cancelled call" });
+    }
+
+    /// `why`: what to call it when nobody ever spoke.
+    fn close_call(&mut self, why: &str) {
+        let Some(c) = self.call.take() else { return };
+        let text = match c.step {
+            Step::Live(t) => format!("Call: {}", length(now().saturating_sub(t))),
+            _ => why.to_string(),
+        };
+        self.log_call(&c.peer, c.out, &text);
+    }
+
+    fn log_call(&mut self, peer: &str, mine: bool, text: &str) {
+        let missed = text == "Missed call";
+        let expires = self.chats.get(peer).and_then(|c| c.ttl).map(|t| now() + t);
+        let sender = if mine { self.me().to_string() } else { peer.to_string() };
+        // Only a missed one is news.
+        self.push(peer, Msg { id: b64(random::<16>()), state: State::Sent, mine: !missed, sender, ts: now(), expires, body: MsgBody::System(text.into()), reply: None, reactions: BTreeMap::new(), edited: false, mentions: vec![] });
+    }
+
+    fn tell_peer(&mut self, part: Part) {
+        let Some(c) = &self.call else { return };
+        let (peer, id) = (c.peer.clone(), c.id.clone());
+        self.say(&peer, id, part);
+    }
+
+    fn tell_mine(&mut self, part: Part) {
+        let Some(c) = &self.call else { return };
+        let (me, id) = (self.me().to_string(), c.id.clone());
+        self.say(&me, id, part);
+    }
+
+    fn say(&mut self, to: &str, id: String, part: Part) {
+        let job = Job { call: true, ..control(Body::Call { id, part }) };
+        self.deliver(&[to.to_string()], job);
+    }
+
+    pub(super) fn on_call(&mut self, from: &str, ts: u64, id: String, part: Part) {
+        let mine = Some(from) == self.me.as_deref();
+        if let Part::Offer { sdp, key, video } = part {
+            // Someone I haven't accepted doesn't get to ring, nor to learn that I'm here.
+            if mine || sdp.len() > MAX_SDP || b64d(&key).map_or(0, |k| k.len()) != 32 || !self.chats.get(from).is_some_and(|c| c.group.is_none() && c.accepted) {
+                return;
+            }
+            if now().saturating_sub(ts) > STALE || self.v2.proxy.is_some() {
+                return self.log_call(from, false, "Missed call");
+            }
+            match &self.call {
+                // We called each other at the same moment: the same one of the two goes on at both ends.
+                Some(c) if c.peer == from && matches!(c.step, Step::Calling(_)) => {
+                    if c.id < id {
+                        return;
+                    }
+                }
+                Some(_) => {
+                    self.say(from, id, Part::Busy);
+                    return self.log_call(from, false, "Missed call");
+                }
+                None => {}
+            }
+            self.call = Some(Call { id: id.clone(), peer: from.into(), out: false, video, step: Step::Ringing, key, their_camera: video, theirs: Some(sdp), since: now() });
+            return self.say(from, id, Part::Ringing);
+        }
+        let me = self.me().to_string();
+        let Some(c) = self.call.as_mut().filter(|c| c.id == id && (c.peer == from || from == me)) else { return };
+        match part {
+            Part::Taken if mine && c.step == Step::Ringing => self.call = None,
+            _ if mine => {}
+            Part::Ringing if matches!(c.step, Step::Calling(_)) => c.step = Step::Calling(true),
+            Part::Answer { sdp } if c.out && matches!(c.step, Step::Calling(_)) && sdp.len() <= MAX_SDP => {
+                (c.step, c.since, c.theirs) = (Step::Connecting, now(), Some(sdp));
+            }
+            Part::Busy if matches!(c.step, Step::Calling(_)) => self.close_call("Busy"),
+            Part::Camera { on } => c.their_camera = on,
+            Part::Failed => self.close_call("The call didn't connect"),
+            Part::End => {
+                let why = match c.step {
+                    Step::Ringing => "Missed call",
+                    Step::Calling(_) => "Call declined",
+                    _ => "The call didn't connect",
+                };
+                self.close_call(why);
+            }
+            _ => {}
+        }
+    }
+
+    /// Nobody waits forever.
+    pub(super) fn sweep_call(&mut self) {
+        let Some(c) = &self.call else { return };
+        let long = now().saturating_sub(c.since);
+        match c.step {
+            Step::Ringing if long > RING + 5 => self.close_call("Missed call"),
+            Step::Calling(_) if long > RING => {
+                self.tell_peer(Part::End);
+                self.close_call("No answer");
+            }
+            Step::Connecting if long > CONNECT => {
+                self.tell_peer(Part::Failed);
+                self.close_call("The call didn't connect");
+            }
+            _ => {}
+        }
+    }
+
+    /// WebRTC gave up.
+    pub fn call_failed(&mut self) {
+        self.tell_peer(Part::Failed);
+        self.close_call("The call didn't connect");
+    }
+
+    #[cfg(test)]
+    pub(super) fn call_ages(&mut self, secs: u64) {
+        self.call.as_mut().unwrap().since -= secs;
+    }
+}

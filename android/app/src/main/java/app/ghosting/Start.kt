@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cyclone
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Share
@@ -65,6 +66,7 @@ fun StartScreen(s: AppState, activity: FragmentActivity) {
     var pass by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
     var proxy by remember { mutableStateOf("") }
+    var tor by remember { mutableStateOf(false) }
     var network by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(s.startMessage) }
     var busy by remember { mutableStateOf(false) }
@@ -83,7 +85,7 @@ fun StartScreen(s: AppState, activity: FragmentActivity) {
             val p = pass
             val r = bg {
                 if (s.exists) Ghost.unlock(s.path, p, s.listener)
-                else Ghost.create(s.path, p, SERVER, proxy.trim().ifEmpty { null }, "Android · ${Build.MODEL}", link, s.listener)
+                else Ghost.create(s.path, p, SERVER, if (tor) TOR else proxy.trim().ifEmpty { null }, "Android · ${Build.MODEL}", link, s.listener)
             }
             busy = false
             pass = ""
@@ -174,8 +176,9 @@ fun StartScreen(s: AppState, activity: FragmentActivity) {
                 keyboardActions = KeyboardActions(onDone = { go() }),
                 shape = RoundedCornerShape(14.dp),
             )
-            if (network) {
-                Field(proxy, tr("Proxy (Tor or SOCKS5)"), hint = "127.0.0.1:9050") { proxy = it }
+            if (network) SwitchRow(Icons.Filled.Cyclone, tr("Use Tor"), tor, Tile.violet) { tor = it }
+            if (network && !tor) {
+                Field(proxy, tr("SOCKS5 proxy"), hint = "127.0.0.1:1080") { proxy = it }
             }
         }
         error?.let { Text(rustText(it), color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
@@ -187,7 +190,7 @@ fun StartScreen(s: AppState, activity: FragmentActivity) {
         }
         if (canRecover) TextButton({ recovering = true }) { Text(tr("Forgot password? Use recovery phrase")) }
         if (!s.exists) {
-            if (!network) TextButton({ network = true }) { Text(tr("Proxy")) }
+            if (!network) TextButton({ network = true }) { Text(tr("Tor or proxy")) }
             TextButton({ step = Step.WELCOME; error = null }) { Text(tr("Back")) }
         }
         if (!canRecover) Text(

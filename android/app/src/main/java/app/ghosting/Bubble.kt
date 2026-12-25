@@ -199,7 +199,7 @@ fun MessageRow(
     ) {
         if (shift > 1f) {
             val k = (shift / reach).coerceIn(0f, 1f)
-            Box(Modifier.align(Alignment.CenterStart).padding(start = 8.dp).graphicsLayer { alpha = k; scaleX = k; scaleY = k }.size(34.dp).background(Color(0x66303A50), CircleShape), Alignment.Center) {
+            Box(Modifier.align(Alignment.CenterStart).padding(start = 8.dp).graphicsLayer { alpha = k; scaleX = k; scaleY = k }.size(34.dp).background(Color(0x6636393E), CircleShape), Alignment.Center) {
                 Icon(Icons.AutoMirrored.Outlined.Reply, null, Modifier.size(20.dp), tint = Color.White)
             }
         }
@@ -497,7 +497,7 @@ private fun Meta(m: MsgView, color: Color, modifier: Modifier, read: Color = Col
 
 /** The time on top of a picture or the wallpaper. */
 @Composable
-private fun BareMeta(m: MsgView, modifier: Modifier = Modifier) = Meta(m, Color.White, modifier.background(Color(0x73202A3C), CircleShape).padding(horizontal = 8.dp, vertical = 2.dp))
+private fun BareMeta(m: MsgView, modifier: Modifier = Modifier) = Meta(m, Color.White, modifier.background(Color(0x73202327), CircleShape).padding(horizontal = 8.dp, vertical = 2.dp))
 
 @Composable
 private fun FileLine(name: String, sub: String, fg: Color, modifier: Modifier, meta: @Composable () -> Unit, icon: @Composable () -> Unit) = Column(horizontalAlignment = Alignment.End) {
@@ -544,9 +544,9 @@ private fun Visual(s: AppState, chat: String, m: MsgView, onSave: () -> Unit, ta
             val k = minOf(most / b.width, 340f / b.height)
             Image(b.asImageBitmap(), if (film) tr("Video") else tr("Photo"), clip.then(open).size((b.width * k).dp, (b.height * k).dp), contentScale = ContentScale.Crop)
         } ?: Box(clip.then(open).size(if (sticker) 168.dp else 230.dp).background(Color.Black.copy(alpha = 0.12f)))
-        if (film) Box(Modifier.size(54.dp).background(Color(0x99101826), CircleShape), Alignment.Center) { Icon(Icons.Filled.PlayArrow, null, Modifier.size(32.dp), tint = Color.White) }
+        if (film) Box(Modifier.size(54.dp).background(Color(0x99111214), CircleShape), Alignment.Center) { Icon(Icons.Filled.PlayArrow, null, Modifier.size(32.dp), tint = Color.White) }
         if (film) Text(
-            sizeLabel(m.size), Modifier.align(Alignment.TopStart).padding(7.dp).background(Color(0x73202A3C), CircleShape).padding(horizontal = 8.dp, vertical = 2.dp),
+            sizeLabel(m.size), Modifier.align(Alignment.TopStart).padding(7.dp).background(Color(0x73202327), CircleShape).padding(horizontal = 8.dp, vertical = 2.dp),
             color = Color.White, style = MaterialTheme.typography.labelSmall,
         )
     }

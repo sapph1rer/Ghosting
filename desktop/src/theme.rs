@@ -7,9 +7,13 @@ use eframe::egui::{
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// What the chosen look sets for the whole app: the strong colour, the accent by day and by night, then the
-/// text size of messages.
-static DRESS: [AtomicU32; 4] = [AtomicU32::new(0x1B78CC), AtomicU32::new(0x1B78CC), AtomicU32::new(0x8DBBE5), AtomicU32::new(TEXT as u32)];
+/// What the chosen look sets for the whole app: the strong colour by day (also the accent then), the strong colour
+/// and the accent by night, then the text size of messages.
+static DRESS: [AtomicU32; 4] = [AtomicU32::new(CHARCOAL), AtomicU32::new(GHOST), AtomicU32::new(GHOST), AtomicU32::new(TEXT as u32)];
+
+/// The two of the logo: grey is dark by day, and light by night.
+const CHARCOAL: u32 = 0x2B2F35;
+const GHOST: u32 = 0xD2D4D6;
 
 pub const TEXT: i32 = 15;
 pub const CORNER: i32 = 17;
@@ -20,11 +24,6 @@ fn worn(i: usize) -> u32 {
     DRESS[i].load(Ordering::Relaxed)
 }
 
-/// Filled buttons, badges, whatever is chosen. Carries white text.
-pub fn brand() -> Color32 {
-    rgb(worn(0))
-}
-
 pub fn message_size() -> f32 {
     worn(3) as f32
 }
@@ -33,14 +32,14 @@ pub fn message_size() -> f32 {
 pub fn dress(ctx: &egui::Context, look: &Look, text: i32) {
     let (day, night) = (look.skin(false), look.skin(true));
     let n = |c: Color32| u32::from_be_bytes([0, c.r(), c.g(), c.b()]);
-    let new = [n(day.strong), n(day.accent), n(night.accent), text as u32];
+    let new = [n(day.strong), n(night.strong), n(night.accent), text as u32];
     for (at, v) in DRESS.iter().zip(new) {
         at.store(v, Ordering::Relaxed);
     }
     visuals(ctx);
 }
 /// Badge of a muted chat.
-pub const QUIET: Color32 = Color32::from_rgb(0x5B, 0x70, 0x83);
+pub const QUIET: Color32 = Color32::from_rgb(0x6B, 0x70, 0x76);
 pub const GREEN: Color32 = Color32::from_rgb(0x2E, 0x9E, 0x5B);
 pub const WARN: Color32 = Color32::from_rgb(230, 160, 60);
 
@@ -71,6 +70,9 @@ pub struct Pal {
     pub card: Color32,
     /// Incoming bubbles and what floats over the wallpaper
     pub bubble: Color32,
+    /// Filled buttons, badges, whatever is chosen; `on_strong` is for what stands on it.
+    pub strong: Color32,
+    pub on_strong: Color32,
     pub primary: Color32,
     pub on_primary: Color32,
     pub text: Color32,
@@ -86,37 +88,46 @@ const fn rgb(v: u32) -> Color32 {
 pub fn pal(dark: bool) -> Pal {
     if dark {
         Pal {
-            bg: rgb(0x1A232E),
-            low: rgb(0x1A232E),
-            mid: rgb(0x141C25),
-            high: rgb(0x2A3746),
-            page: rgb(0x151D27),
-            card: rgb(0x232E3B),
-            bubble: rgb(0x263240),
+            bg: rgb(0x17191C),
+            low: rgb(0x17191C),
+            mid: rgb(0x0F1012),
+            high: rgb(0x2B2E33),
+            page: rgb(0x111214),
+            card: rgb(0x202327),
+            bubble: rgb(0x26292E),
+            strong: rgb(worn(1)),
+            on_strong: on(rgb(worn(1))),
             primary: rgb(worn(2)),
-            on_primary: rgb(0x05273F),
-            text: rgb(0xF1F4F7),
-            muted: rgb(0x93A1B0),
-            outline: rgb(0x7F8E9E),
+            on_primary: rgb(0x111214),
+            text: rgb(0xF1F2F3),
+            muted: rgb(0x9DA2A8),
+            outline: rgb(0x82878E),
             error: rgb(0xFFB4AB),
         }
     } else {
         Pal {
             bg: rgb(0xFFFFFF),
             low: rgb(0xFFFFFF),
-            mid: rgb(0xE9EEF3),
-            high: rgb(0xE9EEF3),
-            page: rgb(0xF0F3F6),
+            mid: rgb(0xEBECEE),
+            high: rgb(0xEBECEE),
+            page: rgb(0xF2F3F4),
             card: rgb(0xFFFFFF),
             bubble: rgb(0xFFFFFF),
-            primary: rgb(worn(1)),
+            strong: rgb(worn(0)),
+            on_strong: on(rgb(worn(0))),
+            primary: rgb(worn(0)),
             on_primary: rgb(0xFFFFFF),
-            text: rgb(0x14181F),
-            muted: rgb(0x626E7B),
-            outline: rgb(0x7A8694),
+            text: rgb(0x15171A),
+            muted: rgb(0x666A70),
+            outline: rgb(0x7E8288),
             error: rgb(0xBA1A1A),
         }
     }
+}
+
+/// What can be read on this colour.
+pub fn on(c: Color32) -> Color32 {
+    if luminance(c) > 0.3 { rgb(0x111214) } else { Color32::WHITE }
 }
 
 pub fn of(ui: &Ui) -> Pal {
@@ -189,7 +200,7 @@ fn visuals(ctx: &egui::Context) {
         v.faint_bg_color = p.low;
         v.override_text_color = Some(p.text);
         v.weak_text_color = Some(p.muted);
-        v.selection.bg_fill = alpha(brand(), 110);
+        v.selection.bg_fill = alpha(p.strong, 110);
         v.selection.stroke = Stroke::new(1.0, p.primary);
         v.hyperlink_color = p.primary;
         v.popup_shadow = egui::Shadow { offset: [0, 6], blur: 22, spread: 0, color: Color32::from_black_alpha(if dark { 110 } else { 45 }) };
@@ -201,7 +212,7 @@ fn visuals(ctx: &egui::Context) {
         }
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, alpha(p.outline, 50));
         v.widgets.inactive.weak_bg_fill = p.high;
-        v.widgets.inactive.bg_fill = p.high;
+        v.widgets.inactive.bg_fill = mix(p.high, p.text, 0.22);
         v.widgets.inactive.bg_stroke = Stroke::NONE;
         v.widgets.hovered.weak_bg_fill = alpha(p.text, 30);
         v.widgets.hovered.bg_stroke = Stroke::NONE;
@@ -462,7 +473,7 @@ pub fn icon_toggle(ui: &mut Ui, icon: &str, tip: &str, on: bool) -> Response {
     let r = 20.0 - 2.0 * down;
     let chosen = bounce(ui.ctx(), resp.id.with("chosen"), on, 0.32);
     ui.painter().circle_filled(rect.center(), r * (0.8 + 0.2 * hot), alpha(p.text, (24.0 * hot * (1.0 - sel)) as u8));
-    ui.painter().circle_filled(rect.center(), r * (0.7 + 0.3 * chosen), alpha(brand(), (60.0 * sel) as u8));
+    ui.painter().circle_filled(rect.center(), r * (0.7 + 0.3 * chosen), alpha(p.strong, (60.0 * sel) as u8));
     let color = mix(mix(p.muted, p.text, hot), p.primary, sel);
     glyph(ui.painter(), rect.center(), icon, 21.0, (1.0 + 0.06 * hot + 0.08 * chosen) * (1.0 - 0.16 * down), color);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
@@ -487,7 +498,8 @@ fn pill(ui: &mut Ui, text: &str, font: FontId, min: Vec2, color: Color32, fill: 
 }
 
 pub fn primary_button(ui: &mut Ui, text: &str, width: f32) -> Response {
-    pill(ui, text, semibold(14.5), vec2(width, 42.0), Color32::WHITE, brand(), mix(brand(), Color32::WHITE, 0.14))
+    let p = of(ui);
+    pill(ui, text, semibold(14.5), vec2(width, 42.0), p.on_strong, p.strong, mix(p.strong, Color32::WHITE, 0.14))
 }
 
 pub fn pill_button(ui: &mut Ui, text: &str, danger: bool) -> Response {
@@ -598,7 +610,7 @@ pub fn nav_row(ui: &mut Ui, (glyph, tile): (&str, Color32), title: &str, value: 
     let hot = fade(ui.ctx(), resp.id.with("hot"), resp.hovered() || resp.has_focus(), 0.12);
     let sel = fade(ui.ctx(), resp.id.with("on"), on, 0.16);
     ui.painter().rect_filled(rect, 14.0, alpha(p.text, (16.0 * hot * (1.0 - sel)) as u8));
-    ui.painter().rect_filled(rect, 14.0, alpha(brand(), (if ui.visuals().dark_mode { 70.0 } else { 34.0 } * sel) as u8));
+    ui.painter().rect_filled(rect, 14.0, alpha(of(ui).strong, (if ui.visuals().dark_mode { 70.0 } else { 34.0 } * sel) as u8));
     let (at, down) = (mark(ui), fade(ui.ctx(), resp.id.with("down"), resp.is_pointer_button_down_on(), 0.08));
     icon_tile(ui.painter(), rect.left_center() + vec2(26.0, 0.0), glyph, tile);
     shift(ui, at, scaled(rect.left_center() + vec2(26.0, 0.0), 1.0 + 0.07 * hot - 0.14 * down));
@@ -637,7 +649,7 @@ pub fn quick(ui: &mut Ui, glyph: &str, label: &str, on: bool, width: f32) -> Res
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, String)]) {
     let p = of(ui);
     let font = FontId::proportional(14.0);
-    let widths: Vec<f32> = options.iter().map(|(_, l)| ui.painter().layout_no_wrap(l.clone(), font.clone(), p.text).size().x + 28.0).collect();
+    let widths: Vec<f32> = options.iter().map(|(_, l)| ui.painter().layout_no_wrap(l.clone(), font.clone(), p.text).size().x + 18.0).collect();
     let total: f32 = widths.iter().sum::<f32>() + 8.0;
     // Fill the row evenly when there is room, like the phone; keep each label whole when there isn't.
     let extra = ((ui.available_width().min(600.0) - total) / options.len() as f32).max(0.0);
@@ -653,6 +665,9 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
         })
         .collect();
     if let Some(i) = options.iter().position(|(v, _)| *v == *value) {
+        if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<usize>(resp.id), i)) != i {
+            ui.scroll_to_rect(cells[i], None);
+        }
         let move_to = |k: &str, to: f32| glide(ui.ctx(), resp.id.with(k), to, 0.24);
         let thumb = Rect::from_x_y_ranges(move_to("l", cells[i].left() - rect.left()) + rect.left()..=move_to("r", cells[i].right() - rect.left()) + rect.left(), cells[i].y_range());
         ui.painter().rect_filled(thumb, 16.0, mix(p.high, p.primary, 0.22));
@@ -817,7 +832,7 @@ const fn preset(label: &'static str, back: u32, night: u32, mine: u32, mine_nigh
 }
 
 pub const PRESETS: [Preset; 12] = [
-    preset("Classic", 0xD5E4F1, 0x131C26, 0x1B78CC, 0x2B5F92, Pattern::Ghosting),
+    preset("Classic", 0xE2E4E7, 0x0E0F11, CHARCOAL, 0x4A4F56, Pattern::Ghosting),
     preset("Mint", 0xD2EBDD, 0x11201A, 0x1C7C50, 0x27664A, Pattern::Nature),
     preset("Lavender", 0xE3DCF6, 0x1B1828, 0x6A4FD0, 0x54459E, Pattern::Space),
     preset("Rose", 0xF9DDE5, 0x25161C, 0xC23A6B, 0x8E3556, Pattern::Love),
@@ -826,9 +841,9 @@ pub const PRESETS: [Preset; 12] = [
     preset("Ocean", 0xCBE8EE, 0x0F2025, 0x0E7486, 0x1D5F6E, Pattern::Sea),
     preset("Lemon", 0xF6F1C6, 0x21200F, 0x756A0A, 0x5F5920, Pattern::Music),
     preset("Cherry", 0xF7D9D6, 0x251413, 0xBF3B32, 0x8B3631, Pattern::Animals),
-    preset("Midnight", 0xDFE3FA, 0x0D0F1E, 0x3D4FC4, 0x38459B, Pattern::Space),
-    preset("Graphite", 0xE4E6EA, 0x15171B, 0x4A5568, 0x434D5C, Pattern::Games),
-    preset("Plain", 0xFFFFFF, 0x10171F, 0x1B78CC, 0x2B5F92, Pattern::None),
+    preset("Midnight", 0xDFE3FA, 0x0D0F1E, 0x4A5CD0, 0x38459B, Pattern::Space),
+    preset("Blue", 0xD5E4F1, 0x131C26, 0x1B78CC, 0x2B5F92, Pattern::Games),
+    preset("Plain", 0xFFFFFF, 0x111214, CHARCOAL, 0x4A4F56, Pattern::None),
 ];
 
 /// Besides a hue (0 to 359): the theme's own colour, grey (white behind the messages), black.
@@ -875,7 +890,7 @@ pub fn back_of(hue: i32, dark: bool) -> Color32 {
     }
 }
 
-/// The colours a look comes down to. `strong` carries white text, `accent` is for text and icons on the page.
+/// The colours a look comes down to. `on(strong)` can be read on `strong`; `mine` carries white text; `accent` is for text and icons on the page.
 #[derive(Clone, Copy)]
 pub struct Skin {
     pub back: Color32,
@@ -941,14 +956,17 @@ impl Look {
         };
         let back = if self.back != OWN { back_of(self.back, dark) } else { rgb(if dark { own.night } else { own.back }) };
         let theirs = if dark {
-            mix(if self.photo { rgb(0x1A232E) } else { back }, Color32::WHITE, 0.13)
+            mix(if self.photo { rgb(0x17191C) } else { back }, Color32::WHITE, 0.13)
         } else if !self.photo && luminance(back) > 0.93 {
-            rgb(0xE9EEF3)
+            rgb(0xEBECEE)
         } else {
             Color32::WHITE
         };
+        // Dark grey would not be seen on a dark page.
+        let grey = strong.r().abs_diff(strong.b()) < 25 && strong.r().abs_diff(strong.g()) < 25;
+        let strong = if dark && grey { rgb(GHOST) } else { strong };
         let ink = mix(mine, if luminance(back) < 0.2 { Color32::WHITE } else { Color32::BLACK }, 0.35);
-        Skin { back, ink, strong, mine, theirs, accent: if dark { mix(strong, Color32::WHITE, 0.5) } else { strong } }
+        Skin { back, ink, strong, mine, theirs, accent: if dark && !grey { mix(strong, Color32::WHITE, 0.5) } else { strong } }
     }
 }
 
@@ -990,7 +1008,7 @@ pub fn wallpaper(g: &egui::Painter, r: Rect, dark: bool, look: &Look, photo: Opt
 pub fn floating_label(ui: &mut Ui, text: &str) {
     let g = ui.painter().layout_no_wrap(text.into(), semibold(12.5), Color32::WHITE);
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
-    let back = if ui.visuals().dark_mode { alpha(rgb(0x2B3341), 200) } else { alpha(rgb(0x5A6A94), 165) };
+    let back = if ui.visuals().dark_mode { alpha(rgb(0x2B2E33), 200) } else { alpha(rgb(0x5A5E64), 175) };
     ui.painter().rect_filled(Rect::from_center_size(row.center(), g.size() + vec2(24.0, 8.0)), 13.0, back);
     ui.painter().galley(row.center() - g.size() / 2.0, g, Color32::WHITE);
 }
@@ -1144,8 +1162,9 @@ mod tests {
             let looks = (0..PRESETS.len()).map(|preset| Look { preset, ..Default::default() });
             for l in looks.chain((0..=GREY).map(|h| Look { bubble: h, back: h, ..Default::default() })) {
                 let s = l.skin(dark);
-                assert!(contrast(s.mine, Color32::WHITE) >= 4.5 && contrast(s.strong, Color32::WHITE) >= 4.5, "{l:?}");
+                assert!(contrast(s.mine, Color32::WHITE) >= 4.5 && contrast(s.strong, on(s.strong)) >= 4.5, "{l:?}");
                 assert!(contrast(s.theirs, pal(dark).text) >= 7.0, "{l:?}");
+                assert!(contrast(s.accent, pal(dark).card) >= 4.5 && (l.bubble != OWN || contrast(s.strong, pal(dark).card) >= 2.4), "{l:?} {dark}");
             }
         }
     }

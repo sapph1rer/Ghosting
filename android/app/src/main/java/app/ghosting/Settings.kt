@@ -1,13 +1,13 @@
 package app.ghosting
 
-import androidx.compose.material.icons.filled.Wallpaper
-import androidx.compose.material.icons.filled.Keyboard
-import androidx.compose.material.icons.filled.AccountCircle
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -40,12 +40,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Cyclone
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Dns
@@ -54,17 +57,19 @@ import androidx.compose.material.icons.filled.Emergency
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhonelinkLock
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.ScreenshotMonitor
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PhotoCamera
@@ -78,6 +83,7 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -86,7 +92,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -108,10 +116,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.unifiedpush.android.connector.UnifiedPush
 import uniffi.ghosting_ffi.qr
 import uniffi.ghosting_ffi.shortId
+import uniffi.ghosting_ffi.torProgress
 
 /** A card of rows, with a short title above and at most one line below. */
 @Composable
@@ -200,7 +211,10 @@ fun SettingsScreen(s: AppState) {
             SettingRow(Icons.Filled.Palette, tr("Appearance"), tr(s.theme.label), Tile.violet) { s.screen = Screen.Appearance }
             SettingRow(Icons.Filled.Dns, tr("Connection"), tr(if (s.online) "Connected" else "Connecting…"), Tile.grey) { s.screen = Screen.Network }
         }
-        Section { UpdateRow(s) }
+        Section {
+            UpdateRow(s)
+            SettingRow(Icons.Filled.BugReport, tr("Report a problem"), tile = Tile.orange) { s.screen = Screen.Report }
+        }
         Text("Ghosting ${BuildConfig.VERSION_NAME}", Modifier.fillMaxWidth().padding(vertical = 8.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (qr) MyQrSheet(s) { qr = false }
@@ -218,9 +232,9 @@ fun MyQrSheet(s: AppState, onClose: () -> Unit) {
                 Modifier.background(strongColor, RoundedCornerShape(28.dp)).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Text(s.ghost?.profileName()?.ifBlank { null } ?: tr("My ID"), color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(s.ghost?.profileName()?.ifBlank { null } ?: tr("My ID"), color = onStrong, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 QrImage(remember(me) { s.ghost?.contactCode() ?: me }, 220.dp)
-                Text(me, Modifier.widthIn(max = 248.dp), color = Color.White, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+                Text(me, Modifier.widthIn(max = 248.dp), color = onStrong, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 FilledTonalButton({ s.copy(me); s.toast = tr("ID copied"); onClose() }, Modifier.weight(1f).height(50.dp)) { Icon(Icons.Outlined.ContentCopy, null); Text("  " + tr("Copy")) }
@@ -549,18 +563,52 @@ private fun ThemeCard(mode: ThemeMode, on: Boolean, modifier: Modifier, onClick:
     }
 }
 
+/** Where reports of problems go. */
+private const val SUPPORT = "orion_you34@proton.me"
+
+@Composable
+fun ReportScreen(s: AppState) {
+    val g = s.ghost ?: return
+    val ctx = LocalContext.current
+    var text by remember { mutableStateOf(g.report("Ghosting ${BuildConfig.VERSION_NAME}, Android ${Build.VERSION.RELEASE}, ${Build.MODEL}")) }
+    Page(tr("Report a problem"), s) {
+        Section(note = tr("Only what you see here is sent, and only when you send it.")) {
+            Box(Modifier.padding(16.dp)) {
+                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text(tr("What went wrong?")) }, minLines = 10, shape = RoundedCornerShape(14.dp))
+            }
+        }
+        BigButton(tr("Write an email")) {
+            val mail = Intent(Intent.ACTION_SENDTO, "mailto:$SUPPORT?subject=Ghosting&body=${Uri.encode(text)}".toUri())
+            runCatching { ctx.startActivity(mail) }.onFailure { s.toast = tr("No mail app found. Copy it instead.") }
+        }
+        TextButton({ SecureClipboard.copy(ctx, "$SUPPORT\n\n$text", 60); s.toast = tr("Copied") }, Modifier.fillMaxWidth()) { Text(tr("Copy")) }
+        Text(SUPPORT, Modifier.fillMaxWidth(), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 @Composable
 fun NetworkScreen(s: AppState) {
     val g = s.ghost ?: return
-    var proxy by remember { mutableStateOf(g.proxy()) }
+    val tor = remember(s.tick, s.online) { g.proxy() } == TOR
+    var proxy by remember(tor) { mutableStateOf(if (tor) "" else g.proxy()) }
+    var ready by remember { mutableIntStateOf(0) }
+    if (tor && !s.online) LaunchedEffect(Unit) { while (true) { ready = torProgress()?.toInt() ?: 0; delay(400) } }
     Page(tr("Connection"), s) {
         Section {
             SettingRow(if (s.online) Icons.Filled.CloudDone else Icons.Filled.CloudSync, tr(if (s.online) "Connected" else "Connecting…"), tile = if (s.online) Tile.green else Tile.orange)
         }
-        Section(tr("Proxy"), tr("Tor or SOCKS5. Hides your IP address; if it's down, nothing is sent.")) {
-            Box(Modifier.padding(16.dp)) { Field(proxy, "host:port", hint = "127.0.0.1:9050") { proxy = it } }
+        Section(note = tr("Hides your IP address from everyone, us included. Messages take a little longer.")) {
+            val state = if (!tor) null else if (s.online) tr("Connected through Tor") else "${tr("Connecting to Tor…")} $ready%"
+            SwitchRow(Icons.Filled.Cyclone, tr("Use Tor"), tor, Tile.violet, sub = state) { on -> s.act { it.setNetwork(SERVER, if (on) TOR else "") } }
         }
-        BigButton(tr("Save"), proxy != g.proxy()) { s.toast = null; s.act { it.setNetwork(SERVER, proxy) }; if (s.toast == null) s.toast = tr("Saved") }
+        AnimatedVisibility(!tor) {
+            Column {
+                Section(tr("Proxy"), tr("SOCKS5. If it's down, nothing is sent.")) {
+                    Box(Modifier.padding(16.dp)) { Field(proxy, "host:port", hint = "127.0.0.1:1080") { proxy = it } }
+                }
+                BigButton(tr("Save"), proxy != g.proxy()) { s.toast = null; s.act { it.setNetwork(SERVER, proxy) }; if (s.toast == null) s.toast = tr("Saved") }
+            }
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Only to reach the relay; everything sent is end-to-end ciphertext. -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -9,6 +10,13 @@
     <!-- Only while a voice message or a video is being recorded. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <!-- Calls: loudspeaker or ear, ringing on the lock screen, and going on when the app is left. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" tools:node="remove" />
     <!-- Lets Ghosting hide other apps' overlays while it is on screen (tapjacking). -->
     <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -23,6 +31,7 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
+        android:name=".App"
         android:label="Ghosting"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
@@ -50,6 +59,8 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps the encrypted chat connection open without a push service" />
         </service>
+        <service android:name=".CallService" android:exported="false" android:foregroundServiceType="microphone|camera" />
+        <receiver android:name=".HangUp" android:exported="false" />
         <receiver android:name=".Installed" android:exported="false" />
         <receiver android:name=".Boot" android:exported="false">
             <intent-filter>

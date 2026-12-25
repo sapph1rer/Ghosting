@@ -27,10 +27,12 @@ for p in sorted(seen.values(), key=lambda p: (p["name"], p["version"])):
 
 with open(sys.argv[1], "w", encoding="utf-8", newline="\n") as out:
     out.write("Ghosting is built with the work of others. Thank you.\n\n")
-    out.write("Android app: AndroidX and Jetpack Compose, Kotlin, UnifiedPush connector (Apache-2.0); JNA (Apache-2.0 or LGPL-2.1-or-later)\n")
+    out.write("Android app: AndroidX and Jetpack Compose, Kotlin, UnifiedPush connector (Apache-2.0); WebRTC by the webrtc-sdk project (BSD-3-Clause, MIT); JNA (Apache-2.0 or LGPL-2.1-or-later)\n")
     out.write("Font: Mitr (SIL Open Font License 1.1). Word list: EFF (CC BY 3.0). Icons: Phosphor (MIT).\n")
     for text, names in texts.items():
         out.write("\n" + "=" * 78 + "\n" + "\n".join(names) + "\n\n" + (text or "The package has no licence file; the licence is the one named above.") + "\n")
+    # Inside both apps, with everything it is itself built from.
+    out.write("\n" + "=" * 78 + "\nlibwebrtc\n\n" + (root / "tools/webrtc/LICENSE.md").read_text("utf-8", "replace") + "\n")
 if "--summary" in sys.argv:
     for l, n in collections.Counter(p["license"] for p in seen.values()).most_common():
         print(n, l)

@@ -1,0 +1,160 @@
+# Security Whitepaper
+
+How Ghosting protects what you say, which keys it uses and where they live, what it defends against, and where its limits are.
+
+- Describes: Ghosting 0.6.0
+- Source: [github.com/sapph1rer/Ghosting](https://github.com/sapph1rer/Ghosting)
+- For reviewers, with file names and open questions: [docs/AUDIT.md](https://github.com/sapph1rer/Ghosting/blob/main/docs/AUDIT.md)
+
+> Nobody outside the project has reviewed Ghosting yet. This paper says how it is built. It is not proof that it was built without mistakes.
+
+## 1. In short
+
+- Messages, files, calls, profiles, group names and stories are encrypted on your device and decrypted only on the devices they are meant for.
+- Your ID **is** a public key. There is no phone number, e-mail address or user name, and no directory that could hand out a wrong key for it.
+- The server is a letter box. It stores sealed envelopes until they are picked up, 14 days at most. It isn't told who sent them.
+- We use published protocols and well-known libraries. We designed no cipher and no handshake of our own.
+
+## 2. Architecture
+
+| Part | What it does | What it can read |
+|---|---|---|
+| The app (Windows, Android) | Holds all keys. Encrypts, decrypts, stores | Everything of yours, while unlocked |
+| The relay (`wss://ghostrelay.link`) | Passes sealed envelopes on. Stores public keys, signed lists of devices and encrypted files | Nothing inside them |
+| The call server (coturn, same machine) | Passes sound and picture on while a call lasts | Nothing inside them |
+| The website | Plain files: these pages, the downloads and a signed note about the newest version | Nothing about you |
+
+Both apps share one engine written in Rust. It holds all the cryptography, so a phone and a PC behave the same. The screens on top of it are separate: Rust on Windows, Kotlin on Android.
+
+A message travels like this:
+
+```
+your device                        relay                        their device
+encrypt for each device   ->   sealed envelope   ->   open, check the sender,
+seal in an envelope            (14 days at most)      decrypt, confirm
+```
+
+## 3. Key management
+
+### 3.1 The keys
+
+| Key | Kind | Where it lives | What it is for |
+|---|---|---|---|
+| Account key | Ed25519 | Your main device only | Its public half is your ID. Signs the list of your devices |
+| Device key | Ed25519 | Each device | Its public half is the device's ID. Signs the keys below |
+| Session identity | Curve25519 | Each device | Signal's PQXDH handshake |
+| Prekeys | Curve25519 and Kyber1024 | Each device; public halves on the relay | Let others write to you while you are offline. 20 one-time bundles, and a last resort renewed every 15 days |
+| Envelope key | X-Wing (X25519 and ML-KEM-768) | Each device | The outer layer that hides the sender |
+| Session keys | Triple Ratchet | Both ends | New for every message, then deleted |
+| Group key | Megolm | Each sending device | Renewed after 100 messages, and whenever members or devices change |
+| File key | AES-256-GCM | Inside the message | A new one for each file |
+| Call key | 32 random bytes | Inside the call's first message | A new one for each call |
+| Data key | AES-256-GCM | In memory while the app is unlocked | Everything stored on the device |
+| Update key | Ed25519 | The developer's computer, under a password | Signs new versions and the checksums |
+
+### 3.2 How a key is tied to a person
+
+There is one chain, and every step in it is a signature that your friend's app checks:
+
+1. You give your friend your ID, as a QR code or as text. That is your account's public key.
+2. The account key signs the list of your devices. The list has a version number, and an app refuses a list older than one it has seen.
+3. Each device key signs that device's session, prekey and envelope keys.
+
+The relay stores the results and can hide or delay them. It can't change them or add a device without a signature it cannot make.
+
+What is left to check is step 1: did the ID really come from your friend? That is what [Verify identity](/en/verify/) is for.
+
+### 3.3 On your device
+
+- The profile is one file, encrypted as a whole with AES-256-GCM. Attachments stay encrypted in a folder beside it.
+- Your password goes through Argon2id (64 MiB, 3 passes) and unlocks the data key.
+- An optional recovery phrase of 12 random words (155 bits) unlocks it too.
+- Quick unlock wraps the data key with Android Keystore or Windows Hello.
+- An optional emergency password erases the profile when it is typed instead of yours. The file doesn't show whether one is set.
+- If you turn the app lock off, the data key is wrapped only by Android Keystore or Windows (DPAPI). Then anybody who can use the device or your Windows account can read your chats.
+
+### 3.4 Several devices, loss and removal
+
+- Each linked device has its own keys. Private keys are never copied from one to another.
+- The main device can remove any other. That device's name leaves the signed list, group keys are renewed, and it erases itself when it is next online.
+- The account key exists on the main device and in a backup you make yourself, encrypted with the recovery phrase. If both are lost, devices can't be managed any more. There is no way to change an account key.
+
+## 4. Protocol
+
+### 4.1 One-to-one messages
+
+1. Your app asks the relay for your friend's signed list of devices and checks it against the ID you know.
+2. For a device it has no session with yet, it fetches a prekey bundle and checks the signature.
+3. It encrypts the message for each device with Signal's `libsignal-protocol`: **PQXDH** to begin (Curve25519 and Kyber1024), then the **Triple Ratchet** (Double Ratchet and the post-quantum SPQR).
+4. The result and the sender's device ID are padded to at least 4 KiB, then to the next power of two, and sealed with **HPKE** (RFC 9180; X-Wing, HKDF-SHA256, ChaCha20-Poly1305) for the receiving device.
+5. The envelope is sent without logging in. The relay learns only which device it is for.
+6. The receiver opens the envelope, checks that the sending device is in the sender's signed list, decrypts, and only then trusts the name on it.
+
+This gives **forward secrecy** (a key stolen today doesn't open earlier messages) and **healing** (a session recovers after an attacker has lost access).
+
+### 4.2 Groups
+
+A group message is encrypted once with **Megolm** and sent to every device. The Megolm key itself travels over the one-to-one sessions, and that is also what proves who sent it. A new member can't read what was said before, and a removed one can't read what follows. Who is a member is decided by the owner and admins on their devices; the relay doesn't know that groups exist.
+
+### 4.3 Files, photos and voice messages
+
+Each file gets a random AES-256-GCM key. The encrypted file is padded (Padmé, at least 64 KiB), cut into pieces and left at the relay under random names. Only the message holds the key and says which pieces belong together. Place, camera and author are removed from common picture, video, sound and document formats before sending.
+
+### 4.4 Calls
+
+- One to one, WebRTC with DTLS-SRTP. Each frame of sound and picture is encrypted once more with AES-GCM under the call key.
+- Offer and answer are ordinary encrypted messages, so nobody can put themselves in the middle of the call's own handshake.
+- Sound and picture always go through our server, so neither side learns the other's IP address.
+- Sound has a constant bit rate, because the size of packets can otherwise give away words.
+- Calls are refused while Tor or a proxy is on, instead of going around it.
+
+### 4.5 Connection
+
+TLS 1.3 with a post-quantum key exchange (X25519MLKEM768) where offered. Tor is built in (Arti) and turned on with one switch. If the proxy or Tor fails, nothing is sent at all.
+
+### 4.6 Older versions
+
+With a 0.5.x app, messages use Olm (3DH and Double Ratchet) inside the same post-quantum envelope. Once a device has used the newer protocol with you, your app never goes back to the older one with it.
+
+### 4.7 Updates
+
+The app reads a small note from our website about the newest version. It installs a file only if its version, size and SHA-256 are in a note signed with the update key. That key isn't on the server. [Releases](/en/releases/) explains how to check a download yourself.
+
+## 5. Threat model
+
+| Who | Can't | Still can |
+|---|---|---|
+| The relay's operator, or someone who breaks into it | Read messages, names or files; learn from an envelope who sent it; add a device to your account; change a key unnoticed; publish a false update | See IP addresses, times and padded sizes; see which devices belong to one account; delay or drop messages |
+| Someone listening on the network | Read anything, or see whom you write to | See that your address uses Ghosting, when and how much |
+| Someone who records today, for a quantum computer later | Open messages between two 0.6.0 devices | Impersonate you once they *have* such a computer: signatures are classical (Ed25519) |
+| Someone who swaps an ID on its way to you | Stay hidden once you compare safety numbers | Fool you until then |
+| Someone who holds your locked device | Read it without your password, phrase or fingerprint | Try passwords, slowly. So choose a long one |
+| Somebody you chat with | See your IP address; ring you before you accept them | Keep, copy or photograph what you send; use a changed app that ignores timers and deletion |
+
+**Not covered:** a device with malware on it, a dishonest keyboard, somebody watching your screen, somebody able to watch the whole network at once, and a flood bigger than the server's line.
+
+## 6. What we know is not perfect
+
+1. No outside review yet.
+2. During a call our server sees both IP addresses at the same time. It could tell which address talks to which, but not what is said. It writes nothing down.
+3. The envelope key stays the same for as long as a device exists. Whoever takes it from an unlocked device can tell who sent envelopes recorded earlier. The messages inside stay closed.
+4. While 0.5.x is supported, a hostile relay can hide the newer keys at the *first* contact and so force the older protocol. The envelope is post-quantum all the same.
+5. Read receipts and "typing" are always on in one-to-one chats between people who accepted each other.
+6. The relay can tell a receipt or a "typing" signal from a message, so that it doesn't wake sleeping phones for them. It can't tell what they are about.
+7. The Windows installer has no code-signing certificate yet. Builds aren't reproducible bit by bit yet; [Releases](/en/releases/) lists what each one was made with.
+
+## 7. Libraries
+
+| For | Library |
+|---|---|
+| One-to-one sessions | libsignal-protocol 0.99.4 (Signal) |
+| Groups, and 0.5.x peers | vodozemac 0.12 (Matrix) |
+| Envelopes | hpke 0.15 |
+| Encryption at rest, files | aes-gcm, argon2 (RustCrypto) |
+| TLS | rustls 0.23 |
+| Tor | Arti 0.49 (The Tor Project) |
+| Calls | WebRTC (Google; built by LiveKit for Windows and webrtc-sdk for Android), coturn on the server |
+
+## 8. Found something?
+
+Please write to [orion_you34@proton.me](mailto:orion_you34@proton.me) before you publish it. Say what you found and how to repeat it. We answer as soon as we can, tell you when it is fixed, and name you in the changelog if you like. We won't take legal action against anyone who looks for problems in good faith, on their own accounts and devices, without harming others or slowing the service down.

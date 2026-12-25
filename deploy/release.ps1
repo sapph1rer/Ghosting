@@ -1,4 +1,5 @@
-# Builds, signs and lays out a release: target\dist\ holds the installer, the APK, update.json and the checksums.
+# Builds, signs and lays out a release: target\dist\ holds the installer, the APK, update.json, what it was built with, and
+# the signed checksums. The small ones are also copied to releases\VERSION\, to be committed.
 #   .\deploy\release.ps1        asks once for the password of your signing keys (both live in %USERPROFILE%\.ghosting)
 # Nothing is published here; that is deploy\publish.ps1.
 $root = Split-Path $PSScriptRoot
@@ -10,6 +11,11 @@ foreach ($f in $iscc, "$keys\ghosting-release.jks") { if (-not (Test-Path $f)) {
 
 $version = (Select-String -Path "$root\desktop\Cargo.toml" -Pattern '^version = "([\d.]+)"').Matches[0].Groups[1].Value
 if (-not (Select-String -Path "$root\android\app\build.gradle.kts" -SimpleMatch "versionName = `"$version`"" -Quiet)) { throw "The phone app isn't at $version." }
+
+# What is published has to be what the source says.
+if (git -C $root status --porcelain) { throw 'Commit your changes first: the release names the commit it was built from.' }
+$commit = git -C $root rev-parse HEAD
+if (-not (Select-String -Path "$root\CHANGELOG.md" -SimpleMatch "## $version " -Quiet)) { throw "CHANGELOG.md says nothing about $version." }
 
 # A debug build: a release build of the engine needs the public key that this tool makes.
 cargo build --manifest-path "$root\Cargo.toml" -p engine --example sign
@@ -32,11 +38,13 @@ if (Test-Path $dist) { Rename-Item $dist "dist-old-$(Get-Date -Format yyyyMMdd-H
 New-Item -ItemType Directory $dist | Out-Null
 
 # The names of this computer's folders don't belong in a public program.
-$env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=home --remap-path-prefix=$root=ghosting"
+# (This replaces the flags in .cargo\config.toml, so theirs is here too.)
+$env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$env:USERPROFILE=home --remap-path-prefix=$root=ghosting"
 $env:CFLAGS_x86_64_pc_windows_msvc = "/d1trimfile:$env:USERPROFILE\" # the same for the parts written in C
+$env:CXXFLAGS_x86_64_pc_windows_msvc = $env:CFLAGS_x86_64_pc_windows_msvc
 cargo build --release --manifest-path "$root\Cargo.toml" --target-dir "$root\target" -p ghosting
 $failed = $LASTEXITCODE
-Remove-Item Env:RUSTFLAGS, Env:CFLAGS_x86_64_pc_windows_msvc
+Remove-Item Env:RUSTFLAGS, Env:CFLAGS_x86_64_pc_windows_msvc, Env:CXXFLAGS_x86_64_pc_windows_msvc
 if ($failed) { throw 'The Windows build failed.' }
 python -X utf8 "$PSScriptRoot\licenses.py" "$dist\third-party.txt"
 if ($LASTEXITCODE) { throw 'The list of licences failed.' }
@@ -54,7 +62,21 @@ foreach ($f in "$root\target\release\ghosting.exe", "$root\target\aarch64-linux-
     }
 }
 Invoke-WithPassword { & $sign note "$keys\update.key" $version $dist "windows=Ghosting-$version-windows-x64-setup.exe" "android=Ghosting-$version-android.apk" }
-$sums = Get-ChildItem $dist -Include *.exe, *.apk -Recurse | ForEach-Object { "$((Get-FileHash $_).Hash.ToLower())  $($_.Name)`n" }
+python -X utf8 "$PSScriptRoot\build_info.py" $version $commit $dist "$dist\build.json"
+if ($LASTEXITCODE) { throw 'Writing down the build details failed.' }
+$sums = Get-ChildItem $dist -Include *.exe, *.apk, build.json -Recurse | ForEach-Object { "$((Get-FileHash $_).Hash.ToLower())  $($_.Name)`n" }
 [IO.File]::WriteAllText("$dist\SHA256SUMS.txt", -join $sums) # sha256sum wants plain line ends
-Write-Host "`nReady: $dist"
+$kept = "$root\releases\$version"
+New-Item -ItemType Directory -Force $kept | Out-Null
+Copy-Item "$dist\SHA256SUMS.txt", "$dist\build.json", "$dist\update.json" $kept -Force
+Remove-Item "$kept\SHA256SUMS.txt.sig" -ErrorAction SilentlyContinue # of an earlier try
+# Every version that has no signature yet, so this also covers the ones from before there were any.
+$unsigned = @(Get-ChildItem "$root\releases\*\SHA256SUMS.txt" | Where-Object { -not (Test-Path "$_.sig") } | ForEach-Object FullName)
+Invoke-WithPassword { & $sign file "$keys\update.key" @unsigned }
+foreach ($f in $unsigned) {
+    cmd /c "ssh-keygen -Y verify -f `"$root\releases\ghosting-signers.txt`" -I ghosting -n file -s `"$f.sig`" < `"$f`""
+    if ($LASTEXITCODE) { throw "The signature of $f is wrong." }
+}
+Copy-Item "$kept\SHA256SUMS.txt.sig" $dist
+Write-Host "`nReady: $dist`nNow commit releases\$version."
 Get-ChildItem $dist | Format-Table Name, Length

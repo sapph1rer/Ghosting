@@ -10,6 +10,10 @@ Environment=GHOSTING_DB=/var/lib/ghosting/relay.db
 Environment=GHOSTING_MAX_GB=5
 Environment=GHOSTING_BEHIND_PROXY=1
 Environment=GHOSTING_PUSH=https://push.ghostrelay.link
+# Calls: where they go through, and the secret that relay and TURN server share.
+Environment=GHOSTING_TURN=turn:ghostrelay.link:3478?transport=udp,turn:ghostrelay.link:3478?transport=tcp
+LoadCredential=turn:/etc/ghosting-turn.secret
+Environment=GHOSTING_TURN_SECRET_FILE=%d/turn
 Restart=always
 # One connection per online device; the default of 1024 would turn people away.
 LimitNOFILE=65536

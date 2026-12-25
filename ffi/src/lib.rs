@@ -1,5 +1,5 @@
 //! UniFFI bridge for the Android app. All crypto stays in `engine`; Kotlin only draws.
-use engine::chat::{self, Core, FileState, MsgBody, State};
+use engine::chat::{self, Core, FileState, MsgBody, State, Step};
 use engine::client::{pack, Client, Reader};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -48,6 +48,7 @@ pub struct ChatView {
     pub photo: Option<String>,
     pub pinned: bool,
     pub muted: bool,
+    pub archived: bool,
     /// Groups: I left or was removed.
     pub left: bool,
     /// The owner; `admins` are the others who may change the group.
@@ -73,6 +74,34 @@ pub struct PersonView {
     pub photo: Option<String>,
 }
 
+/// One person's stories of the last day, the oldest first. `Read` = I have seen it.
+#[derive(uniffi::Record)]
+pub struct StoriesView {
+    pub who: PersonView,
+    pub mine: bool,
+    pub items: Vec<MsgView>,
+}
+
+/// Someone who looked at a story of mine, and what they thought of it.
+#[derive(uniffi::Record)]
+pub struct ViewerView {
+    pub who: PersonView,
+    pub emoji: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct FolderView {
+    pub name: String,
+    pub chats: Vec<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct LaterView {
+    pub id: String,
+    pub at: u64,
+    pub text: String,
+}
+
 #[derive(uniffi::Record)]
 pub struct ReactionView {
     pub emoji: String,
@@ -90,6 +119,41 @@ pub struct HitView {
 }
 
 /// A clock, one tick, two ticks, or two coloured ones; and whether a file is here yet.
+#[derive(uniffi::Enum)]
+pub enum CallStep {
+    /// Someone calls me.
+    Ringing,
+    Calling,
+    /// It rings there.
+    There,
+    Connecting,
+    Live,
+}
+
+#[derive(uniffi::Record)]
+pub struct CallView {
+    pub id: String,
+    pub peer: String,
+    pub name: String,
+    pub photo: Option<String>,
+    pub out: bool,
+    pub video: bool,
+    pub step: CallStep,
+    /// When it became live.
+    pub since: u64,
+    pub their_camera: bool,
+}
+
+/// For WebRTC: the way through our server, the key for sound and picture, and their half when I'm the one who answers.
+#[derive(uniffi::Record)]
+pub struct CallSetupView {
+    pub urls: Vec<String>,
+    pub user: String,
+    pub pass: String,
+    pub key: Vec<u8>,
+    pub offer: Option<String>,
+}
+
 #[derive(uniffi::Enum)]
 pub enum MsgState {
     Sending,
@@ -199,6 +263,74 @@ fn msg_state(s: State) -> MsgState {
     }
 }
 
+fn view(core: &Core, m: &chat::Msg) -> MsgView {
+    let (kind, text, marks) = describe(core, m);
+    let poll = match &m.body {
+        MsgBody::Poll(p) => Some(PollView {
+            options: p
+                .options
+                .iter()
+                .enumerate()
+                .map(|(i, o)| {
+                    let who: Vec<&String> = p.votes.iter().filter(|(_, v)| v.contains(&(i as u8))).map(|(a, _)| a).collect();
+                    PollOption { text: o.clone(), votes: who.len() as u32, mine: who.iter().any(|a| Some(*a) == core.me.as_ref()), names: who.iter().map(|a| core.name_of(a)).collect() }
+                })
+                .collect(),
+            multi: p.multi,
+            closed: p.closed,
+            voters: p.votes.values().filter(|v| !v.is_empty()).count() as u32,
+        }),
+        _ => None,
+    };
+    let mut reactions: Vec<ReactionView> = vec![];
+    for (from, e) in &m.reactions {
+        let mine = Some(from) == core.me.as_ref();
+        match reactions.iter_mut().find(|r| r.emoji == *e) {
+            Some(r) => (r.count, r.mine) = (r.count + 1, r.mine || mine),
+            None => reactions.push(ReactionView { emoji: e.clone(), count: 1, mine }),
+        }
+    }
+    MsgView {
+        id: m.id.clone(),
+        reply: m.reply.clone(),
+        reactions,
+        mine: m.mine,
+        sender: m.sender.clone(),
+        sender_name: core.name_of(&m.sender),
+        ts: m.ts,
+        expires: m.expires,
+        kind,
+        text,
+        marks,
+        poll,
+        size: m.body.size(),
+        looks: m.body.looks().0,
+        looked: m.body.looks().1,
+        file: m.body.parts().first().map_or(String::new(), |f| f.id.clone()),
+        file_state: match m.body.file_state() {
+            FileState::Ready => FileView::Ready,
+            FileState::Waiting => FileView::Waiting,
+            FileState::Offered => FileView::Offered,
+            FileState::Lost => FileView::Lost,
+        },
+        progress: m.body.progress(),
+        state: msg_state(m.state),
+        edited: m.edited,
+    }
+}
+
+fn read_fd(fd: i32) -> R<Vec<u8>> {
+    use std::io::Read;
+    let mut data = vec![];
+    // One byte more than allowed is enough to be refused.
+    take_fd(fd)?.take(chat::MAX_FILE as u64 + 1).read_to_end(&mut data).map_err(|_| "Couldn't read the file".to_string())?;
+    Ok(data)
+}
+
+fn person(core: &Core, id: &str) -> PersonView {
+    PersonView { name: core.title(id), photo: core.photo_tag(id).map(Into::into), id: id.into() }
+}
+
 /// The kind of a message and the words that stand for it.
 fn describe(core: &Core, m: &chat::Msg) -> (MsgKind, String, Vec<MarkView>) {
     let plain = |k, t: &str| (k, t.to_string(), vec![]);
@@ -241,6 +373,12 @@ pub fn safety_number(a: String, b: String) -> String {
     chat::safety_number(&a, &b)
 }
 
+/// `said`: the safety number, public key or QR code the other person showed.
+#[uniffi::export]
+pub fn same_identity(me: String, them: String, said: String) -> bool {
+    chat::same_identity(&me, &them, &said)
+}
+
 #[uniffi::export]
 pub fn ttl_label(ttl: Option<u64>) -> String {
     chat::ttl_label(ttl)
@@ -273,6 +411,18 @@ pub fn decode_qr(width: u32, height: u32, row_stride: u32, luma: Vec<u8>) -> Opt
 #[uniffi::export]
 pub fn wake_endpoint(token: String) -> String {
     engine::net::wake_endpoint(&token)
+}
+
+/// Where the app's own Tor keeps its files. Call it first of all. The proxy "tor" then means: through it.
+#[uniffi::export]
+pub fn tor_home(dir: String) {
+    engine::tor::home(PathBuf::from(dir));
+}
+
+/// 0 to 100: how ready Tor is; None = not running.
+#[uniffi::export]
+pub fn tor_progress() -> Option<u8> {
+    engine::tor::progress()
 }
 
 /// A newer version of the app, as signed by its developer.
@@ -539,7 +689,11 @@ impl Ghost {
     }
 
     pub fn take_notice(&self) -> Option<String> {
-        self.c().core.notice.take()
+        self.c().core.take_notice()
+    }
+
+    pub fn report(&self, app: String) -> String {
+        self.c().report(&app)
     }
 
     pub fn server(&self) -> String {
@@ -605,6 +759,7 @@ impl Ghost {
                     photo: core.photo_tag(id).map(Into::into),
                     pinned: ch.pinned,
                     muted: ch.muted,
+                    archived: ch.archived,
                     left: ch.left,
                     admin: ch.admin.clone(),
                     admins: ch.admins.iter().cloned().collect(),
@@ -624,64 +779,7 @@ impl Ghost {
     pub fn messages(&self, chat: String) -> Vec<MsgView> {
         let c = self.c();
         let Some(ch) = c.core.chats.get(&chat) else { return vec![] };
-        ch.msgs
-            .iter()
-            .map(|m| {
-                let (kind, text, marks) = describe(&c.core, m);
-                let poll = match &m.body {
-                    MsgBody::Poll(p) => Some(PollView {
-                        options: p
-                            .options
-                            .iter()
-                            .enumerate()
-                            .map(|(i, o)| {
-                                let who: Vec<&String> = p.votes.iter().filter(|(_, v)| v.contains(&(i as u8))).map(|(a, _)| a).collect();
-                                PollOption { text: o.clone(), votes: who.len() as u32, mine: who.iter().any(|a| Some(*a) == c.core.me.as_ref()), names: who.iter().map(|a| c.core.name_of(a)).collect() }
-                            })
-                            .collect(),
-                        multi: p.multi,
-                        closed: p.closed,
-                        voters: p.votes.values().filter(|v| !v.is_empty()).count() as u32,
-                    }),
-                    _ => None,
-                };
-                let mut reactions: Vec<ReactionView> = vec![];
-                for (from, e) in &m.reactions {
-                    let mine = Some(from) == c.core.me.as_ref();
-                    match reactions.iter_mut().find(|r| r.emoji == *e) {
-                        Some(r) => (r.count, r.mine) = (r.count + 1, r.mine || mine),
-                        None => reactions.push(ReactionView { emoji: e.clone(), count: 1, mine }),
-                    }
-                }
-                MsgView {
-                    id: m.id.clone(),
-                    reply: m.reply.clone(),
-                    reactions,
-                    mine: m.mine,
-                    sender: m.sender.clone(),
-                    sender_name: c.core.name_of(&m.sender),
-                    ts: m.ts,
-                    expires: m.expires,
-                    kind,
-                    text,
-                    marks,
-                    poll,
-                    size: m.body.size(),
-                    looks: m.body.looks().0,
-                    looked: m.body.looks().1,
-                    file: m.body.parts().first().map_or(String::new(), |f| f.id.clone()),
-                    file_state: match m.body.file_state() {
-                        FileState::Ready => FileView::Ready,
-                        FileState::Waiting => FileView::Waiting,
-                        FileState::Offered => FileView::Offered,
-                        FileState::Lost => FileView::Lost,
-                    },
-                    progress: m.body.progress(),
-                    state: msg_state(m.state),
-                    edited: m.edited,
-                }
-            })
-            .collect()
+        ch.msgs.iter().map(|m| view(&c.core, m)).collect()
     }
 
     pub fn file_data(&self, chat: String, msg: String) -> R<Vec<u8>> {
@@ -740,11 +838,147 @@ impl Ghost {
 
     pub fn blocked(&self) -> Vec<PersonView> {
         let c = self.c();
-        c.core.v2.blocked.iter().map(|id| PersonView { name: c.core.title(id), photo: c.core.photo_tag(id).map(Into::into), id: id.clone() }).collect()
+        c.core.v2.blocked.iter().map(|id| person(&c.core, id)).collect()
     }
 
     pub fn set_pinned(&self, chat: String, on: bool) {
         self.c().core.set_pinned(&chat, on)
+    }
+
+    pub fn set_archived(&self, chat: String, on: bool) {
+        self.c().core.set_archived(&chat, on)
+    }
+
+    pub fn folders(&self) -> Vec<FolderView> {
+        self.c().core.v2.folders.iter().map(|f| FolderView { name: f.name.clone(), chats: f.chats.iter().cloned().collect() }).collect()
+    }
+
+    /// `at`: which one to change; none = a new one.
+    pub fn set_folder(&self, at: Option<u32>, name: String, chats: Vec<String>) -> R<()> {
+        Ok(self.c().core.set_folder(at.map(|i| i as usize), &name, chats)?)
+    }
+
+    pub fn delete_folder(&self, at: u32) {
+        self.c().core.delete_folder(at as usize)
+    }
+
+    /// Messages waiting for their time in this chat.
+    pub fn later(&self, chat: String) -> Vec<LaterView> {
+        self.c().core.v2.later.iter().filter(|l| l.chat == chat).map(|l| LaterView { id: l.id.clone(), at: l.at, text: l.text.clone() }).collect()
+    }
+
+    pub fn send_later(&self, chat: String, text: String, at: u64) -> R<()> {
+        Ok(self.c().core.send_later(&chat, &text, at)?)
+    }
+
+    /// Off the list again; `now`: and sent.
+    pub fn take_later(&self, id: String, now: bool) {
+        let mut c = self.c();
+        if let Some(l) = c.core.take_later(&id).filter(|_| now) {
+            c.core.send_text(&l.chat, l.text);
+        }
+    }
+
+    pub fn stories(&self) -> Vec<StoriesView> {
+        let c = self.c();
+        c.core.stories().into_iter().map(|(id, v)| StoriesView { mine: v[0].mine, who: person(&c.core, &id), items: v.into_iter().map(|m| view(&c.core, m)).collect() }).collect()
+    }
+
+    /// `paper`: which of the colours it is written on.
+    pub fn story_text(&self, text: String, paper: u8) -> R<()> {
+        Ok(self.c().core.story_text(&text, paper as usize)?)
+    }
+
+    /// A photo, or a video from a detached file descriptor. Call off the main thread.
+    pub fn story_file(&self, name: String, data: Vec<u8>) -> R<()> {
+        let dir = self.c().files_dir();
+        let p = pack(&dir, name, &data, 0)?;
+        Ok(self.c().story_packed(p)?)
+    }
+
+    pub fn story_fd(&self, name: String, fd: i32) -> R<()> {
+        self.story_file(name, read_fd(fd)?)
+    }
+
+    pub fn see_story(&self, id: String, emoji: String) {
+        self.c().core.see_story(&id, &emoji)
+    }
+
+    pub fn delete_story(&self, id: String) {
+        self.c().core.delete_story(&id)
+    }
+
+    pub fn story_viewers(&self, id: String) -> Vec<ViewerView> {
+        let c = self.c();
+        let Some(m) = c.core.v2.stories.iter().find(|m| m.mine && m.id == id) else { return vec![] };
+        m.reactions.iter().map(|(who, e)| ViewerView { who: person(&c.core, who), emoji: e.clone() }).collect()
+    }
+
+    /// Everyone who could see my stories.
+    pub fn story_people(&self) -> Vec<PersonView> {
+        let c = self.c();
+        c.core.can_see_stories().iter().map(|id| person(&c.core, id)).collect()
+    }
+
+    pub fn story_hidden(&self) -> Vec<String> {
+        self.c().core.v2.story_hide.iter().cloned().collect()
+    }
+
+    pub fn set_story_hidden(&self, ids: Vec<String>) {
+        self.c().core.hide_stories_from(ids)
+    }
+
+    pub fn call(&self) -> Option<CallView> {
+        let c = self.c();
+        let k = c.core.call.as_ref()?;
+        let (step, since) = match k.step {
+            Step::Ringing => (CallStep::Ringing, 0),
+            Step::Calling(there) => (if there { CallStep::There } else { CallStep::Calling }, 0),
+            Step::Connecting => (CallStep::Connecting, 0),
+            Step::Live(t) => (CallStep::Live, t),
+        };
+        let p = person(&c.core, &k.peer);
+        Some(CallView { id: k.id.clone(), peer: p.id, name: p.name, photo: p.photo, out: k.out, video: k.video, step, since, their_camera: k.their_camera })
+    }
+
+    pub fn start_call(&self, chat: String, video: bool) -> R<()> {
+        Ok(self.c().core.start_call(&chat, video)?)
+    }
+
+    pub fn take_call(&self) {
+        self.c().core.take_call();
+    }
+
+    /// Hang up, or refuse.
+    pub fn end_call(&self) {
+        self.c().core.end_call();
+    }
+
+    /// Once per call, when there is everything to begin with sound and picture.
+    pub fn call_setup(&self) -> Option<CallSetupView> {
+        let s = self.c().call_setup()?;
+        Some(CallSetupView { urls: s.turn.urls, user: s.turn.user, pass: s.turn.pass, key: s.key, offer: s.offer })
+    }
+
+    pub fn call_sdp(&self, sdp: String) {
+        self.c().core.call_sdp(sdp);
+    }
+
+    /// Their half, once, when I called and they answered.
+    pub fn call_answer(&self) -> Option<String> {
+        self.c().core.call.as_mut().filter(|c| c.out)?.theirs.take()
+    }
+
+    pub fn call_live(&self) {
+        self.c().core.call_live();
+    }
+
+    pub fn call_failed(&self) {
+        self.c().core.call_failed();
+    }
+
+    pub fn call_camera(&self, on: bool) {
+        self.c().core.call_camera(on);
     }
 
     pub fn set_muted(&self, chat: String, on: bool) {
@@ -779,11 +1013,7 @@ impl Ghost {
 
     /// The same from a detached file descriptor. Call off the main thread.
     pub fn send_fd(&self, chat: String, name: String, fd: i32, looks: u8) -> R<()> {
-        use std::io::Read;
-        let mut data = vec![];
-        // One byte more than allowed is enough to be refused.
-        take_fd(fd)?.take(chat::MAX_FILE as u64 + 1).read_to_end(&mut data).map_err(|_| "Couldn't read the file".to_string())?;
-        self.send(&chat, name, &data, looks)
+        self.send(&chat, name, &read_fd(fd)?, looks)
     }
 
     pub fn send_poll(&self, chat: String, question: String, options: Vec<String>, multi: bool) -> R<()> {
@@ -868,6 +1098,10 @@ impl Ghost {
 
     pub fn set_ttl(&self, chat: String, ttl: Option<u64>) {
         self.c().core.set_ttl(&chat, ttl)
+    }
+
+    pub fn device_keys(&self, account: String) -> Vec<String> {
+        self.c().core.device_keys(&account)
     }
 
     pub fn set_verified(&self, chat: String, verified: bool) {

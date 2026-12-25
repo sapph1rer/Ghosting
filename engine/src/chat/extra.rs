@@ -6,6 +6,7 @@ use super::*;
 const MAX_EARLY: usize = 200;
 const MAX_MEMBERS: usize = 200;
 const MAX_NAME: usize = 40;
+const MAX_FOLDERS: usize = 20;
 /// How far ahead of our clock the number of a group change may be. An admin who sent a huge one could
 /// otherwise lock everybody else out.
 const CLOCK_SLACK: u64 = 86400;
@@ -59,6 +60,8 @@ struct Backup {
     default_ttl: Option<u64>,
     #[serde(default)]
     invites: HashMap<String, Invite>,
+    #[serde(default)]
+    folders: Vec<Folder>,
     server: String,
     proxy: Option<String>,
 }
@@ -481,7 +484,7 @@ impl Core {
             let devices: Vec<String> = self.lists.get(&account).map_or(vec![], |k| k.list.devices.iter().map(|d| d.id.clone()).collect());
             for d in devices {
                 // Not worth opening a session for.
-                if self.v2.seals.contains_key(&d) && self.sessions.get(&d).is_some_and(|v| !v.is_empty()) {
+                if self.v2.seals.contains_key(&d) && self.has_session(&d) {
                     self.post(&d, control(Body::Typing { group: group.clone() }));
                 }
             }
@@ -550,7 +553,8 @@ impl Core {
 
     /// Download a big file now.
     pub fn fetch(&mut self, chat: &str, msg: &str) {
-        let Some(m) = self.chats.get_mut(chat).and_then(|c| c.msgs.iter_mut().find(|m| m.id == msg)) else { return };
+        let msgs = if chat == STORIES { Some(&mut self.v2.stories) } else { self.chats.get_mut(chat).map(|c| &mut c.msgs) };
+        let Some(m) = msgs.and_then(|v| v.iter_mut().find(|m| m.id == msg)) else { return };
         for f in m.body.parts_mut().into_iter().filter(|f| f.state == FileState::Offered) {
             f.state = FileState::Waiting;
         }
@@ -635,7 +639,7 @@ impl Core {
                     // What arrived here since then is newer.
                     c.msgs.append(&mut here.msgs);
                     here.msgs = c.msgs;
-                    (here.pinned, here.muted, here.ttl) = (here.pinned || c.pinned, here.muted || c.muted, here.ttl.or(c.ttl));
+                    (here.pinned, here.muted, here.archived, here.ttl) = (here.pinned || c.pinned, here.muted || c.muted, here.archived || c.archived, here.ttl.or(c.ttl));
                 }
             }
         }
@@ -843,6 +847,72 @@ impl Core {
         }
     }
 
+    pub fn set_archived(&mut self, chat: &str, on: bool) {
+        if let Some(c) = self.chats.get_mut(chat) {
+            c.archived = on;
+            c.pinned &= !on;
+            self.dirty = true;
+        }
+    }
+
+    /// Change folder `at`, or None = a new one.
+    pub fn set_folder(&mut self, at: Option<usize>, name: &str, chats: Vec<String>) -> Result<(), String> {
+        let name = clean_name(name);
+        if name.is_empty() {
+            return Err("Give the folder a name".into());
+        }
+        let f = Folder { name, chats: chats.into_iter().filter(|c| self.chats.contains_key(c)).collect() };
+        let all = &mut self.v2.folders;
+        match at.filter(|i| *i < all.len()) {
+            Some(i) => all[i] = f,
+            None if all.len() >= MAX_FOLDERS => return Err("There are too many folders".into()),
+            None => all.push(f),
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn delete_folder(&mut self, at: usize) {
+        if at < self.v2.folders.len() {
+            self.v2.folders.remove(at);
+            self.dirty = true;
+        }
+    }
+
+    /// Keep a message here and send it at `at` (seconds since 1970), or as soon after as the app is unlocked.
+    pub fn send_later(&mut self, chat: &str, text: &str, at: u64) -> Result<(), String> {
+        let text = text.trim();
+        if text.is_empty() || !self.chats.get(chat).is_some_and(|c| !c.left) {
+            return Err("No longer available".into());
+        }
+        if text.len() > MAX_TEXT {
+            return Err("This message is too long. Send it as a file instead.".into());
+        }
+        if at <= now() {
+            return Err("Pick a time that is still to come".into());
+        }
+        self.v2.later.push(Later { id: b64(random::<16>()), chat: chat.into(), at, text: text.into() });
+        self.v2.later.sort_by_key(|l| l.at);
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Take one off the list; it comes back so that the app can send or edit it.
+    pub fn take_later(&mut self, id: &str) -> Option<Later> {
+        let i = self.v2.later.iter().position(|l| l.id == id)?;
+        self.dirty = true;
+        Some(self.v2.later.remove(i))
+    }
+
+    pub fn send_due(&mut self) {
+        let t = now();
+        while let Some(l) = self.v2.later.first().filter(|l| l.at <= t).cloned() {
+            self.v2.later.remove(0);
+            self.dirty = true;
+            self.send_text(&l.chat, l.text);
+        }
+    }
+
     pub fn set_muted(&mut self, chat: &str, on: bool) {
         if let Some(c) = self.chats.get_mut(chat) {
             c.muted = on;
@@ -1033,6 +1103,7 @@ impl Core {
             hide_profile: self.v2.hide_profile,
             default_ttl: self.v2.default_ttl,
             invites: self.v2.invites.clone(),
+            folders: self.v2.folders.clone(),
             server: self.server.clone(),
             proxy: self.v2.proxy.clone(),
         };
@@ -1049,7 +1120,7 @@ impl Core {
         d.account_key = Some(b.account_key);
         d.me = Some(me);
         d.chats = b.chats;
-        d.saved = Saved { restore: Some(b.restore), names: b.names, profile: b.profile, profiles: b.profiles, gone: b.gone, blocked: b.blocked, hide_profile: b.hide_profile, default_ttl: b.default_ttl, invites: b.invites, proxy: b.proxy, backup_key: Some(b64(key)), ..Default::default() };
+        d.saved = Saved { restore: Some(b.restore), names: b.names, profile: b.profile, profiles: b.profiles, gone: b.gone, blocked: b.blocked, hide_profile: b.hide_profile, default_ttl: b.default_ttl, invites: b.invites, folders: b.folders, proxy: b.proxy, backup_key: Some(b64(key)), ..Default::default() };
         let mut c = Self::from_disk(d);
         c.v2.names.insert(c.device.clone(), c.device_name.clone());
         c.dirty = true;

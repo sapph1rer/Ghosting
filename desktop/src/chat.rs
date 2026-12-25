@@ -1,5 +1,8 @@
 //! After unlocking: navigation rail, chat list, conversation, details panel and dialogs.
 
+mod ring;
+mod story;
+
 use crate::editor::Shot;
 use crate::i18n::{self, engine_text, tr, trf, who};
 use crate::media::{self, Camera, Pictures};
@@ -10,7 +13,7 @@ use eframe::egui::{self, vec2, Align, Align2, Color32, CornerRadius, FontId, Fra
 use egui_phosphor::regular as icon;
 use crate::sound::{Playing, Recorder, MAX_VOICE};
 use crate::video::Video;
-use engine::chat::{now, safety_number, short_id, Chat, Core, FileRef, FileState, Hit, Msg, MsgBody, State};
+use engine::chat::{now, safety_number, same_identity, short_id, Chat, Core, FileRef, FileState, Hit, Msg, MsgBody, State};
 use engine::client::{self, Client, Packed};
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
@@ -45,6 +48,13 @@ pub enum Dialog {
     MyQr,
     /// The invite link of this group.
     InviteQr(String),
+    /// `at`: which one to change; None: a new one.
+    Folder { at: Option<usize>, name: String, picks: BTreeSet<String> },
+    Later { chat: String, text: String, day: i64, hour: u32, minute: u32 },
+    Scheduled(String),
+    /// What is written, and on which colour.
+    NewStory(String, usize),
+    StoryPeople { picks: BTreeSet<String>, text: String, on: usize },
     Join { code: String, name: String },
     Poll { question: String, options: Vec<String>, multi: bool },
     /// Who chose what: (option, names).
@@ -52,7 +62,8 @@ pub enum Dialog {
     Theme { chat: String, look: theme::Look },
     LinkDevice { history: bool },
     LockOff { pass: String, err: String },
-    Safety(String),
+    /// Whose keys, and what was pasted to compare them with.
+    Safety(String, String),
     Backup { messages: bool },
     Duress { pass: String, new: String, confirm: String, err: String },
 }
@@ -71,6 +82,8 @@ enum Folder {
     Unread,
     People,
     Groups,
+    /// One of my own.
+    Mine(usize),
 }
 
 struct Webcam {
@@ -84,6 +97,8 @@ struct Webcam {
     failed: bool,
     /// Asking whether to throw away what was drawn; true: only back to the camera.
     leaving: Option<bool>,
+    /// For my story, not for the open chat.
+    story: bool,
 }
 
 pub struct Unlocked {
@@ -95,6 +110,10 @@ pub struct Unlocked {
     /// Text left unsent in other chats. Only in memory, gone when the app locks.
     drafts: HashMap<String, String>,
     folder: Folder,
+    /// Looking at the chats put away.
+    archive: bool,
+    story: Option<story::Story>,
+    ring: Option<ring::Ring>,
     /// First message that was new when this chat was opened.
     first_new: Option<String>,
     search: String,
@@ -187,8 +206,8 @@ enum MsgAction {
 /// The picture of a chat. The one with myself has a bookmark, not my face.
 fn chat_face(ui: &egui::Ui, pics: &mut Pictures, core: &Core, id: &str, rect: Rect) {
     if core.is_notes(id) {
-        ui.painter().circle_filled(rect.center(), rect.width() / 2.0, theme::brand());
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::BOOKMARK_SIMPLE, FontId::proportional(rect.width() * 0.5), Color32::WHITE);
+        ui.painter().circle_filled(rect.center(), rect.width() / 2.0, theme::of(ui).strong);
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::BOOKMARK_SIMPLE, FontId::proportional(rect.width() * 0.5), theme::of(ui).on_strong);
     } else {
         face(ui, pics, core, id, rect);
     }
@@ -374,7 +393,7 @@ impl Unlocked {
         // A profile, backup or emergency profile made when the relay could still be chosen moves over by itself.
         let moved = c.set_server(crate::SERVER).err();
         let form = SettingsForm {
-            proxy: c.core.v2.proxy.clone().unwrap_or_default(),
+            proxy: c.core.v2.proxy.clone().filter(|p| p != engine::tor::TOR).unwrap_or_default(),
             name: c.core.profile().name.clone(),
             ..Default::default()
         };
@@ -385,6 +404,9 @@ impl Unlocked {
             input: String::new(),
             drafts: HashMap::new(),
             folder: Folder::All,
+            archive: false,
+            story: None,
+            ring: None,
             first_new: None,
             search: String::new(),
             dialog: Dialog::None,
@@ -457,6 +479,8 @@ impl Unlocked {
         self.viewer(ui.ctx());
         self.once_ui(ui.ctx());
         self.video_ui(ui.ctx());
+        self.story_ui(ui.ctx());
+        self.call_ui(ui.ctx());
         theme::farewell(ui.ctx());
         self.toast_ui(ui.ctx());
         if self.sound.as_ref().is_some_and(|s| s.done()) {
@@ -471,8 +495,11 @@ impl Unlocked {
             self.busy = self.busy.saturating_sub(1);
             match done {
                 Done::Packed(chat, r) => {
-                    if let Err(e) = r.and_then(|p| self.c.send_packed(&chat, p)) {
+                    let story = chat == engine::chat::STORIES;
+                    if let Err(e) = r.and_then(|p| if story { self.c.story_packed(p) } else { self.c.send_packed(&chat, p) }) {
                         self.toast(engine_text(&e));
+                    } else if story {
+                        self.toast(tr("Story shared").into());
                     } else if self.sel.as_ref() == Some(&chat) {
                         self.to_bottom = true;
                     }
@@ -513,6 +540,8 @@ impl Unlocked {
     /// The window goes away but the app stays: nothing keeps watching, listening or playing.
     pub fn put_away(&mut self) {
         (self.webcam, self.rec, self.video, self.sound, self.once, self.viewing) = (None, None, None, None, None, None);
+        self.story = None;
+        self.camera_off(); // a call goes on, but unseen
     }
 
     /// The chat whose conversation is on screen.
@@ -563,6 +592,12 @@ impl Unlocked {
                     self.picked.clear();
                     self.open_chat(id);
                     self.info_open = true;
+                }
+            }
+            let archive = self.picked.iter().any(|id| self.c.core.chats.get(id).is_some_and(|c| !c.archived));
+            if theme::icon_button(ui, icon::ARCHIVE, tr(if archive { "Archive" } else { "Unarchive" })).clicked() {
+                for id in std::mem::take(&mut self.picked) {
+                    self.c.core.set_archived(&id, archive);
                 }
             }
             if !self.picked.is_empty() && theme::icon_button(ui, icon::TRASH, tr("Delete")).clicked() {
@@ -620,7 +655,7 @@ impl Unlocked {
             ctx.memory_mut(|m| m.request_focus(egui::Id::unique("search")));
         }
         // Dialogs close themselves on Esc.
-        let free = matches!(self.dialog, Dialog::None) && self.webcam.is_none() && self.viewing.is_none() && self.once.is_none() && self.video.is_none();
+        let free = matches!(self.dialog, Dialog::None) && self.webcam.is_none() && self.viewing.is_none() && self.once.is_none() && self.video.is_none() && self.story.is_none();
         if free && self.editing.is_some() && key(Modifiers::NONE, Key::Escape) {
             let id = self.sel.clone().unwrap_or_default();
             self.stop_editing(&id);
@@ -632,6 +667,8 @@ impl Unlocked {
         }
         if free && !self.picked.is_empty() && key(Modifiers::NONE, Key::Escape) {
             self.picked.clear();
+        } else if free && self.archive && self.sel.is_none() && key(Modifiers::NONE, Key::Escape) {
+            self.archive = false;
         } else if free && key(Modifiers::NONE, Key::Escape) && self.picker.take().is_none() && !std::mem::take(&mut self.info_open) {
             self.settings_open = false;
         }
@@ -690,7 +727,16 @@ impl Unlocked {
             let (t, from) = (theme::appear(ui.ctx(), egui::Id::unique("chat_list"), 0.24), theme::mark(ui));
             ui.multiply_opacity(t);
             self.picked.retain(|id| self.c.core.chats.contains_key(id));
-            if self.picked.is_empty() {
+            let put_away = self.c.core.chats.values().filter(|c| c.archived).count();
+            self.archive &= put_away > 0;
+            if self.picked.is_empty() && self.archive {
+                ui.horizontal(|ui| {
+                    if theme::icon_button(ui, icon::ARROW_LEFT, tr("Back")).clicked() {
+                        self.archive = false;
+                    }
+                    ui.label(strong(tr("Archived"), 20.0));
+                });
+            } else if self.picked.is_empty() {
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
                     let online = self.c.online;
@@ -712,14 +758,15 @@ impl Unlocked {
             let hint = format!("{}  {}", icon::MAGNIFYING_GLASS, tr("Search"));
             ui.add(egui::TextEdit::singleline(&mut self.search).id(egui::Id::unique("search")).hint_text(hint).desired_width(f32::INFINITY).margin(Margin::symmetric(14, 9)));
             ui.add_space(6.0);
-            if !self.c.core.chats.is_empty() {
+            let q = self.search.to_lowercase();
+            if !self.c.core.chats.is_empty() && !self.archive && q.is_empty() {
                 self.folders(ui);
                 ui.add_space(6.0);
             }
-            let q = self.search.to_lowercase();
+            let top = q.is_empty() && !self.archive && self.folder == Folder::All;
             let core = &self.c.core;
             let mut order: Vec<(bool, u64, String)> =
-                core.chats.iter().filter(|(k, c)| self.in_folder(k, c) && (q.is_empty() || title(core, k).to_lowercase().contains(&q))).map(|(k, c)| (c.pinned, c.last_ts(), k.clone())).collect();
+                core.chats.iter().filter(|(k, c)| if !q.is_empty() { title(core, k).to_lowercase().contains(&q) } else if self.archive { c.archived } else { self.in_folder(k, c) }).map(|(k, c)| (c.pinned, c.last_ts(), k.clone())).collect();
             if self.hits.0 != q || self.hits.2.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
                 self.hits = (q.clone(), core.search(&q), Some(Instant::now()));
             }
@@ -727,7 +774,21 @@ impl Unlocked {
             let core_empty = self.c.core.chats.is_empty();
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                if order.is_empty() && self.hits.1.is_empty() {
+                if top {
+                    self.story_row(ui);
+                }
+                if top && put_away > 0 {
+                    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+                    let hot = theme::fade(ui.ctx(), r.id.with("hot"), r.hovered() || r.has_focus(), 0.12);
+                    let g = ui.painter();
+                    g.rect_filled(rect, 14.0, theme::alpha(p.text, (16.0 * hot) as u8));
+                    g.text(rect.left_center() + vec2(34.0, 0.0), Align2::CENTER_CENTER, icon::ARCHIVE, FontId::proportional(20.0), p.muted);
+                    g.text(rect.left_center() + vec2(70.0, 0.0), Align2::LEFT_CENTER, tr("Archived"), theme::semibold(14.5), p.text);
+                    g.text(rect.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, put_away, FontId::proportional(12.5), p.muted);
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Archived")));
+                    self.archive |= r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                }
+                if order.is_empty() && self.hits.1.is_empty() && (put_away == 0 || !top) {
                     ui.add_space(30.0);
                     let text = if !q.is_empty() { tr("No results") } else if core_empty { tr("No chats yet") } else { tr("Nothing here") };
                     ui.vertical_centered(|ui| ui.label(RichText::new(text).color(p.muted)));
@@ -755,6 +816,10 @@ impl Unlocked {
                         }
                         if item(ui, if muted { icon::BELL } else { icon::BELL_SLASH }, if muted { tr("Unmute") } else { tr("Mute") }) {
                             self.c.core.set_muted(&id, !muted);
+                        }
+                        let archived = self.c.core.chats.get(&id).is_some_and(|c| c.archived);
+                        if item(ui, icon::ARCHIVE, tr(if archived { "Unarchive" } else { "Archive" })) {
+                            self.c.core.set_archived(&id, !archived);
                         }
                         if item(ui, icon::CHECK_SQUARE, tr("Select")) {
                             self.toggle_pick(id.clone());
@@ -818,6 +883,9 @@ impl Unlocked {
 
     fn in_folder(&self, id: &str, c: &Chat) -> bool {
         match self.folder {
+            // Put into a folder by hand, it stays there.
+            Folder::Mine(i) => self.c.core.v2.folders.get(i).is_some_and(|f| f.chats.contains(id)),
+            _ if c.archived => false,
             Folder::All => true,
             // The one being read stays until another is opened.
             Folder::Unread => c.unread > 0 || self.sel.as_deref() == Some(id),
@@ -827,10 +895,38 @@ impl Unlocked {
     }
 
     fn folders(&mut self, ui: &mut egui::Ui) {
-        let unread = |f: Folder| self.c.core.chats.values().filter(|c| c.unread > 0 && (f == Folder::People) == c.group.is_none()).count();
-        let named = |f, label: &str| (f, if unread(f) > 0 { format!("{label} {}", unread(f)) } else { label.into() });
-        let options = [(Folder::All, tr("All").into()), (Folder::Unread, tr("Unread").into()), named(Folder::People, tr("Personal")), named(Folder::Groups, tr("Groups"))];
-        theme::segmented(ui, &mut self.folder, &options);
+        let core = &self.c.core;
+        let mine = &core.v2.folders;
+        if matches!(self.folder, Folder::Mine(i) if i >= mine.len()) {
+            self.folder = Folder::All;
+        }
+        let named = |f: Folder, label: &str| {
+            let n = core.chats.iter().filter(|(id, c)| {
+                let here = match f {
+                    Folder::Mine(i) => mine[i].chats.contains(*id),
+                    f => !c.archived && (f == Folder::People) == c.group.is_none(),
+                };
+                c.unread > 0 && here
+            });
+            (f, match n.count() {
+                0 => label.to_string(),
+                n => format!("{label} {n}"),
+            })
+        };
+        let mut options = vec![(Folder::All, tr("All").into()), (Folder::Unread, tr("Unread").into()), named(Folder::People, tr("Personal")), named(Folder::Groups, tr("Groups"))];
+        options.extend(mine.iter().enumerate().map(|(i, f)| named(Folder::Mine(i), &f.name)));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.style_mut().always_scroll_the_only_direction = true; // the wheel of a mouse only goes up and down
+            let w = ui.available_width() - 40.0;
+            egui::ScrollArea::horizontal().id_salt("folders").max_width(w).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| theme::segmented(ui, &mut self.folder, &options));
+            // Changes the folder that is open, if it is one of my own.
+            let at = if let Folder::Mine(i) = self.folder { Some(i) } else { None };
+            if theme::icon_button(ui, if at.is_some() { icon::PENCIL_SIMPLE } else { icon::FOLDER_PLUS }, tr(if at.is_some() { "Edit folder" } else { "New folder" })).clicked() {
+                let now = at.and_then(|i| self.c.core.v2.folders.get(i));
+                self.dialog = Dialog::Folder { at, name: now.map_or(String::new(), |f| f.name.clone()), picks: now.map(|f| f.chats.iter().cloned().collect()).unwrap_or_default() };
+            }
+        });
     }
 
     /// One line of the list, painted by hand: it glides to its new place when the order changes.
@@ -848,14 +944,14 @@ impl Unlocked {
         let on = theme::fade(ui.ctx(), egui::Id::unique(("row_on", id)), open || picked, 0.16);
         let g = ui.painter();
         g.rect_filled(rect, 16.0, theme::alpha(p.text, (16.0 * hot * (1.0 - on)) as u8));
-        g.rect_filled(rect, 16.0, theme::alpha(theme::brand(), (if ui.visuals().dark_mode { 70.0 } else { 38.0 } * on) as u8));
+        g.rect_filled(rect, 16.0, theme::alpha(p.strong, (if ui.visuals().dark_mode { 70.0 } else { 38.0 } * on) as u8));
 
         let face = Rect::from_center_size(egui::pos2(rect.left() + 34.0, rect.center().y), Vec2::splat(48.0));
         chat_face(ui, &mut self.pictures, &self.c.core, id, face);
         let tick = theme::bounce(ui.ctx(), egui::Id::unique(("row_tick", id)), picked, 0.28);
         if tick > 0.0 {
-            g.circle_filled(face.center(), 24.0 * tick, theme::brand());
-            theme::glyph(g, face.center(), icon::CHECK, 22.0, tick, Color32::WHITE);
+            g.circle_filled(face.center(), 24.0 * tick, p.strong);
+            theme::glyph(g, face.center(), icon::CHECK, 22.0, tick, p.on_strong);
         }
 
         let (left, right) = (face.right() + 12.0, rect.right() - 12.0);
@@ -885,18 +981,19 @@ impl Unlocked {
         let pop = theme::bounce(ui.ctx(), egui::Id::unique(("badge", id)), unread, 0.32);
         if pop > 0.0 {
             let count = if unread { c.unread.to_string() } else { String::new() };
-            let text = g.layout_no_wrap(count, theme::semibold(12.0), Color32::WHITE);
+            let (back, ink) = if c.muted { (theme::QUIET, Color32::WHITE) } else { (p.strong, p.on_strong) };
+            let text = g.layout_no_wrap(count, theme::semibold(12.0), ink);
             let w = (text.size().x + 12.0).max(20.0);
             let badge = Rect::from_center_size(egui::pos2(right - w / 2.0, line2), vec2(w, 20.0) * pop);
-            g.rect_filled(badge, 10.0, if c.muted { theme::QUIET } else { theme::brand() });
+            g.rect_filled(badge, 10.0, back);
             if unread {
-                g.galley(badge.center() - text.size() / 2.0, text, Color32::WHITE);
+                g.galley(badge.center() - text.size() / 2.0, text, ink);
             }
             end -= w + 8.0;
             if c.mentioned {
                 let at = egui::pos2(end - 8.0, line2);
-                g.circle_filled(at, 10.0 * pop, theme::brand());
-                g.text(at, Align2::CENTER_CENTER, icon::AT, FontId::proportional(13.0 * pop), Color32::WHITE);
+                g.circle_filled(at, 10.0 * pop, p.strong);
+                g.text(at, Align2::CENTER_CENTER, icon::AT, FontId::proportional(13.0 * pop), p.on_strong);
                 end -= 24.0;
             }
         }
@@ -930,7 +1027,7 @@ impl Unlocked {
             theme::wallpaper(ui.painter(), ui.max_rect().expand(20.0), ui.visuals().dark_mode, &look, photo.as_ref(), 1.0);
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.26);
-                ghost(ui, &mut self.pictures, "happy", 150.0);
+                ghost(ui, &mut self.pictures, "boo", 150.0);
                 ui.add_space(12.0);
                 theme::floating_label(ui, tr("Select a chat to start messaging"));
                 ui.add_space(10.0);
@@ -952,6 +1049,7 @@ impl Unlocked {
             (title(&self.c.core, id), c.group.is_some(), c.verified, c.ttl, c.group.as_ref().map_or(0, |m| m.len()))
         };
 
+        let callable = !is_group && !self.c.core.is_notes(id) && !self.c.core.is_blocked(id) && self.c.core.chats[id].accepted;
         let look = self.look_of(id);
         let skin = look.skin(ui.visuals().dark_mode);
         let photo = look.photo.then(|| self.wall(ui.ctx(), look.blur)).flatten();
@@ -961,7 +1059,7 @@ impl Unlocked {
         egui::Panel::top("chat_head").show_separator_line(false).frame(Frame::new().inner_margin(Margin { left: 16, right: 16, top: 10, bottom: 6 })).show(ui, |ui| {
             Frame::new().fill(p.bubble).corner_radius(26).inner_margin(Margin { left: 6, right: 8, top: 5, bottom: 5 }).shadow(float()).show(ui, |ui| ui.horizontal(|ui| {
                 let mut info = chat_avatar(ui, &mut self.pictures, &self.c.core, id, 40.0).clicked();
-                let room = ui.available_width() - 150.0;
+                let room = ui.available_width() - if callable { 230.0 } else { 150.0 };
                 ui.vertical(|ui| {
                     ui.set_width(room);
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -991,6 +1089,13 @@ impl Unlocked {
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     info |= theme::icon_toggle(ui, icon::INFO, tr("Chat info"), self.info_open).clicked();
+                    if callable {
+                        for (glyph, tip, video) in [(icon::VIDEO_CAMERA, "Video call", true), (icon::PHONE, "Voice call", false)] {
+                            if theme::icon_button(ui, glyph, tr(tip)).clicked() {
+                                self.start_call(id, video);
+                            }
+                        }
+                    }
                     self.ttl_menu(ui, id, ttl);
                     if self.busy > 0 {
                         ui.add(egui::Spinner::new().size(18.0).color(skin.accent)).on_hover_text(tr("Encrypting…"));
@@ -1122,7 +1227,7 @@ impl Unlocked {
                     }
                     if let Some(g) = glow.filter(|g| *g > 0.0) {
                         let row = Rect::from_x_y_ranges(ui.max_rect().x_range(), top - 3.0..=ui.min_rect().bottom() + 3.0);
-                        ui.painter().set(marker, egui::Shape::rect_filled(row, 14.0, theme::alpha(theme::brand(), (70.0 * g) as u8)));
+                        ui.painter().set(marker, egui::Shape::rect_filled(row, 14.0, theme::alpha(p.strong, (70.0 * g) as u8)));
                         ui.ctx().request_repaint();
                     }
                 }
@@ -1402,6 +1507,13 @@ impl Unlocked {
             let island = frame.show(ui, |ui| {
             ui.set_width(inner);
             ui.vertical(|ui| {
+            let waiting = self.c.core.v2.later.iter().filter(|l| l.chat == id).count();
+            if waiting > 0 {
+                let text = RichText::new(format!("{}  {} · {waiting}", icon::CLOCK, tr("Scheduled messages"))).size(13.0).color(p.primary);
+                if ui.add(egui::Button::new(text).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.dialog = Dialog::Scheduled(id.into());
+                }
+            }
             self.reply_bar(ui, id);
             ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -1419,7 +1531,7 @@ impl Unlocked {
                     clicked
                 };
                 if item(ui, icon::CAMERA, 0xD5577B, tr("Camera")) {
-                    self.webcam = Some(Webcam { camera: Some(Camera::open(ui.ctx().clone())), live: None, shot: None, looks: 0, failed: false, leaving: None });
+                    self.webcam = Some(Webcam { camera: Some(Camera::open(ui.ctx().clone())), live: None, shot: None, looks: 0, failed: false, leaving: None, story: false });
                 }
                 if item(ui, icon::IMAGE, 0x8E5BD9, tr("Gallery")) {
                     let kinds: Vec<&str> = media::PICTURES.iter().chain(&media::VIDEOS).copied().collect();
@@ -1427,7 +1539,7 @@ impl Unlocked {
                         // One can be written and drawn on first.
                         if let [one] = &f[..] {
                             let shot = pick_shot(ui.ctx(), one);
-                            self.webcam = Some(Webcam { camera: None, live: None, failed: shot.is_none(), shot, looks: 0, leaving: None });
+                            self.webcam = Some(Webcam { camera: None, live: None, failed: shot.is_none(), shot, looks: 0, leaving: None, story: false });
                         } else {
                             self.send_paths(id, f, true);
                         }
@@ -1481,7 +1593,19 @@ impl Unlocked {
             let typed = self.editing.is_some() || !self.input.trim().is_empty();
             let label = if typed { tr("Send") } else { tr("Record a voice message") };
             b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-            if b.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label).clicked() {
+            let b = b.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label);
+            if typed && self.editing.is_none() {
+                b.context_menu(|ui| {
+                    if ui.button(format!("{}  {}", icon::CLOCK, tr("Send later"))).clicked() {
+                        use chrono::Timelike;
+                        let soon = chrono::Local::now() + chrono::Duration::hours(1);
+                        let day = (soon.date_naive() - chrono::Local::now().date_naive()).num_days();
+                        self.dialog = Dialog::Later { chat: id.into(), text: self.input.trim().into(), day, hour: soon.hour(), minute: soon.minute() };
+                        ui.close();
+                    }
+                });
+            }
+            if b.clicked() {
                 if typed {
                     send = true;
                 } else {
@@ -1590,7 +1714,7 @@ impl Unlocked {
                 ui.horizontal_wrapped(|ui| {
                     for mood in media::STICKERS {
                         let Some(pic) = self.pictures.get(ui.ctx(), hash(("sticker", mood)), false, || Some(media::sticker_png(mood))) else { continue };
-                        let image = egui::Image::new(pic.frame(ui)).fit_to_exact_size(Vec2::splat(92.0));
+                        let image = egui::Image::new(pic.frame(ui)).fit_to_exact_size(Vec2::splat(92.0_f32.min((ui.max_rect().width() - 6.0 * 20.0) / 6.0).max(64.0)));
                         if ui.add(egui::Button::image(image).fill(Color32::TRANSPARENT)).on_hover_text(mood).clicked() {
                             self.c.core.send_file(id, format!("sticker_{mood}.png"), &media::sticker_png(mood));
                             self.picker = None;
@@ -1733,8 +1857,8 @@ impl Unlocked {
                     }
                     if group.is_none() && !notes {
                         let state = if verified { tr("Verified") } else { tr("Not verified") };
-                        if theme::nav_row(ui, (icon::SEAL_CHECK, tile::GREEN), tr("Safety number"), state, false, false).clicked() {
-                            self.dialog = Dialog::Safety(id.to_string());
+                        if theme::nav_row(ui, (icon::SEAL_CHECK, tile::GREEN), tr("Verify identity"), state, false, false).clicked() {
+                            self.dialog = Dialog::Safety(id.to_string(), String::new());
                         }
                         if theme::nav_row(ui, (icon::COPY, tile::BLUE), tr("Copy ID"), "", false, false).clicked() {
                             self.copy = Some(id.to_string());
@@ -2065,6 +2189,126 @@ impl Unlocked {
                 });
                 close |= r.should_close();
             }
+            Dialog::NewStory(text, on) => (close, next) = self.new_story(ctx, text, on),
+            Dialog::StoryPeople { picks, text, on } => {
+                if self.story_people(ctx, picks) {
+                    next = Some(Dialog::NewStory(std::mem::take(text), *on));
+                }
+            }
+            Dialog::Folder { at, name, picks } => {
+                let core = &self.c.core;
+                let mut chats: Vec<(String, String)> = core.chats.iter().filter(|(_, c)| c.accepted).map(|(id, _)| (id.clone(), title(core, id))).collect();
+                chats.sort_by_key(|c| c.1.to_lowercase());
+                let r = theme::modal(ctx, "folder", 380.0, |ui| {
+                    ui.label(strong(tr(if at.is_some() { "Edit folder" } else { "New folder" }), 20.0));
+                    ui.add_space(8.0);
+                    theme::field(ui, name, tr("Name"), false, f32::INFINITY);
+                    ui.add_space(4.0);
+                    self.pick_people(ui, &chats, picks);
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled_ui(!name.trim().is_empty(), |ui| theme::primary_button(ui, tr("Save"), 110.0)).inner.clicked() {
+                            match self.c.core.set_folder(*at, name, picks.iter().cloned().collect()) {
+                                Ok(()) => {
+                                    self.folder = Folder::Mine(at.unwrap_or(self.c.core.v2.folders.len() - 1));
+                                    close = true;
+                                }
+                                Err(e) => self.toast(engine_text(&e)),
+                            }
+                        }
+                        if let Some(i) = at.filter(|_| theme::pill_button(ui, tr("Delete"), true).clicked()) {
+                            self.c.core.delete_folder(i);
+                            self.folder = Folder::All;
+                            close = true;
+                        }
+                        close |= theme::pill_button(ui, tr("Cancel"), false).clicked();
+                    });
+                });
+                close |= r.should_close();
+            }
+            Dialog::Later { chat, text, day, hour, minute } => {
+                use chrono::TimeZone;
+                let date = chrono::Local::now().date_naive() + chrono::Duration::days(*day);
+                let at = date.and_hms_opt(*hour, *minute, 0).and_then(|t| chrono::Local.from_local_datetime(&t).earliest()).map_or(0, |t| t.timestamp().max(0) as u64);
+                let r = theme::modal(ctx, "later", 340.0, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.label(strong(tr("Send later"), 20.0));
+                        ui.add_space(4.0);
+                        ui.add(egui::Label::new(RichText::new(text.as_str()).color(p.muted)).truncate());
+                    });
+                    ui.add_space(12.0);
+                    // Placed by hand, so that the day and the time share one middle line whatever they say.
+                    let (row, _) = ui.allocate_exact_size(vec2(340.0, 40.0), Sense::hover());
+                    let label = if *day == 0 { tr("Today").to_string() } else { date.format("%d/%m/%Y").to_string() };
+                    ui.painter().text(row.center(), Align2::CENTER_CENTER, label, theme::semibold(17.0), p.text);
+                    for (side, on, glyph, tip, step) in [(-1.0, *day > 0, icon::CARET_LEFT, "Back", -1), (1.0, *day < 365, icon::CARET_RIGHT, "Next", 1)] {
+                        let at = Rect::from_center_size(row.center() + vec2(side * 110.0, 0.0), Vec2::splat(40.0));
+                        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(at));
+                        if ui.add_enabled_ui(on, |ui| theme::icon_button(ui, glyph, tr(tip))).inner.clicked() {
+                            *day += step;
+                        }
+                    }
+                    ui.add_space(8.0);
+                    let (row, _) = ui.allocate_exact_size(vec2(340.0, 64.0), Sense::hover());
+                    ui.painter().text(row.center() - vec2(0.0, 2.0), Align2::CENTER_CENTER, ":", theme::semibold(30.0), p.text);
+                    ui.scope(|ui| {
+                        let s = ui.style_mut();
+                        s.override_font_id = Some(theme::semibold(30.0));
+                        s.text_styles.insert(s.drag_value_text_style.clone(), theme::semibold(30.0)); // also while it is typed
+                        let two = |n: f64, _: std::ops::RangeInclusive<usize>| format!("{:02}", n as u32);
+                        let at = |side: f32| Rect::from_center_size(row.center() + vec2(side * 58.0, 0.0), vec2(88.0, 64.0));
+                        ui.put(at(-1.0), egui::DragValue::new(hour).range(0..=23).speed(0.1).custom_formatter(two));
+                        ui.put(at(1.0), egui::DragValue::new(minute).range(0..=59).speed(0.2).custom_formatter(two));
+                    });
+                    ui.add_space(12.0);
+                    ui.vertical_centered(|ui| {
+                        ui.add(egui::Label::new(RichText::new(tr("Kept on this computer and sent when Ghosting is open at that time or later.")).small().color(p.muted)).wrap());
+                        ui.add_space(10.0);
+                        if ui.add_enabled_ui(at > now(), |ui| theme::primary_button(ui, tr("Schedule"), 340.0)).inner.clicked() {
+                            match self.c.core.send_later(chat, text, at) {
+                                Ok(()) => {
+                                    if self.sel.as_ref() == Some(chat) {
+                                        self.input.clear();
+                                    }
+                                    close = true;
+                                }
+                                Err(e) => self.toast(engine_text(&e)),
+                            }
+                        }
+                        ui.add_space(4.0);
+                        close |= theme::pill_button(ui, tr("Cancel"), false).clicked();
+                    });
+                });
+                close |= r.should_close();
+            }
+            Dialog::Scheduled(chat) => {
+                let list: Vec<_> = self.c.core.v2.later.iter().filter(|l| l.chat == *chat).cloned().collect();
+                close = list.is_empty();
+                let r = theme::modal(ctx, "scheduled", 420.0, |ui| {
+                    close |= theme::header(ui, tr("Scheduled messages"), icon::X, tr("Close"));
+                    egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                        for l in &list {
+                            ui.horizontal(|ui| {
+                                ui.allocate_ui_with_layout(vec2(320.0, 40.0), Layout::top_down(Align::Min), |ui| {
+                                    ui.set_width(320.0);
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    ui.add(egui::Label::new(l.text.as_str()).truncate());
+                                    ui.label(RichText::new(local(l.at).format("%d/%m/%Y %H:%M").to_string()).size(12.5).color(p.primary));
+                                });
+                                let send = theme::icon_button(ui, icon::PAPER_PLANE_RIGHT, tr("Send now")).clicked();
+                                let drop = theme::icon_button(ui, icon::TRASH, tr("Delete")).clicked();
+                                if send || drop {
+                                    if let Some(l) = self.c.core.take_later(&l.id).filter(|_| send) {
+                                        self.c.core.send_text(&l.chat, l.text);
+                                        self.to_bottom = true;
+                                    }
+                                }
+                            });
+                        }
+                    });
+                });
+                close |= r.should_close();
+            }
             Dialog::Voters { question, options } => {
                 let r = theme::modal(ctx, "voters", 360.0, |ui| {
                     ui.add(egui::Label::new(strong(question.as_str(), 18.0)).wrap());
@@ -2135,30 +2379,66 @@ impl Unlocked {
                 });
                 close |= r.should_close();
             }
-            Dialog::Safety(id) => {
-                let number = safety_number(self.c.core.me.as_deref().unwrap_or_default(), id);
+            Dialog::Safety(id, said) => {
+                let me = self.c.core.me.clone().unwrap_or_default();
+                let number = safety_number(&me, id);
                 let verified = self.c.core.chats.get(id).is_some_and(|c| c.verified);
-                let r = theme::modal(ctx, "safety", 340.0, |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.label(strong(tr("Safety number"), 20.0));
-                        ui.add_space(8.0);
-                        theme::qr(ui, &number, 200.0);
-                        ui.add_space(4.0);
-                        for row in number.split(' ').collect::<Vec<_>>().chunks(4) {
-                            ui.label(RichText::new(row.join("  ")).monospace().size(15.0));
-                        }
-                        ui.add_space(4.0);
-                        let name = title(&self.c.core, id);
-                        let help = trf("Compare it with %s in person. If both match, no one is in between.", &[&name]);
-                        ui.add(egui::Label::new(RichText::new(help).small().color(p.muted)).wrap());
-                        ui.add_space(8.0);
-                        if verified {
-                            if theme::pill_button(ui, tr("Remove verification"), true).clicked() {
-                                self.c.core.set_verified(id, false);
+                let name = title(&self.c.core, id);
+                let r = theme::modal(ctx, "safety", 420.0, |ui| {
+                    let high = (ctx.content_rect().height() - 90.0).max(260.0);
+                    egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high).show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.label(strong(tr("Verify identity"), 20.0));
+                            ui.add_space(8.0);
+                            theme::qr(ui, &number, 176.0);
+                            ui.add_space(4.0);
+                            for row in number.split(' ').collect::<Vec<_>>().chunks(4) {
+                                ui.label(RichText::new(row.join("  ")).monospace().size(15.0));
                             }
-                        } else if theme::primary_button(ui, tr("Mark as verified"), 340.0).clicked() {
-                            self.c.core.set_verified(id, true);
-                            close = true;
+                            ui.add_space(4.0);
+                            let help = trf("Meet %s or call them, and compare this number. If it is the same on both sides, no one is in between.", &[&name]);
+                            ui.add(egui::Label::new(RichText::new(help).small().color(p.muted)).wrap());
+                            ui.add_space(8.0);
+                            if verified {
+                                ui.label(RichText::new(format!("{}  {}", icon::SEAL_CHECK, tr("Verified"))).color(theme::GREEN));
+                                if theme::pill_button(ui, tr("Remove verification"), true).clicked() {
+                                    self.c.core.set_verified(id, false);
+                                }
+                            } else if theme::primary_button(ui, tr("Mark as verified"), ui.available_width()).clicked() {
+                                self.c.core.set_verified(id, true);
+                                close = true;
+                            }
+                        });
+                        if !verified {
+                            ui.add_space(8.0);
+                            let wide = ui.available_width();
+                            theme::field(ui, said, tr("Or paste their number or public key"), false, wide);
+                            ui.add(egui::Label::new(RichText::new(tr("Get it some other way than this chat.")).small().color(p.muted)).wrap());
+                            if !said.trim().is_empty() {
+                                if same_identity(&me, id, said) {
+                                    self.c.core.set_verified(id, true);
+                                    said.clear();
+                                    self.toast(tr("They match. Identity verified.").into());
+                                } else {
+                                    ui.label(RichText::new(tr("They don't match. Don't trust this chat yet.")).color(p.error));
+                                }
+                            }
+                        }
+                        ui.add_space(10.0);
+                        let mut keys = vec![(trf("%s's public key", &[&name]), id.clone()), (tr("Your public key").to_string(), me.clone())];
+                        keys.extend(self.c.core.device_keys(id).into_iter().enumerate().map(|(i, k)| (trf("%s's device %s", &[&name, &(i + 1).to_string()]), k)));
+                        for (label, key) in keys {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_width(ui.available_width() - 52.0);
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    ui.add(egui::Label::new(RichText::new(label).small().color(p.muted)).truncate());
+                                    ui.add(egui::Label::new(RichText::new(&key).monospace().size(12.0)).truncate());
+                                });
+                                if theme::icon_button(ui, icon::COPY, tr("Copy")).clicked() {
+                                    self.copy = Some(key);
+                                }
+                            });
                         }
                     });
                 });
@@ -2538,10 +2818,12 @@ impl Unlocked {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     back = theme::pill_button(ui, tr(if w.camera.is_some() { "Retake" } else { "Cancel" }), false).clicked();
+                    if !w.story {
                     let tip = tr(["View once", "Can be viewed once", "Can be viewed twice"][w.looks.min(2) as usize]);
                     theme::looks_button(ui, &mut w.looks, tip);
                     if w.looks > 0 {
                         ui.label(RichText::new(tip).size(13.5));
+                    }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         send = theme::primary_button(ui, &format!("{}  {}", icon::PAPER_PLANE_RIGHT, tr("Send")), 130.0).clicked();
@@ -2569,7 +2851,7 @@ impl Unlocked {
             close |= w.camera.is_none();
         }
         if send {
-            if let (Some(shot), Some(chat)) = (w.shot.take(), self.sel.clone()) {
+            if let (Some(shot), Some(chat)) = (w.shot.take(), if w.story { Some(engine::chat::STORIES.into()) } else { self.sel.clone() }) {
                 self.busy += 1;
                 let (tx, dir, looks, ctx) = (self.work.0.clone(), self.c.files_dir(), w.looks, self.ctx.clone());
                 std::thread::spawn(move || {
@@ -2641,7 +2923,7 @@ impl Unlocked {
         let show = theme::pop(ctx, id, 0.3, 0.0) * (1.0 - leaving).max(0.0);
         egui::Area::new(id).order(egui::Order::Tooltip).anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -160.0 + 24.0 * (1.0 - show))).show(ctx, |ui| {
             ui.multiply_opacity(show.min(1.0));
-            Frame::new().fill(Color32::from_rgb(54, 54, 64)).corner_radius(20).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
+            Frame::new().fill(Color32::from_rgb(54, 56, 60)).corner_radius(20).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
                 ui.set_max_width(480.0);
                 ui.label(RichText::new(t).color(Color32::WHITE));
             });
@@ -3054,7 +3336,8 @@ impl Bubble<'_> {
 
     /// The message this one answers; a click goes there.
     fn quote(&self, ui: &mut egui::Ui, id: &str, color: Color32, actions: &mut Vec<MsgAction>) {
-        let found = self.chat.msgs.iter().rfind(|m| m.id == id);
+        let here = self.chat.msgs.iter().rfind(|m| m.id == id);
+        let found = here.or_else(|| self.client.core.v2.stories.iter().find(|m| m.id == id));
         let name = found.map_or(tr("Message").into(), |m| who(self.client.core.name_of(&m.sender)));
         let text = found.map_or(tr("No longer available").into(), |m| summary(&self.client.core, m));
         let line = |t: String, font: FontId, c: Color32| {
@@ -3070,7 +3353,7 @@ impl Bubble<'_> {
         g.galley(rect.min + vec2(15.0, 4.0), a, color);
         g.galley(rect.min + vec2(15.0, 21.0), b, color);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf("Reply to %s", &[&name])));
-        if found.is_some() && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if here.is_some() && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             actions.push(MsgAction::Jump(id.into()));
         }
         ui.add_space(2.0);
@@ -3177,7 +3460,7 @@ impl Bubble<'_> {
                 // Again when one more joins.
                 let pop = theme::pop(ui.ctx(), egui::Id::unique(("reaction", &self.m.id, e, from.len())), 0.36, 0.0);
                 let (at, from_here) = (rect, theme::mark(ui));
-                ui.painter().rect_filled(at, 12.0, if mine { theme::mix(p.bubble, theme::brand(), 0.35) } else { p.bubble });
+                ui.painter().rect_filled(at, 12.0, if mine { theme::mix(p.bubble, p.strong, 0.35) } else { p.bubble });
                 ui.painter().rect_stroke(at, 12.0, egui::Stroke::new(1.0, theme::alpha(if mine { p.primary } else { p.muted }, 90)), egui::StrokeKind::Inside);
                 ui.painter().galley(rect.center() - g.size() / 2.0, g, p.text);
                 theme::shift(ui, from_here, theme::scaled(rect.center(), 0.5 + 0.5 * pop));

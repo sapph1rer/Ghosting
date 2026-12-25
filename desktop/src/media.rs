@@ -7,7 +7,6 @@ use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tiny_skia::{Color, FillRule, LineCap, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
 pub fn is_gif(name: &str) -> bool {
     name.to_lowercase().ends_with(".gif")
@@ -147,6 +146,11 @@ pub struct Picture {
 }
 
 impl Picture {
+    /// A picture that doesn't move, or the start of one that does.
+    pub fn frames_first(&self) -> TextureHandle {
+        self.frames[0].0.clone()
+    }
+
     fn decode(ctx: &egui::Context, key: u64, bytes: &[u8], gif: bool) -> Option<Picture> {
         let mut frames = Vec::new();
         if gif {
@@ -203,156 +207,20 @@ impl Pictures {
     }
 }
 
-// ---------- stickers: the same ghost the phone draws ----------
+// ---------- stickers: drawn from tools/stickers/sheet.png, the phone has the same files ----------
 
-pub const STICKERS: [&str; 9] = ["happy", "wink", "love", "laugh", "sad", "surprised", "angry", "sleepy", "cool"];
+pub const STICKERS: [&str; 6] = ["boo", "wink", "love", "laugh", "sad", "surprised"];
 
 pub fn sticker_png(mood: &str) -> Vec<u8> {
-    const INK: u32 = 0x1F2A44;
-    const BLUE: u32 = 0x2C6BED;
-    const RED: u32 = 0xE5484D;
-    let mut map = Pixmap::new(384, 384).expect("fixed size");
-    let scale = Transform::from_scale(3.84, 3.84);
-    let paint = |c: u32| {
-        let mut p = Paint::default();
-        p.set_color(Color::from_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, 255));
-        p.anti_alias = true;
-        p
-    };
-    let fill = |m: &mut Pixmap, path: Option<Path>, c: u32| {
-        if let Some(path) = path {
-            m.fill_path(&path, &paint(c), FillRule::Winding, scale, None);
-        }
-    };
-    let line = |m: &mut Pixmap, path: Option<Path>, c: u32, width: f32| {
-        if let Some(path) = path {
-            m.stroke_path(&path, &paint(c), &Stroke { width, line_cap: LineCap::Round, ..Default::default() }, scale, None);
-        }
-    };
-    let build = |f: &dyn Fn(&mut PathBuilder)| {
-        let mut b = PathBuilder::new();
-        f(&mut b);
-        b.finish()
-    };
-    let oval = |l: f32, t: f32, r: f32, b: f32| Rect::from_ltrb(l, t, r, b).and_then(PathBuilder::from_oval);
-    let segment = |x0: f32, y0: f32, x1: f32, y1: f32| {
-        build(&|b| {
-            b.move_to(x0, y0);
-            b.line_to(x1, y1);
-        })
-    };
-
-    let body = || {
-        build(&|b| {
-            b.move_to(18.0, 86.0);
-            b.line_to(18.0, 45.0);
-            b.cubic_to(18.0, 2.0, 82.0, 2.0, 82.0, 45.0);
-            b.line_to(82.0, 86.0);
-            b.quad_to(74.0, 96.0, 66.0, 86.0);
-            b.quad_to(58.0, 76.0, 50.0, 86.0);
-            b.quad_to(42.0, 96.0, 34.0, 86.0);
-            b.quad_to(26.0, 76.0, 18.0, 86.0);
-            b.close();
-        })
-    };
-    fill(&mut map, body(), if mood == "angry" { 0xFFD9D2 } else { 0xFFFFFF });
-    line(&mut map, body(), BLUE, 3.5);
-
-    let m = &mut map;
-    let eye = |m: &mut Pixmap, x: f32| fill(m, oval(x - 4.0, 35.0, x + 4.0, 47.0), INK);
-    let closed = |m: &mut Pixmap, x: f32, up: bool| {
-        let arc = build(&|b| {
-            b.move_to(x - 6.0, 42.0);
-            b.quad_to(x, if up { 33.0 } else { 50.0 }, x + 6.0, 42.0);
-        });
-        line(m, arc, INK, 3.2);
-    };
-    let heart = |m: &mut Pixmap, x: f32, y: f32, r: f32| {
-        let h = build(&|b| {
-            b.move_to(x, y + r);
-            b.cubic_to(x - 2.0 * r, y - 0.3 * r, x - 0.8 * r, y - 1.6 * r, x, y - 0.5 * r);
-            b.cubic_to(x + 0.8 * r, y - 1.6 * r, x + 2.0 * r, y - 0.3 * r, x, y + r);
-            b.close();
-        });
-        fill(m, h, RED);
-    };
-    let smile = |m: &mut Pixmap, depth: f32| {
-        let s = build(&|b| {
-            b.move_to(40.0, 57.0);
-            b.quad_to(50.0, 57.0 + depth, 60.0, 57.0);
-        });
-        line(m, s, INK, 3.2);
-    };
-
     match mood {
-        "happy" => {
-            eye(m, 38.0);
-            eye(m, 62.0);
-            smile(m, 12.0);
-        }
-        "wink" => {
-            eye(m, 38.0);
-            closed(m, 62.0, true);
-            smile(m, 14.0);
-        }
-        "love" => {
-            heart(m, 37.0, 41.0, 7.0);
-            heart(m, 63.0, 41.0, 7.0);
-            smile(m, 14.0);
-        }
-        "laugh" => {
-            closed(m, 37.0, true);
-            closed(m, 63.0, true);
-            let mouth = build(&|b| {
-                b.move_to(38.0, 58.0);
-                b.line_to(62.0, 58.0);
-                b.cubic_to(62.0, 64.6, 56.6, 70.0, 50.0, 70.0);
-                b.cubic_to(43.4, 70.0, 38.0, 64.6, 38.0, 58.0);
-                b.close();
-            });
-            fill(m, mouth, INK);
-        }
-        "sad" => {
-            eye(m, 38.0);
-            eye(m, 62.0);
-            smile(m, -10.0);
-            fill(m, oval(58.0, 49.0, 65.0, 60.0), 0x4BA3C7);
-        }
-        "surprised" => {
-            eye(m, 38.0);
-            eye(m, 62.0);
-            fill(m, PathBuilder::from_circle(50.0, 61.0, 7.0), INK);
-        }
-        "angry" => {
-            eye(m, 38.0);
-            eye(m, 62.0);
-            smile(m, -8.0);
-            line(m, segment(30.0, 29.0, 44.0, 34.0), INK, 3.5);
-            line(m, segment(70.0, 29.0, 56.0, 34.0), INK, 3.5);
-        }
-        "sleepy" => {
-            closed(m, 37.0, false);
-            closed(m, 63.0, false);
-            fill(m, PathBuilder::from_circle(50.0, 61.0, 3.5), INK);
-            for (x, y, s) in [(78.0, 11.0, 10.0), (90.0, 5.0, 6.0)] {
-                let z = build(&|b| {
-                    b.move_to(x, y);
-                    b.line_to(x + s, y);
-                    b.line_to(x, y + s);
-                    b.line_to(x + s, y + s);
-                });
-                line(m, z, BLUE, 2.2);
-            }
-        }
-        _ => {
-            for l in [27.0, 53.0] {
-                fill(m, Rect::from_ltrb(l, 34.0, l + 20.0, 47.0).map(PathBuilder::from_rect), INK);
-            }
-            line(m, segment(45.0, 37.0, 55.0, 37.0), INK, 3.0);
-            smile(m, 10.0);
-        }
+        "wink" => &include_bytes!("../../assets/stickers/wink.png")[..],
+        "love" => include_bytes!("../../assets/stickers/love.png"),
+        "laugh" => include_bytes!("../../assets/stickers/laugh.png"),
+        "sad" => include_bytes!("../../assets/stickers/sad.png"),
+        "surprised" => include_bytes!("../../assets/stickers/surprised.png"),
+        _ => include_bytes!("../../assets/stickers/boo.png"),
     }
-    map.encode_png().expect("png")
+    .to_vec()
 }
 
 // ---------- emoji ----------
@@ -403,6 +271,19 @@ impl Drop for Camera {
 fn capture(state: &Mutex<CameraState>, stop: &AtomicBool, ctx: &egui::Context) -> Option<()> {
     use nokhwa::pixel_format::RgbFormat;
     use nokhwa::utils::{CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType};
+    // For trying things out without filming anyone.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("GHOSTING_FAKE_CALL").is_some() {
+        for n in 0u32.. {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            state.lock().unwrap().frame = Some(image::RgbImage::from_fn(640, 480, |x, y| image::Rgb([(x / 3) as u8, (y / 2) as u8, if (x + n * 8) % 640 < 60 { 255 } else { 90 }])));
+            ctx.request_repaint();
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        return Some(());
+    }
     let format = RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestFrameRate);
     let mut cam = nokhwa::Camera::new(CameraIndex::Index(0), format).ok()?;
     cam.open_stream().ok()?;

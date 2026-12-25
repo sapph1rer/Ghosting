@@ -5,5 +5,7 @@ pub mod client;
 pub mod envelope;
 pub mod net;
 pub mod store;
+mod pq;
+pub mod tor;
 pub mod update;
 pub mod voice;

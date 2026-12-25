@@ -1,5 +1,7 @@
 package app.ghosting
 
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.clickable
 import android.content.Intent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.filled.Link
@@ -61,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import uniffi.ghosting_ffi.PersonView
 import uniffi.ghosting_ffi.safetyNumber
+import uniffi.ghosting_ffi.sameIdentity
 import uniffi.ghosting_ffi.shortId
 
 @Composable
@@ -95,7 +98,7 @@ fun ChatInfoScreen(s: AppState, id: String) {
         Section {
             SettingRow(Icons.Filled.Timer, tr("Disappearing messages"), ttlText(chat.ttl), Tile.violet) { timer = true }
             SettingRow(Icons.Filled.Wallpaper, tr("Chat theme"), Look.parse(chat.theme)?.let { tr(it.preset.label) } ?: tr("Same as others"), Tile.pink) { s.screen = Screen.Theme(id) }
-            if (!chat.group && !chat.notes) SettingRow(Icons.Filled.VerifiedUser, tr("Safety number"), tr(if (chat.verified) "Verified" else "Not verified"), Tile.green) { s.screen = Screen.Safety(id) }
+            if (!chat.group && !chat.notes) SettingRow(Icons.Filled.VerifiedUser, tr("Verify identity"), tr(if (chat.verified) "Verified" else "Not verified"), Tile.green) { s.screen = Screen.Safety(id) }
             if (!chat.group && !chat.notes) SettingRow(Icons.Filled.ContentCopy, tr("Copy ID"), tile = Tile.blue) { s.copy(id); s.toast = tr("ID copied") }
         }
         val edit = remember(s.tick) { s.ghost?.canEditGroup(id) == true }
@@ -191,8 +194,16 @@ fun SafetyScreen(s: AppState, id: String) {
     val chat = s.chats.firstOrNull { it.id == id } ?: run { s.screen = Screen.Chats; return }
     val me = s.me ?: return
     var scanning by remember { mutableStateOf(false) }
+    var pasting by remember { mutableStateOf(false) }
     val number = remember(id) { safetyNumber(me, id) }
-    Page(tr("Safety number"), s) {
+    val devices = remember(id, s.tick) { s.ghost?.deviceKeys(id).orEmpty() }
+    fun compare(said: String) {
+        if (sameIdentity(me, id, said)) {
+            s.act { it.setVerified(id, true) }
+            s.toast = tr("They match. Identity verified.")
+        } else s.toast = tr("They don't match. Don't trust this chat yet.")
+    }
+    Page(tr("Verify identity"), s) {
         Column(
             Modifier.fillMaxWidth().background(strongColor, RoundedCornerShape(28.dp)).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -200,22 +211,57 @@ fun SafetyScreen(s: AppState, id: String) {
             QrImage(number, 200.dp)
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 number.split(" ").chunked(4).forEach { row ->
-                    Text(row.joinToString("   "), color = Color.White, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.titleMedium)
+                    Text(row.joinToString("   "), color = onStrong, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.titleMedium)
                 }
             }
         }
+        if (chat.verified) Row(Modifier.align(Alignment.CenterHorizontally), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Icon(Icons.Filled.Verified, null, tint = Brand.green)
+            Text(tr("Verified"), style = MaterialTheme.typography.titleSmall)
+        }
         Text(
-            tr("Compare it with %s in person. If both match, no one is in between.", chat.name), Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            tr("Meet %s or call them, and compare this number. If it is the same on both sides, no one is in between.", chat.name), Modifier.fillMaxWidth().padding(horizontal = 12.dp),
             textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         BigButton(tr("Scan to compare")) { scanning = true }
-        TextButton({ s.act { it.setVerified(id, !chat.verified) } }, Modifier.fillMaxWidth()) { Text(tr(if (chat.verified) "Remove verification" else "Mark as verified")) }
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
+            TextButton({ pasting = true }) { Text(tr("Paste to compare")) }
+            TextButton({ s.act { it.setVerified(id, !chat.verified) } }) { Text(tr(if (chat.verified) "Remove verification" else "Mark as verified")) }
+        }
+        Section(tr("Public keys")) {
+            KeyRow(s, tr("%s's public key", chat.name), id)
+            KeyRow(s, tr("Your public key"), me)
+            devices.forEachIndexed { i, key -> KeyRow(s, tr("%s's device %s", chat.name, "${i + 1}"), key) }
+        }
     }
     if (scanning) ScanDialog(tr("Scan the safety number on your friend's phone"), { scanning = false }) { code ->
         scanning = false
-        if (code == number) {
-            s.act { it.setVerified(id, true) }
-            s.toast = tr("They match. Identity verified.")
-        } else s.toast = tr("They don't match. Don't trust this chat yet.")
+        compare(code)
     }
+    if (pasting) {
+        var said by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { pasting = false },
+            title = { Text(tr("Paste to compare")) },
+            text = {
+                OutlinedTextField(
+                    said, { said = it }, Modifier.fillMaxWidth(), label = { Text(tr("Their number or public key")) }, maxLines = 4, shape = RoundedCornerShape(16.dp),
+                    supportingText = { Text(tr("Get it some other way than this chat.")) },
+                )
+            },
+            confirmButton = { TextButton({ pasting = false; compare(said) }, enabled = said.isNotBlank()) { Text(tr("Compare")) } },
+            dismissButton = { TextButton({ pasting = false }) { Text(tr("Cancel")) } },
+        )
+    }
+}
+
+@Composable
+private fun KeyRow(s: AppState, label: String, key: String) = Row(
+    Modifier.fillMaxWidth().clickable(onClickLabel = tr("Copy")) { s.copy(key); s.toast = tr("Copied") }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+) {
+    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(key, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
+    }
+    Icon(Icons.Filled.ContentCopy, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
 }

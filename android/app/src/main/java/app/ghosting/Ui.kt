@@ -122,7 +122,7 @@ val ChatView.title: String get() = if (notes) tr("Saved messages") else name
 
 @Composable
 fun ChatAvatar(s: AppState, c: ChatView, size: Dp) =
-    if (c.notes) Box(Modifier.size(size).background(strongColor, CircleShape), Alignment.Center) { Icon(Icons.Filled.Bookmark, null, Modifier.size(size * 0.52f), tint = Color.White) }
+    if (c.notes) Box(Modifier.size(size).background(strongColor, CircleShape), Alignment.Center) { Icon(Icons.Filled.Bookmark, null, Modifier.size(size * 0.52f), tint = onStrong) }
     else Avatar(c.name, size, c.group, s.photo(c.id, c.photo))
 
 /** QR code drawn from Rust's module grid, on a white card so any camera can read it in dark mode. */

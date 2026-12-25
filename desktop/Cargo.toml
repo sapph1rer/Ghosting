@@ -1,6 +1,6 @@
 [package]
 name = "ghosting"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 
 [dependencies]
@@ -16,6 +16,9 @@ tiny-skia = "0.11"
 arboard = "3"
 sha2 = "0.10"
 rodio = { version = "0.23", default-features = false, features = ["playback", "recording", "mp3", "mp4", "vorbis", "flac", "wav"] }
+libwebrtc = "0.5.2" # calls; LiveKit's binding to the library browsers use
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio-stream = "0.1"
 nokhwa = { version = "0.10", default-features = false, features = ["input-native"] }
 
 [build-dependencies]

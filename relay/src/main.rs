@@ -52,6 +52,8 @@ struct Relay {
     /// Pings go only to addresses that start with one of these, so nobody can aim the relay at other servers.
     push: Vec<String>,
     ping_after: Duration,
+    /// The addresses of our TURN server and the secret it shares with us. None: no calls.
+    turn: Option<(Vec<String>, String)>,
     /// Behind a reverse proxy the client's address is in X-Forwarded-For.
     proxy: bool,
 }
@@ -69,6 +71,7 @@ impl Relay {
             pinging: Mutex::default(),
             push,
             ping_after: Duration::from_secs(10),
+            turn: None,
             proxy,
         })
     }
@@ -88,7 +91,7 @@ impl Relay {
         };
         let mut m = self.limits.lock().unwrap();
         if m.len() > 10_000 {
-            m.retain(|_, (left, at)| *left + at.elapsed().as_secs_f32() * REFILL < BURST);
+            forget(&mut m);
         }
         let (left, at) = m.entry(ip).or_insert((BURST, Instant::now()));
         *left = (*left + at.elapsed().as_secs_f32() * REFILL).min(BURST);
@@ -161,6 +164,7 @@ fn app(relay: Shared) -> Router {
         .route("/v2/keys", post(keys))
         .route("/v2/devices", post(devices))
         .route("/v2/send", post(send_envelope))
+        .route("/v2/turn", post(turn))
         .route("/v2/blob/reads", post(blob_reads))
         .route("/v2/blob/done", post(blob_done))
         .route("/v2/blob/get", post(blob_get))
@@ -179,11 +183,16 @@ async fn main() {
     // The slash keeps https://ntfy.example from also matching https://ntfy.example.evil.com
     let push = var("GHOSTING_PUSH").map_or(vec![], |v| v.split(',').map(|p| format!("{}/", p.trim().trim_end_matches('/'))).collect());
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let relay = Relay::new(&db, gb << 30, push, var("GHOSTING_BEHIND_PROXY").is_some());
+    let mut relay = Relay::new(&db, gb << 30, push, var("GHOSTING_BEHIND_PROXY").is_some());
+    let secret = var("GHOSTING_TURN_SECRET_FILE").and_then(|f| std::fs::read_to_string(f).ok()).map(|s| s.trim().to_string()).filter(|s| s.len() >= 32);
+    if let (Some(urls), Some(s), Some(r)) = (var("GHOSTING_TURN"), secret, Arc::get_mut(&mut relay)) {
+        r.turn = Some((urls.split(',').map(String::from).collect(), s));
+    }
     let r = relay.clone();
     tokio::spawn(async move {
         loop {
             let _ = r.db(|s| s.expire()).await;
+            forget(&mut r.limits.lock().unwrap());
             tokio::time::sleep(Duration::from_secs(3600)).await;
         }
     });
@@ -192,12 +201,18 @@ async fn main() {
     axum::serve(listener, app(relay).into_make_service_with_connect_info::<SocketAddr>()).await.expect("serve");
 }
 
+/// Drops the addresses that have been quiet long enough to have their full allowance back.
+fn forget(limits: &mut HashMap<IpAddr, (f32, Instant)>) {
+    limits.retain(|_, (left, at)| *left + at.elapsed().as_secs_f32() * REFILL < BURST);
+}
+
 async fn limit(State(r): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut req: Request, next: Next) -> Response {
     // The last entry is the one our own proxy added; anything before it is up to the client.
     let forwarded = |h: &HeaderMap| h.get_all("x-forwarded-for").iter().next_back()?.to_str().ok()?.rsplit(',').next()?.trim().parse().ok();
     let ip = if r.proxy { forwarded(req.headers()).unwrap_or(peer.ip()) } else { peer.ip() };
     let cost = match req.uri().path() {
         "/v2/blob/put" => 20.0,
+        "/v2/turn" => 10.0,
         "/v2/keys" => 5.0, // uses up someone's one-time key
         _ => 1.0,
     };
@@ -250,6 +265,25 @@ async fn send_envelope(State(r): State<Shared>, Json(m): Json<proto::Send>) -> R
         }
     }
     Ok(status(put))
+}
+
+/// How long the name and password for a call work. The TURN server asks for them again and again during the call.
+const TURN_HOURS: u64 = 12;
+
+/// As in draft-uberti-behave-turn-rest, which coturn follows: the name is when it stops working, the password proves
+/// that we gave it out. The random part belongs to nobody, it only keeps two calls apart.
+async fn turn(State(r): State<Shared>) -> Result<Response, StatusCode> {
+    use aws_lc_rs::hmac;
+    let (urls, secret) = r.turn.as_ref().ok_or(StatusCode::NOT_FOUND)?;
+    let mut id = [0u8; 8];
+    getrandom::fill(&mut id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let until = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) + TURN_HOURS * 3600;
+    let user = format!("{until}:{:016x}", u64::from_ne_bytes(id));
+    let sum = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret.as_bytes()), user.as_bytes());
+    let pass = vodozemac::base64_encode(sum.as_ref());
+    // Our base64 has no padding, coturn's does.
+    let pass = format!("{pass}{}", &"==="[..(4 - pass.len() % 4) % 4]);
+    Ok(Json(proto::Turn { urls: urls.clone(), user, pass }).into_response())
 }
 
 fn blob_id(h: &HeaderMap) -> Result<String, StatusCode> {
@@ -376,8 +410,8 @@ async fn watching(ws: &mut WebSocket, rx: &mut tokio::sync::mpsc::UnboundedRecei
 
 async fn session(ws: &mut WebSocket, r: &Shared, me: &str, ip: IpAddr, rx: &mut tokio::sync::mpsc::UnboundedReceiver<Wake>, live: &mut Receiver<String>) -> Option<()> {
     let id = me.to_string();
-    let otk_count = r.db(move |s| s.hello(&id)).await.ok()?;
-    send(ws, &S2C::Ready { otk_count }).await?;
+    let (otk_count, pq) = r.db(move |s| s.hello(&id)).await.ok()?;
+    send(ws, &S2C::Ready { otk_count, pq: Some(pq) }).await?;
     let mut last = 0;
     loop {
         tokio::select! {
@@ -418,6 +452,12 @@ async fn handle(ws: &mut WebSocket, r: &Shared, me: String, m: C2S) -> Option<()
             let small = |k: &proto::SignedKey| k.key.len() < 2000 && k.sig.len() < 200;
             if [&identity, &seal, &fallback].into_iter().chain(&otks).all(small) {
                 r.db(move |s| s.publish_keys(&me, &identity, &seal, &fallback, &otks)).await.ok()?;
+            }
+        }
+        C2S::PublishPq { last, one } => {
+            // ML-KEM keys are big.
+            if one.iter().chain([&last]).all(|k| k.key.len() < 4000 && k.sig.len() < 200) {
+                r.db(move |s| s.publish_pq(&me, &last, &one)).await.ok()?;
             }
         }
         C2S::PublishDevices { list } => {
@@ -871,6 +911,9 @@ mod tests {
         a.core.send_text(&bid, "one".into());
         let dev = b.core.device.clone();
         until("ready", &mut [&mut a, &mut b], |c| texts(c[1], &aid) == ["one"] && relay.store.lock().unwrap().push(&dev).unwrap().is_some());
+        // Receipts and the profile follow on their own; b has to have confirmed them too.
+        let t = Instant::now();
+        until("quiet", &mut [&mut a, &mut b], |_| t.elapsed() > Duration::from_millis(600) && relay.store.lock().unwrap().queued(&dev, 0).unwrap().is_empty());
         drop(b);
         let watch = |token: &str| {
             let (tx, rx) = std::sync::mpsc::channel();
@@ -931,6 +974,32 @@ mod tests {
         assert!(!got.contains(&aid) && !got.contains(&bid) && !got.contains(&dev));
         drop(a);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_pass_for_the_call_server_is_what_coturn_expects() {
+        let http: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        let mut r = Relay::new(":memory:", 1 << 20, vec![], false);
+        let ask = |r: Shared| {
+            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+            let l = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+            let url = format!("http://{}/v2/turn", l.local_addr().unwrap());
+            rt.spawn(async move { axum::serve(l, app(r).into_make_service_with_connect_info::<SocketAddr>()).await });
+            let mut a = http.post(url).send_empty().unwrap();
+            let out = (a.status().as_u16(), a.body_mut().read_to_string().unwrap());
+            rt.shutdown_background();
+            out
+        };
+        assert_eq!(ask(r.clone()).0, 404);
+        r = Relay::new(":memory:", 1 << 20, vec![], false);
+        Arc::get_mut(&mut r).unwrap().turn = Some((vec!["turn:x:3478".into()], "secret".into()));
+        let (code, body) = ask(r);
+        let t: proto::Turn = serde_json::from_str(&body).unwrap();
+        let until: u64 = t.user.split(':').next().unwrap().parse().unwrap();
+        assert!(code == 200 && t.urls == ["turn:x:3478"] && until > 1_700_000_000 && t.pass.len() == 28 && t.pass.ends_with('='));
+        // Worked out with Python's hmac.
+        let sum = aws_lc_rs::hmac::sign(&aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, b"secret"), b"1700000000:a");
+        assert_eq!(vodozemac::base64_encode(sum.as_ref()), "3BYHAowNdl7aYyxYHgYptWA5YxM");
     }
 
     #[test]
@@ -1035,6 +1104,7 @@ mod tests {
             text(&C2S::Ack { id: i64::MIN }),
             text(&C2S::PublishDevices { list: "{}".into() }),
             text(&C2S::PublishKeys { identity: k(), seal: k(), fallback: k(), otks: vec![k(); 3] }),
+            text(&C2S::PublishPq { last: k(), one: vec![proto::SignedKey { key: "k".repeat(5000), sig: String::new() }; 3] }),
             text(&C2S::Push { endpoint: Some("http://127.0.0.1:22/".into()) }),
         ];
         for j in junk {

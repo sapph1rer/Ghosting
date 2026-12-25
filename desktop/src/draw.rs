@@ -367,7 +367,7 @@ mod tests {
         let mut marks = vec![
             Mark::Piece(Piece::new(words("สวัสดี ที่นี่", true), pos2(500.0, 100.0))),
             Mark::Piece(Piece::new(What::Emoji('😀'), pos2(200.0, 300.0))),
-            Mark::Piece(Piece::new(What::Sticker(crate::media::sticker_png("happy")), pos2(800.0, 300.0))),
+            Mark::Piece(Piece::new(What::Sticker(crate::media::sticker_png("laugh")), pos2(800.0, 300.0))),
             Mark::Line(Line { tool: Tool::Pen, color: Color32::from_rgb(0, 255, 0), width: 10.0, points: vec![pos2(10.0, 480.0), pos2(400.0, 480.0)] }),
         ];
         onto(&mut photo, &mut marks).unwrap();

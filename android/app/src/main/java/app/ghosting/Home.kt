@@ -149,7 +149,7 @@ private fun RowScope.TabItem(s: AppState, to: Screen, label: String, now: Screen
     ) {
         BadgedBox({
             androidx.compose.animation.AnimatedVisibility(count > 0, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
-                Badge(containerColor = strongColor, contentColor = Color.White) { Text(if (count > 99) "99+" else count.toString()) }
+                Badge(containerColor = strongColor, contentColor = onStrong) { Text(if (count > 99) "99+" else count.toString()) }
             }
         }, Modifier.graphicsLayer { scaleX = pop; scaleY = pop }) { icon(here, ink) }
         Text(label, color = ink, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -344,7 +344,7 @@ fun Tick(on: Boolean, size: Dp = 24.dp) {
     val k by animateFloatAsState(if (on) 1f else 0f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium), label = "tick")
     Box(Modifier.size(size).border(2.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), CircleShape), Alignment.Center) {
         Box(Modifier.size(size).graphicsLayer { scaleX = k; scaleY = k; alpha = k.coerceIn(0f, 1f) }.background(strongColor, CircleShape), Alignment.Center) {
-            Icon(Icons.Outlined.Check, null, Modifier.size(size * 0.66f), tint = Color.White)
+            Icon(Icons.Outlined.Check, null, Modifier.size(size * 0.66f), tint = onStrong)
         }
     }
 }

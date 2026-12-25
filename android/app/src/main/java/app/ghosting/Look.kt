@@ -5,8 +5,10 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -69,6 +71,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -86,15 +89,14 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import uniffi.ghosting_ffi.MsgState
 
-/** White text stays above 4.5:1 on the blue. */
 object Brand {
-    val blue = Color(0xFF1B78CC)
     val violet = Color(0xFF6A4FE8)
     val green = Color(0xFF2E9E5B)
 }
 
-/** Badges, round buttons, ticks: the colour of the chosen theme, with white on it. */
+/** Badges, round buttons, ticks: the colour of the chosen theme, and what stands on it. */
 val strongColor: Color @Composable get() = LocalSkin.current.strong
+val onStrong: Color @Composable get() = on(LocalSkin.current.strong)
 
 /** Thai in Mitr, a step lighter than asked because it is a heavy face. It has no other letters, so the rest stays in the phone's own font. */
 private val Thai = FontFamily(Font(R.font.mitr_regular), Font(R.font.mitr_regular, FontWeight.Medium), Font(R.font.mitr_medium, FontWeight.SemiBold))
@@ -139,15 +141,15 @@ fun GhostTheme(mode: ThemeMode, look: Look, content: @Composable () -> Unit) {
         }
     }
     val colors = if (dark) darkColorScheme(
-        background = Color(0xFF1A232E), onBackground = Color(0xFFF1F4F7), surface = Color(0xFF1A232E), onSurface = Color(0xFFF1F4F7), onSurfaceVariant = Color(0xFF93A1B0),
-        surfaceContainerLowest = Color(0xFF131A22), surfaceContainerLow = Color(0xFF232E3B), surfaceContainer = Color(0xFF263240),
-        surfaceContainerHigh = Color(0xFF2A3746), surfaceContainerHighest = Color(0xFF344354), surfaceVariant = Color(0xFF2A3746),
-        outline = Color(0xFF7F8E9E), outlineVariant = Color(0xFF313F4E),
+        background = Color(0xFF17191C), onBackground = Color(0xFFF1F2F3), surface = Color(0xFF17191C), onSurface = Color(0xFFF1F2F3), onSurfaceVariant = Color(0xFF9DA2A8),
+        surfaceContainerLowest = Color(0xFF101113), surfaceContainerLow = Color(0xFF202327), surfaceContainer = Color(0xFF26292E),
+        surfaceContainerHigh = Color(0xFF2B2E33), surfaceContainerHighest = Color(0xFF383C42), surfaceVariant = Color(0xFF2B2E33),
+        outline = Color(0xFF82878E), outlineVariant = Color(0xFF33373C), inverseSurface = Color(0xFFE2E4E6), inverseOnSurface = Color(0xFF17191C),
     ) else lightColorScheme(
-        background = Color.White, onBackground = Color(0xFF14181F), surface = Color.White, onSurface = Color(0xFF14181F), onSurfaceVariant = Color(0xFF626E7B),
-        surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF0F3F6), surfaceContainer = Color(0xFFF6F8FA),
-        surfaceContainerHigh = Color(0xFFE9EEF3), surfaceContainerHighest = Color(0xFFDFE6ED), surfaceVariant = Color(0xFFE9EEF3),
-        outline = Color(0xFF7A8694), outlineVariant = Color(0xFFE1E7ED),
+        background = Color.White, onBackground = Color(0xFF15171A), surface = Color.White, onSurface = Color(0xFF15171A), onSurfaceVariant = Color(0xFF666A70),
+        surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF2F3F4), surfaceContainer = Color(0xFFF7F8F8),
+        surfaceContainerHigh = Color(0xFFEBECEE), surfaceContainerHighest = Color(0xFFE0E2E5), surfaceVariant = Color(0xFFEBECEE),
+        outline = Color(0xFF7E8288), outlineVariant = Color(0xFFE3E5E8), inverseSurface = Color(0xFF2B2E33), inverseOnSurface = Color(0xFFF1F2F3),
     )
     CompositionLocalProvider(LocalDark provides dark) {
         MaterialTheme(colorScheme = colors, typography = Type) {
@@ -161,7 +163,7 @@ fun GhostTheme(mode: ThemeMode, look: Look, content: @Composable () -> Unit) {
 fun Dressed(look: Look, content: @Composable () -> Unit) {
     val dark = LocalDark.current
     val skin = remember(look, dark) { look.skin(dark) }
-    val soft = lerp(skin.strong, if (dark) MaterialTheme.colorScheme.background else Color.White, if (dark) 0.6f else 0.84f)
+    val soft = lerp(skin.strong, if (dark) MaterialTheme.colorScheme.background else Color.White, if (!dark) 0.84f else if (skin.strong.luminance() > 0.3f) 0.8f else 0.6f)
     val onSoft = lerp(skin.strong, if (dark) Color.White else Color.Black, if (dark) 0.85f else 0.45f)
     CompositionLocalProvider(LocalLook provides look, LocalSkin provides skin) {
         MaterialTheme(
@@ -230,14 +232,15 @@ fun IconTile(icon: ImageVector, color: Color, size: Dp = 32.dp) = Box(Modifier.s
 fun BarTitle(text: String) = Text(text, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
 /** The round button that does the main thing: new chat, send. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun RoundButton(icon: ImageVector, label: String, size: Dp, onClick: () -> Unit) {
+fun RoundButton(icon: ImageVector, label: String, size: Dp, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     Box(
         Modifier.press(source).size(size).shadow(if (size > 50.dp) 6.dp else 0.dp, CircleShape).background(strongColor, CircleShape)
-            .clip(CircleShape).clickable(source, ripple(), role = Role.Button, onClickLabel = label, onClick = onClick),
+            .clip(CircleShape).combinedClickable(source, ripple(), role = Role.Button, onClickLabel = label, onLongClick = onLongClick, onClick = onClick),
         Alignment.Center,
-    ) { Icon(icon, label, tint = Color.White) }
+    ) { Icon(icon, label, tint = onStrong) }
 }
 
 /** Bars float: round buttons and pills with the page showing between them. */

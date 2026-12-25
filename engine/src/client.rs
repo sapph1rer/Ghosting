@@ -1,7 +1,8 @@
 //! One unlocked profile: engine state + encrypted file + relay connection.
-use crate::chat::{prepare, Core, FileRef, FileState, Item, MsgBody};
+use crate::chat::{prepare, Core, FileRef, FileState, Item, MsgBody, Queued, STORIES};
 use crate::net::{self, Event, Net, Outcome, Req};
 use crate::store::{self, Vault};
+use crate::tor::TOR;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -22,6 +23,11 @@ pub struct Client {
     /// Outbox entry and attachment on their way right now; one at a time keeps messages in order.
     sending: Option<u64>,
     getting: Option<String>,
+    /// The same for a call, which has a line of its own; and the way for its sound and picture.
+    calling: Option<u64>,
+    turn: Turn,
+    /// The call that `call_setup` was already given out for.
+    begun: Option<String>,
     /// After a failure, wait until then before the next try.
     resume: Instant,
     /// Lookups without an answer yet, and downloads that failed; both forgotten at every retry.
@@ -29,6 +35,22 @@ pub struct Client {
     skip: HashSet<String>,
     /// Two copies running on one profile would overwrite each other's keys.
     _lock: std::fs::File,
+}
+
+#[derive(Default)]
+enum Turn {
+    #[default]
+    None,
+    Asked,
+    Got(proto::Turn),
+}
+
+/// What WebRTC needs to begin.
+pub struct CallSetup {
+    pub turn: proto::Turn,
+    pub key: Vec<u8>,
+    /// Their half, when I'm the one who answers.
+    pub offer: Option<String>,
 }
 
 pub const MIN_PASSWORD: usize = 8;
@@ -63,8 +85,7 @@ pub struct Packed {
 /// The slow half of sending a file. `looks`: a photo or video that can be looked at once or twice; 0 = any file, for good. `dir`: `Client::files_dir`. Needs no lock on the profile.
 pub fn pack(dir: &Path, name: String, data: &[u8], looks: u8) -> Result<Packed, String> {
     let (name, pieces) = prepare(name, data)?;
-    let picture = [".jpg", ".jpeg", ".png", ".webp", ".gif"].iter().any(|e| name.to_lowercase().ends_with(e));
-    if looks > 0 && !picture && !crate::chat::is_video(&name) {
+    if looks > 0 && !crate::chat::is_visual(&name) {
         return Err("Only a photo or a video can be sent to view once".into());
     }
     let run = || -> std::io::Result<Vec<FileRef>> {
@@ -328,7 +349,10 @@ impl Client {
                 let _ = std::fs::remove_file(f.path());
             }
         }
-        Client { core, vault, path, net, notify, wiped: false, online: false, retried: now, sending: None, getting: None, resume: now, asked: HashSet::new(), skip: HashSet::new(), _lock: lock }
+        Client { core, vault, path, net, notify, wiped: false, online: false, retried: now, sending: None, getting: None,
+            calling: None,
+            turn: Turn::None,
+            begun: None, resume: now, asked: HashSet::new(), skip: HashSet::new(), _lock: lock }
     }
 
     /// Reconnects right away.
@@ -336,7 +360,7 @@ impl Client {
         self.set_network(url, self.core.v2.proxy.clone().as_deref())
     }
 
-    /// SOCKS5 host:port for everything sent to the relay, or None. Reconnects right away.
+    /// SOCKS5 host:port for everything sent to the relay, `TOR`, or None. Reconnects right away.
     pub fn set_proxy(&mut self, proxy: Option<&str>) -> Result<(), String> {
         self.set_network(&self.core.server.clone(), proxy)
     }
@@ -349,13 +373,30 @@ impl Client {
         if server == self.core.server && proxy == self.core.v2.proxy {
             return Ok(());
         }
+        let left_tor = self.core.v2.proxy.as_deref() == Some(TOR) && proxy.as_deref() != Some(TOR);
         (self.core.server, self.core.v2.proxy) = (server, proxy);
         self.core.dirty = true;
         // Dropping the old one closes its connection; anything half sent goes again and is recognised there.
         self.net = net::spawn(self.core.server.clone(), self.core.v2.proxy.clone(), self.notify.clone());
         (self.online, self.sending, self.getting, self.resume) = (false, None, None, Instant::now());
         self.asked.clear();
+        if left_tor {
+            crate::tor::stop();
+        }
         Ok(())
+    }
+
+    /// The start of an e-mail about a problem. The user reads, changes and sends it themself.
+    pub fn report(&self, app: &str) -> String {
+        let way = if self.uses_tor() { "Tor" } else if self.core.v2.proxy.is_some() { "proxy" } else { "direct" };
+        let state = if self.online { "online" } else { "offline" };
+        let recent: String = self.core.recent().map(|n| format!("\n- {n}")).collect();
+        format!("\n\n\n---\n{app}\nConnection: {state}, {way}{}{recent}", if recent.is_empty() { "" } else { "\nLast messages from the app:" })
+    }
+
+    /// Everything goes through the app's own Tor.
+    pub fn uses_tor(&self) -> bool {
+        self.core.v2.proxy.as_deref() == Some(TOR)
     }
 
     pub fn files_dir(&self) -> PathBuf {
@@ -371,7 +412,8 @@ impl Client {
     }
 
     fn body(&self, chat: &str, msg: &str) -> Option<&MsgBody> {
-        self.core.chats.get(chat)?.msgs.iter().find(|m| m.id == msg).map(|m| &m.body)
+        let msgs = if chat == STORIES { &self.core.v2.stories } else { &self.core.chats.get(chat)?.msgs };
+        msgs.iter().find(|m| m.id == msg).map(|m| &m.body)
     }
 
     /// The whole attached file. Not a view-once photo: that is `open_once`.
@@ -420,12 +462,24 @@ impl Client {
 
     /// The quick half of sending a file.
     pub fn send_packed(&mut self, chat: &str, p: Packed) -> Result<(), String> {
+        let looks = p.looks;
+        let (name, parts) = self.unpack(p)?;
+        self.core.send_parts(chat, name, parts, looks);
+        Ok(())
+    }
+
+    /// The same as a story.
+    pub fn story_packed(&mut self, p: Packed) -> Result<(), String> {
+        let (name, parts) = self.unpack(p)?;
+        self.core.story_file(name, parts)
+    }
+
+    fn unpack(&mut self, p: Packed) -> Result<(String, Vec<FileRef>), String> {
         let dir = self.files_dir();
         for f in &p.parts {
             std::fs::rename(dir.join(format!("{}.part", f.id)), dir.join(&f.id)).map_err(|e| format!("Couldn't save: {e}"))?;
         }
-        self.core.send_parts(chat, p.name, p.parts, p.looks);
-        Ok(())
+        Ok((p.name, p.parts))
     }
 
     /// `history`: also send it what was said before, with the newest files.
@@ -554,6 +608,18 @@ impl Client {
                     self.asked.remove(&account);
                     self.core.on_devices(account, list);
                 }
+                Event::Turn(t) => match t {
+                    Some(t) if self.core.call.is_some() => self.turn = Turn::Got(t),
+                    None if self.core.call.is_some() => {
+                        self.core.notice = Some("The server can't carry calls yet".into());
+                        self.core.call_failed();
+                    }
+                    _ => {}
+                },
+                Event::Item(n, r) if self.calling == Some(n) => {
+                    self.calling = None;
+                    self.core.item_done(n, r);
+                }
                 Event::Item(n, r) => {
                     self.sending = None;
                     if r == Outcome::Offline || r == Outcome::Later {
@@ -577,6 +643,7 @@ impl Client {
             return false;
         }
         self.core.sweep();
+        self.core.send_due();
         self.take_history();
         self.core.flush_receipts();
         if self.online && self.retried.elapsed() >= Duration::from_secs(20) {
@@ -615,6 +682,21 @@ impl Client {
                 http(Req::Devices(id));
             }
         }
+        match self.core.call {
+            None => self.turn = Turn::None,
+            // Asked for while it still rings, so answering is quick.
+            Some(_) if matches!(self.turn, Turn::None) => {
+                self.turn = Turn::Asked;
+                let _ = self.net.fast.send(Req::Turn);
+            }
+            _ => {}
+        }
+        if self.calling.is_none() {
+            if let Some(Queued { n, item: Item::Send { to, payload, quiet, live, .. }, .. }) = self.core.next_call_item().cloned() {
+                let _ = self.net.fast.send(Req::Send { n, body: serde_json::to_string(&proto::Send { to, payload, quiet, live }).expect("serialize") });
+                self.calling = Some(n);
+            }
+        }
         if self.sending.is_none() && Instant::now() >= self.resume {
             if let Some(q) = self.core.next_item() {
                 let n = q.n;
@@ -633,6 +715,19 @@ impl Client {
                 self.getting = Some(f.id.clone());
             }
         }
+    }
+
+    /// Everything is there to begin with sound and picture: my call goes out, or I answered. Once per call.
+    pub fn call_setup(&mut self) -> Option<CallSetup> {
+        use crate::chat::Step;
+        let c = self.core.call.as_mut().filter(|c| c.step == if c.out { Step::Calling(false) } else { Step::Connecting })?;
+        let Turn::Got(turn) = &self.turn else { return None };
+        if self.begun.as_ref() == Some(&c.id) {
+            return None;
+        }
+        self.begun = Some(c.id.clone());
+        let turn = turn.clone();
+        Some(CallSetup { turn, key: crate::chat::call_key(&c.key), offer: if c.out { None } else { c.theirs.take() } })
     }
 
     /// Delete this profile from disk (revoked, or the user asked).

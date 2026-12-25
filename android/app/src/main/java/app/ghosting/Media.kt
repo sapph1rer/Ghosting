@@ -8,7 +8,6 @@ import android.graphics.Canvas
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.drawable.Animatable
 import android.media.ExifInterface
 import android.os.Build
@@ -148,81 +147,10 @@ fun GifImage(bytes: ByteArray, modifier: Modifier) {
     }
 }
 
-// ---------- stickers: our own ghost, drawn in code ----------
+// ---------- stickers: the same files as on the PC, from assets/stickers ----------
 
-val STICKERS = listOf("happy", "wink", "love", "laugh", "sad", "surprised", "angry", "sleepy", "cool")
+val STICKERS = listOf("boo", "wink", "love", "laugh", "sad", "surprised")
 
-fun stickerBitmap(mood: String, size: Int = 384): Bitmap {
-    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-    val c = Canvas(bitmap)
-    c.scale(size / 100f, size / 100f) // everything below is in a 100x100 box
-    val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    fun fill(color: Long) = p.apply { style = Paint.Style.FILL; this.color = color.toInt() }
-    fun line(color: Long, w: Float) = p.apply { style = Paint.Style.STROKE; this.color = color.toInt(); strokeWidth = w; strokeCap = Paint.Cap.ROUND }
-    val ink = 0xFF1F2A44
+fun stickerPng(mood: String): ByteArray = object {}.javaClass.getResourceAsStream("/$mood.png")!!.use { it.readBytes() }
 
-    val body = Path().apply {
-        moveTo(18f, 86f)
-        lineTo(18f, 45f)
-        cubicTo(18f, 2f, 82f, 2f, 82f, 45f)
-        lineTo(82f, 86f)
-        quadTo(74f, 96f, 66f, 86f)
-        quadTo(58f, 76f, 50f, 86f)
-        quadTo(42f, 96f, 34f, 86f)
-        quadTo(26f, 76f, 18f, 86f)
-        close()
-    }
-    c.drawPath(body, fill(if (mood == "angry") 0xFFFFD9D2 else 0xFFFFFFFF))
-    c.drawPath(body, line(0xFF2C6BED, 3.5f))
-
-    fun eye(x: Float) = c.drawOval(x - 4f, 35f, x + 4f, 47f, fill(ink))
-    fun closed(x: Float, up: Boolean) {
-        val arc = Path().apply { moveTo(x - 6f, 42f); quadTo(x, if (up) 33f else 50f, x + 6f, 42f) }
-        c.drawPath(arc, line(ink, 3.2f))
-    }
-    fun heart(x: Float, y: Float, r: Float, color: Long) {
-        val h = Path().apply {
-            moveTo(x, y + r)
-            cubicTo(x - 2f * r, y - 0.3f * r, x - 0.8f * r, y - 1.6f * r, x, y - 0.5f * r)
-            cubicTo(x + 0.8f * r, y - 1.6f * r, x + 2f * r, y - 0.3f * r, x, y + r)
-            close()
-        }
-        c.drawPath(h, fill(color))
-    }
-    fun smile(depth: Float) = c.drawPath(Path().apply { moveTo(40f, 57f); quadTo(50f, 57f + depth, 60f, 57f) }, line(ink, 3.2f))
-    fun openMouth(r: Float) = c.drawCircle(50f, 61f, r, fill(ink))
-
-    when (mood) {
-        "happy" -> { eye(38f); eye(62f); smile(12f) }
-        "wink" -> { eye(38f); closed(62f, true); smile(14f) }
-        "love" -> { heart(37f, 41f, 7f, 0xFFE5484D); heart(63f, 41f, 7f, 0xFFE5484D); smile(14f) }
-        "laugh" -> {
-            closed(37f, true); closed(63f, true)
-            c.drawArc(38f, 46f, 62f, 70f, 0f, 180f, true, fill(ink))
-        }
-        "sad" -> {
-            eye(38f); eye(62f); smile(-10f)
-            c.drawOval(58f, 49f, 65f, 60f, fill(0xFF4BA3C7))
-        }
-        "surprised" -> { eye(38f); eye(62f); openMouth(7f) }
-        "angry" -> {
-            eye(38f); eye(62f); smile(-8f)
-            c.drawLine(30f, 29f, 44f, 34f, line(ink, 3.5f))
-            c.drawLine(70f, 29f, 56f, 34f, line(ink, 3.5f))
-        }
-        "sleepy" -> {
-            closed(37f, false); closed(63f, false); openMouth(3.5f)
-            fill(0xFF2C6BED).apply { textSize = 16f; isFakeBoldText = true }
-            c.drawText("Z", 78f, 22f, p)
-            p.textSize = 11f
-            c.drawText("z", 90f, 12f, p)
-        }
-        "cool" -> {
-            c.drawRoundRect(27f, 34f, 47f, 47f, 5f, 5f, fill(ink))
-            c.drawRoundRect(53f, 34f, 73f, 47f, 5f, 5f, fill(ink))
-            c.drawLine(45f, 37f, 55f, 37f, line(ink, 3f))
-            smile(10f)
-        }
-    }
-    return bitmap
-}
+fun stickerBitmap(mood: String): Bitmap = stickerPng(mood).let { BitmapFactory.decodeByteArray(it, 0, it.size) }
