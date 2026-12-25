@@ -137,7 +137,7 @@ The app reads a small note from our website about the newest version. It install
 ## 6. What we know is not perfect
 
 1. No outside review yet.
-2. During a call our server sees both IP addresses at the same time. It could tell which address talks to which, but not what is said. It writes nothing down.
+2. During a call our server sees the IP addresses of everyone in it at the same time. It could tell which address talks to which, but not what is said. It writes nothing down.
 3. The envelope key stays the same for as long as a device exists. Whoever takes it from an unlocked device can tell who sent envelopes recorded earlier. The messages inside stay closed.
 4. While 0.5.x is supported, a hostile relay can hide the newer keys at the *first* contact and so force the older protocol. The envelope is post-quantum all the same.
 5. Read receipts and "typing" are always on in one-to-one chats between people who accepted each other.

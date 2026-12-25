@@ -38,11 +38,11 @@ To pass anything on, a server has to see some things. These are held in memory o
 
 | What | When | Until |
 |---|---|---|
-| Your IP address | While you are connected, and briefly to stop floods | You disconnect. The counters against floods forget it within about an hour |
+| Your IP address | While you are connected, and briefly to stop floods | You disconnect. The counters against floods forget it within about an hour, or up to seven if you sent hundreds of megabytes |
 | When you are online | While you are connected | You disconnect (only the hour above is kept) |
 | Which device an envelope is for, and its padded size | While it is passed on | It is delivered (see the table above) |
 | "Typing" signals | Passed on to devices that are online | At once; never stored |
-| Both IP addresses of a call, and how much data flows | During the call | The call ends |
+| The IP addresses of everyone in a call, and how much data flows | During the call | The call ends |
 
 With **Tor** (Settings > Connection) we see the address of a Tor exit instead of yours. Calls don't work over Tor.
 

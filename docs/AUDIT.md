@@ -99,7 +99,7 @@ a hostile relay can withhold the post-quantum bundle and so force Olm for a firs
 - Names and passwords for the TURN server come from `POST /v2/turn`: valid for 12 hours, random, tied to no account
   (`draft-uberti-behave-turn-rest`, HMAC-SHA1, which is what coturn implements).
 - coturn (`deploy/turnserver.conf`) may only forward to its own address, so it is no proxy into other networks. It keeps no log.
-  **While a call lasts it sees both addresses, and so could tell who talks to whom.** It can't see or hear anything.
+  **While a call lasts it sees the addresses of everyone in it, and so could tell who talks to whom.** It can't see or hear anything.
 - Every encoded frame is encrypted with AES-GCM (WebRTC's FrameCryptor) under a random key from the offer. FrameCryptor derives a
   **128-bit** key from it with PBKDF2 and a fixed salt.
 - Opus runs at a constant bit rate, because packet sizes of a variable one can give away spoken words.
@@ -114,7 +114,7 @@ Rust, axum, SQLite. Stores envelopes until the device confirms them, 14 days at 
 log. A device that hasn't connected for 180 days is forgotten; an account's signed list of devices stays, so that a removed device can't put an old
 one back. Caddy in front terminates TLS and logs nothing either. Accounts are proven with a signed challenge on the WebSocket; sending,
 lookups and files are anonymous. Limits per address (requests, bytes stored, requests at once, open connections) are kept in memory for about
-an hour. Files go through a temporary file, never whole through memory. When space runs out, files are refused first and keys last. The settings are in `deploy/`; the
+an hour, up to seven after hundreds of megabytes. Files go through a temporary file, never whole through memory. When space runs out, files are refused first and keys last. The settings are in `deploy/`; the
 systemd unit gives the program no home, no capabilities, no core dumps and no swap.
 
 ## 8. Known weaknesses and decisions we would like a second opinion on
