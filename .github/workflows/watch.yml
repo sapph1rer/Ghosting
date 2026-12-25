@@ -1,0 +1,20 @@
+# Looks at ghostrelay.link from outside every half hour. When a run fails, GitHub mails the repository's owner.
+name: Is ghostrelay.link up
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Website, update note and relay
+        run: |
+          again() { for i in 1 2 3; do "$@" && return; sleep 40; done; echo "::error::$1 failed three times"; exit 1; }
+          site() { curl -fsS -m 15 -o /dev/null https://ghostrelay.link/en/; }
+          update() { curl -fsS -m 15 https://ghostrelay.link/update.json | jq -e '.sig and (.note | fromjson | .version)' > /dev/null; }
+          relay() { [ "$(curl -s --http1.1 -m 5 -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' https://ghostrelay.link/ws)" = 101 ]; }
+          certificate() { echo | openssl s_client -connect ghostrelay.link:443 -servername ghostrelay.link 2> /dev/null | openssl x509 -noout -checkend 864000; }
+          again site; again update; again relay; again certificate

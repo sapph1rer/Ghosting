@@ -1,0 +1,1062 @@
+//! Ghosting relay: a mailbox for sealed envelopes. It knows which device picks up mail, never who sent it.
+//! No logs, no IP addresses on disk; everything is deleted once fetched, or after two weeks.
+mod store;
+
+use axum::{
+    Extension,
+    body::Bytes,
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        ConnectInfo, DefaultBodyLimit, Request, State,
+    },
+    http::{HeaderMap, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use proto::{auth_message, valid_blob, Lookup, Reads, SignedList, BLOB_HEADER, C2S, MAX_BLOB, MAX_ENVELOPE, MAX_LIVE, S2C};
+use std::{
+    collections::{HashMap, HashSet},
+    net::{IpAddr, SocketAddr},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use store::{Published, Put, Store};
+use tokio::sync::mpsc::{channel, unbounded_channel, Receiver, Sender, UnboundedSender};
+use vodozemac::{Ed25519PublicKey, Ed25519Signature};
+
+/// Requests one address may burst, and how many come back per second. Phones on one mobile network share an address.
+const BURST: f32 = 600.0;
+const REFILL: f32 = 20.0;
+/// Longer than the clients' 25 s ping.
+const SILENCE: Duration = Duration::from_secs(90);
+const WATCH_PING: Duration = Duration::from_secs(240);
+
+enum Wake {
+    New,
+    Revoked(String),
+}
+
+struct Relay {
+    store: Mutex<Store>,
+    /// The last one takes envelopes that aren't stored. It is short: whatever doesn't fit is dropped.
+    online: Mutex<HashMap<String, (u64, UnboundedSender<Wake>, Sender<String>)>>,
+    next: std::sync::atomic::AtomicU64,
+    /// In memory only.
+    limits: Mutex<HashMap<IpAddr, (f32, Instant)>>,
+    /// Locked phones waiting to hear that something came, by the hash of their token.
+    watchers: Mutex<HashMap<String, (u64, UnboundedSender<i64>)>>,
+    /// Devices with a wake-up ping already scheduled.
+    pinging: Mutex<HashSet<String>>,
+    /// Pings go only to addresses that start with one of these, so nobody can aim the relay at other servers.
+    push: Vec<String>,
+    ping_after: Duration,
+    /// Behind a reverse proxy the client's address is in X-Forwarded-For.
+    proxy: bool,
+}
+
+type Shared = Arc<Relay>;
+
+impl Relay {
+    fn new(db: &str, max_bytes: i64, push: Vec<String>, proxy: bool) -> Shared {
+        Arc::new(Relay {
+            store: Mutex::new(Store::open(db, max_bytes).expect("open database")),
+            online: Mutex::default(),
+            next: 0.into(),
+            limits: Mutex::default(),
+            watchers: Mutex::default(),
+            pinging: Mutex::default(),
+            push,
+            ping_after: Duration::from_secs(10),
+            proxy,
+        })
+    }
+
+    /// Run on a worker thread: the disk must not hold up the network.
+    async fn db<T: Send + 'static>(self: &Arc<Self>, f: impl FnOnce(&mut Store) -> rusqlite::Result<T> + Send + 'static) -> Result<T, StatusCode> {
+        let me = self.clone();
+        let r = tokio::task::spawn_blocking(move || f(&mut me.store.lock().unwrap_or_else(|p| p.into_inner()))).await;
+        r.ok().and_then(Result::ok).ok_or(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+
+    fn allow(&self, ip: IpAddr, cost: f32) -> bool {
+        // One home or server gets a whole /64 of IPv6.
+        let ip = match ip {
+            IpAddr::V6(v) if v.to_ipv4_mapped().is_none() => IpAddr::V6((u128::from(v) >> 64 << 64).into()),
+            ip => ip,
+        };
+        let mut m = self.limits.lock().unwrap();
+        if m.len() > 10_000 {
+            m.retain(|_, (left, at)| *left + at.elapsed().as_secs_f32() * REFILL < BURST);
+        }
+        let (left, at) = m.entry(ip).or_insert((BURST, Instant::now()));
+        *left = (*left + at.elapsed().as_secs_f32() * REFILL).min(BURST);
+        *at = Instant::now();
+        let ok = *left >= cost;
+        if ok {
+            *left -= cost;
+        }
+        ok
+    }
+
+    fn wake(&self, dev: &str, w: Wake) {
+        if let Some((_, tx, _)) = self.online.lock().unwrap().get(dev) {
+            let _ = tx.send(w);
+        }
+    }
+
+    /// If the device hasn't picked its mail up shortly, send its phone an empty ping.
+    fn ping_later(self: &Arc<Self>, dev: String) {
+        if !self.pinging.lock().unwrap().insert(dev.clone()) {
+            return;
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut told = 0;
+            loop {
+                tokio::time::sleep(me.ping_after).await;
+                // Before looking: mail that comes after the look starts a round of its own.
+                me.pinging.lock().unwrap().remove(&dev);
+                let d = dev.clone();
+                let (newest, url) = me.db(move |s| Ok((s.newest(&d)?, s.push(&d)?))).await.unwrap_or_default();
+                let Some(url) = url.filter(|u| newest > told && me.may_push(u)) else { break };
+                told = newest;
+                if url.starts_with(proto::WAKE_PREFIX) {
+                    return me.tell_watcher(&url, newest);
+                }
+                if !me.pinging.lock().unwrap().insert(dev.clone()) {
+                    break;
+                }
+                me.post_ping(url).await;
+                // Not too often: this goes through someone else's server.
+                tokio::time::sleep(me.ping_after * 5).await;
+            }
+        });
+    }
+
+    fn tell_watcher(&self, endpoint: &str, newest: i64) {
+        if let Some((_, tx)) = self.watchers.lock().unwrap().get(endpoint) {
+            let _ = tx.send(newest);
+        }
+    }
+
+    async fn post_ping(&self, url: String) {
+        let _ = tokio::task::spawn_blocking(move || {
+            let a: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).max_redirects(0).user_agent("").build().into();
+            let _ = a.post(url).send("ping");
+        })
+        .await;
+    }
+
+    fn may_push(&self, url: &str) -> bool {
+        url.len() < 500 && (url.starts_with(proto::WAKE_PREFIX) || self.push.iter().any(|p| url.starts_with(p)))
+    }
+}
+
+fn app(relay: Shared) -> Router {
+    Router::new()
+        .route("/ws", get(upgrade))
+        .route("/wake", get(upgrade_wake))
+        .route("/v2/keys", post(keys))
+        .route("/v2/devices", post(devices))
+        .route("/v2/send", post(send_envelope))
+        .route("/v2/blob/reads", post(blob_reads))
+        .route("/v2/blob/done", post(blob_done))
+        .route("/v2/blob/get", post(blob_get))
+        .layer(DefaultBodyLimit::max(MAX_ENVELOPE + 1024))
+        .route("/v2/blob/put", post(blob_put).layer(DefaultBodyLimit::max(MAX_BLOB)))
+        .layer(middleware::from_fn_with_state(relay.clone(), limit))
+        .with_state(relay)
+}
+
+#[tokio::main]
+async fn main() {
+    let addr = std::env::args().nth(1).unwrap_or_else(|| "127.0.0.1:8080".into());
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let db = var("GHOSTING_DB").unwrap_or_else(|| "relay.db".into());
+    let gb: i64 = var("GHOSTING_MAX_GB").and_then(|v| v.parse().ok()).unwrap_or(5);
+    // The slash keeps https://ntfy.example from also matching https://ntfy.example.evil.com
+    let push = var("GHOSTING_PUSH").map_or(vec![], |v| v.split(',').map(|p| format!("{}/", p.trim().trim_end_matches('/'))).collect());
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let relay = Relay::new(&db, gb << 30, push, var("GHOSTING_BEHIND_PROXY").is_some());
+    let r = relay.clone();
+    tokio::spawn(async move {
+        loop {
+            let _ = r.db(|s| s.expire()).await;
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        }
+    });
+    let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind");
+    println!("ghosting relay on ws://{addr}/ws, mailbox in {db}, no logs");
+    axum::serve(listener, app(relay).into_make_service_with_connect_info::<SocketAddr>()).await.expect("serve");
+}
+
+async fn limit(State(r): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut req: Request, next: Next) -> Response {
+    // The last entry is the one our own proxy added; anything before it is up to the client.
+    let forwarded = |h: &HeaderMap| h.get_all("x-forwarded-for").iter().next_back()?.to_str().ok()?.rsplit(',').next()?.trim().parse().ok();
+    let ip = if r.proxy { forwarded(req.headers()).unwrap_or(peer.ip()) } else { peer.ip() };
+    let cost = match req.uri().path() {
+        "/v2/blob/put" => 20.0,
+        "/v2/keys" => 5.0, // uses up someone's one-time key
+        _ => 1.0,
+    };
+    if r.allow(ip, cost) {
+        req.extensions_mut().insert(ip);
+        next.run(req).await
+    } else {
+        StatusCode::TOO_MANY_REQUESTS.into_response()
+    }
+}
+
+// ---------- anonymous: sending and lookups ----------
+
+async fn keys(State(r): State<Shared>, Json(q): Json<Lookup>) -> Result<Response, StatusCode> {
+    Ok(Json(r.db(move |s| s.keys(&q.id)).await?).into_response())
+}
+
+async fn devices(State(r): State<Shared>, Json(q): Json<Lookup>) -> Result<Response, StatusCode> {
+    Ok(Json(r.db(move |s| s.list(&q.id)).await?).into_response())
+}
+
+fn status(p: Put) -> StatusCode {
+    match p {
+        Put::Ok => StatusCode::OK,
+        Put::Unknown => StatusCode::NOT_FOUND,
+        Put::Full => StatusCode::INSUFFICIENT_STORAGE,
+    }
+}
+
+async fn send_envelope(State(r): State<Shared>, Json(m): Json<proto::Send>) -> Result<StatusCode, StatusCode> {
+    if m.payload.len() > MAX_ENVELOPE {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    if m.live {
+        if m.payload.len() > MAX_LIVE {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        if let Some((_, _, tx)) = r.online.lock().unwrap().get(&m.to) {
+            let _ = tx.try_send(m.payload);
+        }
+        // The same answer either way: whether someone is online is nobody's business.
+        return Ok(StatusCode::OK);
+    }
+    let dev = m.to.clone();
+    let put = r.db(move |s| s.put(&m.to, &m.payload, m.quiet)).await?;
+    if put == Put::Ok {
+        r.wake(&dev, Wake::New);
+        if !m.quiet {
+            r.ping_later(dev);
+        }
+    }
+    Ok(status(put))
+}
+
+fn blob_id(h: &HeaderMap) -> Result<String, StatusCode> {
+    h.get(BLOB_HEADER).and_then(|v| v.to_str().ok()).filter(|v| valid_blob(v)).map(String::from).ok_or(StatusCode::BAD_REQUEST)
+}
+
+async fn blob_put(State(r): State<Shared>, h: HeaderMap, body: Bytes) -> Result<StatusCode, StatusCode> {
+    let id = blob_id(&h)?;
+    Ok(status(r.db(move |s| s.put_blob(&id, &body)).await?))
+}
+
+async fn blob_get(State(r): State<Shared>, h: HeaderMap) -> Result<Vec<u8>, StatusCode> {
+    let id = blob_id(&h)?;
+    r.db(move |s| s.blob(&id)).await?.ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn blob_done(State(r): State<Shared>, h: HeaderMap) -> Result<StatusCode, StatusCode> {
+    let id = blob_id(&h)?;
+    r.db(move |s| s.count_blob(&id, None)).await.map(|()| StatusCode::OK)
+}
+
+async fn blob_reads(State(r): State<Shared>, Json(q): Json<Reads>) -> Result<StatusCode, StatusCode> {
+    r.db(move |s| s.count_blob(&q.id, Some(q.n))).await.map(|()| StatusCode::OK)
+}
+
+// ---------- identified: receiving ----------
+
+async fn upgrade(up: WebSocketUpgrade, State(r): State<Shared>, Extension(ip): Extension<IpAddr>) -> Response {
+    up.max_message_size(256 << 10).on_upgrade(move |ws| conn(ws, r, ip))
+}
+
+fn verify(id: &str, msg: &str, sig: &str) -> bool {
+    let (Ok(k), Ok(s)) = (Ed25519PublicKey::from_base64(id), Ed25519Signature::from_base64(sig)) else {
+        return false;
+    };
+    k.verify(msg.as_bytes(), &s).is_ok()
+}
+
+async fn send(ws: &mut WebSocket, m: &S2C) -> Option<()> {
+    let txt = serde_json::to_string(m).expect("serialize");
+    // A stuck client must not hold its connection for ever.
+    tokio::time::timeout(SILENCE, ws.send(Message::Text(txt.into()))).await.ok()?.ok()
+}
+
+/// Next client message; None = closed, silent or garbage (we drop the connection).
+async fn recv(ws: &mut WebSocket) -> Option<C2S> {
+    loop {
+        match tokio::time::timeout(SILENCE, ws.recv()).await.ok()?? {
+            Ok(Message::Text(t)) => return serde_json::from_str(&t).ok(),
+            Ok(Message::Close(_)) | Err(_) => return None,
+            Ok(_) => {}
+        }
+    }
+}
+
+async fn conn(mut ws: WebSocket, r: Shared, ip: IpAddr) {
+    let mut nonce = [0u8; 32];
+    getrandom::fill(&mut nonce).expect("rng");
+    let nonce = vodozemac::base64_encode(nonce);
+    if send(&mut ws, &S2C::Challenge { nonce: nonce.clone() }).await.is_none() {
+        return;
+    }
+    let me = match recv(&mut ws).await {
+        Some(C2S::Hello { id, sig }) if verify(&id, &auth_message(&nonce), &sig) => id,
+        _ => return,
+    };
+    let gen = r.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (tx, mut rx) = unbounded_channel();
+    let _ = tx.send(Wake::New); // whatever came while it was away
+    let (live, mut live_rx) = channel(16);
+    r.online.lock().unwrap().insert(me.clone(), (gen, tx, live));
+    session(&mut ws, &r, &me, ip, &mut rx, &mut live_rx).await;
+    let mut online = r.online.lock().unwrap();
+    if online.get(&me).is_some_and(|(g, ..)| *g == gen) {
+        online.remove(&me);
+    }
+}
+
+async fn upgrade_wake(up: WebSocketUpgrade, State(r): State<Shared>) -> Response {
+    up.max_message_size(1 << 10).on_upgrade(move |ws| watch(ws, r))
+}
+
+/// A locked phone. It shows only a token its owner registered earlier and hears the number of the newest envelope
+/// when mail is waiting.
+async fn watch(mut ws: WebSocket, r: Shared) {
+    let token = match tokio::time::timeout(Duration::from_secs(20), ws.recv()).await {
+        Ok(Some(Ok(Message::Text(t)))) if t.len() >= 32 => t,
+        _ => return,
+    };
+    let me = proto::wake_endpoint(&token);
+    let e = me.clone();
+    // Unknown tokens are not kept waiting.
+    let Ok(Some(mail)) = r.db(move |s| s.mail_for(&e)).await else { return };
+    let gen = r.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (tx, mut rx) = unbounded_channel();
+    if mail > 0 {
+        let _ = tx.send(mail);
+    }
+    r.watchers.lock().unwrap().insert(me.clone(), (gen, tx));
+    watching(&mut ws, &mut rx).await;
+    let mut w = r.watchers.lock().unwrap();
+    if w.get(&me).is_some_and(|(g, _)| *g == gen) {
+        w.remove(&me);
+    }
+}
+
+async fn watching(ws: &mut WebSocket, rx: &mut tokio::sync::mpsc::UnboundedReceiver<i64>) -> Option<()> {
+    // Rare enough to let a phone sleep, often enough that networks keep the connection open.
+    let mut ping = tokio::time::interval(WATCH_PING);
+    let mut heard = Instant::now();
+    loop {
+        let m = tokio::select! {
+            w = rx.recv() => Message::Text(w?.to_string().into()),
+            _ = ping.tick() => if heard.elapsed() > WATCH_PING * 5 / 2 { return None } else { Message::Ping(Bytes::new()) },
+            m = ws.recv() => {
+                if matches!(m?.ok()?, Message::Close(_)) { return None }
+                heard = Instant::now();
+                continue;
+            }
+        };
+        tokio::time::timeout(SILENCE, ws.send(m)).await.ok()?.ok()?;
+    }
+}
+
+async fn session(ws: &mut WebSocket, r: &Shared, me: &str, ip: IpAddr, rx: &mut tokio::sync::mpsc::UnboundedReceiver<Wake>, live: &mut Receiver<String>) -> Option<()> {
+    let id = me.to_string();
+    let otk_count = r.db(move |s| s.hello(&id)).await.ok()?;
+    send(ws, &S2C::Ready { otk_count }).await?;
+    let mut last = 0;
+    loop {
+        tokio::select! {
+            w = rx.recv() => match w? {
+                Wake::Revoked(list) => {
+                    send(ws, &S2C::Revoked { list }).await;
+                    return None;
+                }
+                // Envelopes stay in the mailbox until acked, so a lost connection loses nothing.
+                Wake::New => loop {
+                    let id = me.to_string();
+                    let batch = r.db(move |s| s.queued(&id, last)).await.ok()?;
+                    if batch.is_empty() {
+                        break;
+                    }
+                    for (id, payload) in batch {
+                        last = id;
+                        send(ws, &S2C::Deliver { id, payload }).await?;
+                    }
+                },
+            },
+            Some(payload) = live.recv() => send(ws, &S2C::Deliver { id: 0, payload }).await?,
+            m = recv(ws) => {
+                // Slowed down, not cut off: a phone back from holiday has thousands of messages to confirm.
+                while !r.allow(ip, 0.2) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                handle(ws, r, me.to_string(), m?).await?
+            }
+        }
+    }
+}
+
+async fn handle(ws: &mut WebSocket, r: &Shared, me: String, m: C2S) -> Option<()> {
+    match m {
+        C2S::Hello { .. } => {}
+        C2S::PublishKeys { identity, seal, fallback, otks } => {
+            let small = |k: &proto::SignedKey| k.key.len() < 2000 && k.sig.len() < 200;
+            if [&identity, &seal, &fallback].into_iter().chain(&otks).all(small) {
+                r.db(move |s| s.publish_keys(&me, &identity, &seal, &fallback, &otks)).await.ok()?;
+            }
+        }
+        C2S::PublishDevices { list } => {
+            let new = serde_json::from_str::<SignedList>(&list).ok().and_then(|s| s.verify())?;
+            match r.db(move |s| s.publish_list(&me, &new, &list)).await.ok()? {
+                Published::Ok => {}
+                Published::Removed(list) => {
+                    send(ws, &S2C::Revoked { list }).await;
+                    return None;
+                }
+                Published::Dropped(devs, list) => devs.iter().for_each(|d| r.wake(d, Wake::Revoked(list.clone()))),
+            }
+        }
+        C2S::Ack { id } => r.db(move |s| s.ack(&me, id)).await.ok()?,
+        C2S::Push { endpoint } => {
+            let endpoint = endpoint.filter(|u| r.may_push(u));
+            r.db(move |s| s.set_push(&me, endpoint.as_deref())).await.ok()?;
+        }
+    }
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::chat::{FileState, MsgBody, State as Sent};
+    use engine::client::Client;
+    use std::path::{Path, PathBuf};
+
+    const PASS: &str = "correct horse";
+
+    /// A relay on a free port, and an empty folder for profiles.
+    fn start(ping: Vec<String>) -> (String, Shared, PathBuf) {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let dir = std::env::temp_dir().join(format!("ghosting-test-{}", vodozemac::base64_encode(engine::store::random::<6>()).replace('/', "_")));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut relay = Relay::new(":memory:", 1 << 30, ping, false);
+        Arc::get_mut(&mut relay).unwrap().ping_after = Duration::from_millis(100);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let r = relay.clone();
+        std::thread::spawn(move || {
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                tx.send(l.local_addr().unwrap()).unwrap();
+                axum::serve(l, app(r).into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+            })
+        });
+        (format!("ws://{}/ws", rx.recv().unwrap()), relay, dir)
+    }
+
+    fn create(dir: &Path, name: &str, url: &str, link: bool) -> Client {
+        Client::create(dir.join(name), PASS, url.into(), name.into(), link, Box::new(|| {})).unwrap()
+    }
+
+    /// Pump until `done`, or fail after a while.
+    fn until(what: &str, cs: &mut [&mut Client], done: impl Fn(&[&mut Client]) -> bool) {
+        let t = Instant::now();
+        while !done(cs) {
+            assert!(t.elapsed() < Duration::from_secs(15), "timed out: {what}; {:?}", cs.iter().map(|c| c.core.notice.clone()).collect::<Vec<_>>());
+            for c in cs.iter_mut() {
+                c.pump();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn texts(c: &Client, chat: &str) -> Vec<String> {
+        c.core.chats.get(chat).map_or(vec![], |c| c.msgs.iter().filter_map(|m| if let MsgBody::Text(t) = &m.body { Some(t.clone()) } else { None }).collect())
+    }
+
+    fn rows(r: &Shared, table: &str) -> i64 {
+        r.store.lock().unwrap().count(table)
+    }
+
+    #[test]
+    fn messages_files_receipts_and_an_empty_relay_afterwards() {
+        let (url, relay, dir) = start(vec![]);
+        let (mut a, mut b) = (create(&dir, "a.db", &url, false), create(&dir, "b.db", &url, false));
+        let (aid, bid) = (a.core.me.clone().unwrap(), b.core.me.clone().unwrap());
+        until("online", &mut [&mut a, &mut b], |c| c[0].online && c[1].online);
+        a.core.add_contact(&bid, "Bob").unwrap();
+        a.core.send_text(&bid, "hello".into());
+        a.core.send_file(&bid, "notes.txt".into(), b"secret file");
+        until("arrives", &mut [&mut a, &mut b], |c| c[1].core.chats.get(&aid).is_some_and(|c| c.msgs.len() == 2));
+        until("sent", &mut [&mut a, &mut b], |c| c[0].core.chats[&bid].msgs.iter().all(|m| m.state == Sent::Sent));
+        // Alice is a stranger to Bob: no receipt and no download until he accepts.
+        let state = |c: &Client, chat: &str, i: usize| match &c.core.chats[chat].msgs[i].body {
+            MsgBody::File { file, .. } => file.clone(),
+            _ => panic!("not a file"),
+        };
+        assert!(!b.core.chats[&aid].accepted && state(&b, &aid, 1).state == FileState::Waiting);
+        b.core.send_text(&aid, "hi".into());
+        until("file and receipt", &mut [&mut a, &mut b], |c| {
+            state(c[1], &aid, 1).state == FileState::Ready && c[1].core.chats[&aid].msgs[2].state == Sent::Delivered
+        });
+        assert_eq!(b.file(&state(&b, &aid, 1)).unwrap(), b"secret file");
+        assert_eq!(a.file(&state(&a, &bid, 1)).unwrap(), b"secret file");
+        until("relay empty", &mut [&mut a, &mut b], |_| rows(&relay, "queue") == 0 && rows(&relay, "blobs") == 0);
+
+        // Forwarded: a new message with a new key and blob, that doesn't say it was one.
+        let (first, at) = (state(&b, &aid, 1), b.core.chats[&aid].msgs[1].id.clone());
+        b.forward(&aid, &at, &[aid.clone()]).unwrap();
+        until("forwarded", &mut [&mut a, &mut b], |c| c[0].core.chats[&bid].msgs.len() == 4 && state(c[0], &bid, 3).state == FileState::Ready);
+        let copy = state(&a, &bid, 3);
+        assert!(a.file(&copy).unwrap() == b"secret file" && copy.id != first.id);
+        b.core.delete_message(&aid, &b.core.chats[&aid].msgs[3].id.clone(), false);
+        b.pump();
+        until("relay empty again", &mut [&mut a, &mut b], |_| rows(&relay, "queue") == 0 && rows(&relay, "blobs") == 0);
+        let on_disk = std::fs::read_dir(dir.join("b.files")).unwrap().count();
+        assert_eq!(on_disk, 1);
+        b.core.delete_chat(&aid);
+        b.pump();
+        assert_eq!(std::fs::read_dir(dir.join("b.files")).unwrap().count(), 0, "file went with its chat");
+        drop((a, b));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A big file in pieces, a photo to see once, history for a new device, and envelopes that aren't kept.
+    #[test]
+    fn big_files_photos_seen_once_and_history() {
+        let (url, relay, dir) = start(vec![]);
+        let (mut a, mut b, mut b2) = (create(&dir, "a.db", &url, false), create(&dir, "b.db", &url, false), create(&dir, "b2.db", &url, true));
+        let (aid, bid) = (a.core.me.clone().unwrap(), b.core.me.clone().unwrap());
+        until("online", &mut [&mut a, &mut b, &mut b2], |c| c.iter().all(|c| c.online));
+        a.core.add_contact(&bid, "Bob").unwrap();
+        b.core.add_contact(&aid, "Alice").unwrap();
+        let big: Vec<u8> = (0..(16 << 20) + 5u32).map(|i| (i % 251) as u8).collect();
+        let p = engine::client::pack(&a.files_dir(), "big.bin".into(), &big, 0).unwrap();
+        a.send_packed(&bid, p).unwrap();
+        a.core.send_text(&bid, "after".into());
+        until("arrives", &mut [&mut a, &mut b], |c| c[1].core.chats[&aid].msgs.len() == 2);
+        let msgs = |c: &Client, chat: &str| c.core.chats[chat].msgs.iter().map(|m| (m.id.clone(), m.body.file_state())).collect::<Vec<_>>();
+        let (id, state) = msgs(&b, &aid)[0].clone();
+        assert!(state == FileState::Offered && b.reader(&aid, &id).is_none(), "big: waits for a tap");
+        b.core.fetch(&aid, &id);
+        until("downloaded", &mut [&mut a, &mut b], |c| msgs(c[1], &aid)[0].1 == FileState::Ready);
+        assert!(b.content(&aid, &id).unwrap() == big);
+        let mut r = b.reader(&aid, &id).unwrap();
+        let edge = 4 << 20;
+        assert_eq!(r.read(edge - 3, 100).unwrap(), big[edge as usize - 3..edge as usize]);
+        assert_eq!(r.read(edge, 7).unwrap(), big[edge as usize..edge as usize + 7]);
+        assert!(r.size() == big.len() as u64 && r.read(r.size(), 9).unwrap().is_empty());
+        let mut out = vec![];
+        r.write_to(&mut out).unwrap();
+        assert!(out == big);
+        until("relay empty", &mut [&mut a, &mut b], |_| rows(&relay, "queue") == 0 && rows(&relay, "blobs") == 0);
+
+        // once
+        let jpeg = [0xFF, 0xD8, 0xFF, 0xD9];
+        assert!(engine::client::pack(&a.files_dir(), "x.txt".into(), b"no", 1).is_err());
+        let p = engine::client::pack(&a.files_dir(), "x.jpg".into(), &jpeg, 1).unwrap();
+        a.send_packed(&bid, p).unwrap();
+        until("photo", &mut [&mut a, &mut b], |c| msgs(c[1], &aid).len() == 3 && msgs(c[1], &aid)[2].1 == FileState::Ready);
+        let id = msgs(&b, &aid)[2].0.clone();
+        assert!(b.content(&aid, &id).is_none() && b.reader(&aid, &id).is_none() && b.forward(&aid, &id, &[aid.clone()]).is_err());
+        assert!(a.open_once(&bid, &id).is_err(), "not its sender");
+        assert!(b.open_once(&aid, &id).unwrap().starts_with(&[0xFF, 0xD8]) && b.open_once(&aid, &id).is_err());
+        assert_eq!(std::fs::read_dir(b.files_dir()).unwrap().count(), 5, "only the big one is left");
+        until("sender knows", &mut [&mut a, &mut b], |c| matches!(c[0].core.chats[&bid].msgs[2].body, MsgBody::Opened));
+        assert_eq!(std::fs::read_dir(a.files_dir()).unwrap().count(), 5);
+
+        // a video in several pieces, twice: only its last look takes it from the disk
+        a.send_packed(&bid, engine::client::pack(&a.files_dir(), "x.mp4".into(), &big, 2).unwrap()).unwrap();
+        until("video", &mut [&mut a, &mut b], |c| msgs(c[1], &aid).len() == 4);
+        let (id, state) = msgs(&b, &aid)[3].clone();
+        assert!(state == FileState::Offered && b.watch_once(&aid, &id).is_err());
+        b.core.fetch(&aid, &id);
+        until("downloaded", &mut [&mut a, &mut b], |c| msgs(c[1], &aid)[3].1 == FileState::Ready);
+        for left in [10, 5] {
+            let mut r = b.watch_once(&aid, &id).unwrap();
+            assert!(r.size() == big.len() as u64 && r.read(edge - 1, 9).unwrap() == big[edge as usize - 1..edge as usize + 8] && r.read(r.size(), 9).unwrap().is_empty());
+            assert_eq!(std::fs::read_dir(b.files_dir()).unwrap().count(), left);
+        }
+        assert!(b.watch_once(&aid, &id).is_err());
+        until("sender knows", &mut [&mut a, &mut b], |c| matches!(c[0].core.chats[&bid].msgs[3].body, MsgBody::OpenedVideo));
+
+        // a new device gets what was said, and the files
+        b.link_device(&b2.core.link_code(), true).unwrap();
+        until("history", &mut [&mut a, &mut b, &mut b2], |c| c[2].core.chats.get(&aid).is_some_and(|c| c.msgs.len() == 4 && c.msgs[0].body.file_state() == FileState::Ready));
+        assert!(b2.content(&aid, &msgs(&b2, &aid)[0].0).unwrap() == big && b2.core.chats[&aid].unread == 0);
+        until("relay empty", &mut [&mut a, &mut b, &mut b2], |_| rows(&relay, "queue") == 0 && rows(&relay, "blobs") == 0);
+        b.core.send_text(&aid, "new".into());
+        until("both have it", &mut [&mut a, &mut b, &mut b2], |c| c[1..].iter().all(|c| texts(c, &aid) == ["after", "new"]));
+
+        // typing reaches whoever is there and leaves nothing behind
+        a.core.set_typing(&bid);
+        until("typing", &mut [&mut a, &mut b, &mut b2], |c| !c[1].core.typing(&aid).is_empty());
+        drop(b);
+        until("gone", &mut [&mut a], |_| relay.online.lock().unwrap().len() == 2);
+        until("quiet", &mut [&mut a, &mut b2], |_| rows(&relay, "queue") == 0);
+        std::thread::sleep(Duration::from_secs(5)); // typing is said every 4 s at most
+        a.core.set_typing(&bid);
+        a.pump();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(rows(&relay, "queue"), 0);
+        drop((a, b2));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn written_offline_then_locked_still_arrives() {
+        let (url, _relay, dir) = start(vec![]);
+        let (mut a, mut b) = (create(&dir, "a.db", &url, false), create(&dir, "b.db", &url, false));
+        let (aid, bid) = (a.core.me.clone().unwrap(), b.core.me.clone().unwrap());
+        until("online", &mut [&mut a, &mut b], |c| c[0].online && c[1].online);
+        a.core.add_contact(&bid, "Bob").unwrap();
+        a.core.send_text(&bid, "first".into());
+        until("session", &mut [&mut a, &mut b], |c| texts(c[1], &aid) == ["first"]);
+
+        // Same profile with an address where nothing answers: written, saved, then the app closes.
+        a.set_server("ws://127.0.0.1:1/ws").unwrap();
+        a.pump();
+        drop(a);
+        let open = || Client::unlock(dir.join("a.db"), PASS, Box::new(|| {}));
+        let mut a = open().unwrap();
+        a.core.send_text(&bid, "written offline".into());
+        a.pump();
+        assert_eq!(a.core.chats[&bid].msgs[1].state, Sent::Sending);
+        assert!(open().is_err_and(|e| e.contains("already open")), "one copy per profile");
+        a.set_server(&url).unwrap();
+        a.pump();
+        drop(a);
+        let mut a = open().unwrap();
+        until("arrives after reopening", &mut [&mut a, &mut b], |c| texts(c[1], &aid) == ["first", "written offline"]);
+        until("marked sent", &mut [&mut a, &mut b], |c| c[0].core.chats[&bid].msgs[1].state != Sent::Sending);
+        drop((a, b));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn moving_to_an_empty_relay_keeps_accounts_and_chats() {
+        let ((old, _r1, dir), (new, _r2, dir2)) = (start(vec![]), start(vec![]));
+        let (mut a, mut b) = (create(&dir, "a.db", &old, false), create(&dir, "b.db", &old, false));
+        let (aid, bid) = (a.core.me.clone().unwrap(), b.core.me.clone().unwrap());
+        until("online", &mut [&mut a, &mut b], |c| c[0].online && c[1].online);
+        a.core.add_contact(&bid, "Bob").unwrap();
+        a.core.send_text(&bid, "old relay".into());
+        until("arrives", &mut [&mut a, &mut b], |c| texts(c[1], &aid) == ["old relay"]);
+
+        // Alice moves first and writes to someone the new relay has never heard of.
+        a.set_server(&new).unwrap();
+        a.core.send_text(&bid, "written too early".into());
+        until("moved", &mut [&mut a, &mut b], |c| c[0].online);
+        b.set_server(&new).unwrap();
+        until("both moved", &mut [&mut a, &mut b], |c| c[1].online);
+        b.core.accept_chat(&aid);
+        b.core.send_text(&aid, "new relay".into());
+        until("moved ahead", &mut [&mut a, &mut b], |c| texts(c[0], &bid).len() == 3);
+        // On a slow computer the next try may have come already, so its state says nothing.
+        assert!(texts(&a, &bid).contains(&"written too early".to_string()), "kept, not lost");
+        // It is tried again every minute, and at once after reopening.
+        drop(a);
+        let mut a = Client::unlock(dir.join("a.db"), PASS, Box::new(|| {})).unwrap();
+        until("the early one arrives", &mut [&mut a, &mut b], |c| texts(c[1], &aid).iter().any(|t| t == "written too early"));
+        let mut c = create(&dir, "c.db", &new, false);
+        until("newcomer", &mut [&mut a, &mut b, &mut c], |c| c[2].online);
+        let cid = c.core.me.clone().unwrap();
+        c.core.add_contact(&bid, "Bob").unwrap();
+        c.core.send_text(&bid, "hi from the new one".into());
+        until("newcomer writes", &mut [&mut a, &mut b, &mut c], |c| texts(c[1], &cid) == ["hi from the new one"]);
+        drop((a, b, c));
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(dir2).unwrap();
+    }
+
+    #[test]
+    fn link_then_revoke_and_nobody_else_can() {
+        let (url, _relay, dir) = start(vec![]);
+        let (mut a, mut phone, mut eve) = (create(&dir, "a.db", &url, false), create(&dir, "phone.db", &url, true), create(&dir, "eve.db", &url, false));
+        until("online", &mut [&mut a, &mut phone, &mut eve], |c| c.iter().all(|c| c.online));
+        a.link_device(&phone.core.link_code(), false).unwrap();
+        until("linked", &mut [&mut a, &mut phone, &mut eve], |c| c[1].core.me == c[0].core.me && c[1].core.devices().iter().any(|d| d.name == "a.db"));
+
+        // Eve claims the phone in her own list, then drops it.
+        eve.link_device(&phone.core.link_code(), false).unwrap();
+        let t = Instant::now();
+        until("eve", &mut [&mut a, &mut phone, &mut eve], |_| t.elapsed() > Duration::from_millis(400));
+        let id = phone.core.device.clone();
+        eve.core.revoke_device(&id).unwrap();
+        let t = Instant::now();
+        until("eve", &mut [&mut a, &mut phone, &mut eve], |_| t.elapsed() > Duration::from_millis(400));
+        assert!(dir.join("phone.db").exists() && phone.core.me == a.core.me, "only its own account can revoke it");
+
+        // Revoked while online, right after linking: erased at once.
+        let mut tablet = create(&dir, "tablet.db", &url, true);
+        until("tablet online", &mut [&mut a, &mut tablet], |c| c[1].online);
+        a.link_device(&tablet.core.link_code(), false).unwrap();
+        until("tablet linked", &mut [&mut a, &mut phone, &mut tablet], |c| c[2].core.me == c[0].core.me);
+        let t = Instant::now();
+        until("claimed", &mut [&mut a, &mut phone, &mut tablet], |_| t.elapsed() > Duration::from_millis(400));
+        let tid = tablet.core.device.clone();
+        a.core.revoke_device(&tid).unwrap();
+        let t = Instant::now();
+        while tablet.pump() {
+            a.pump();
+            assert!(t.elapsed() < Duration::from_secs(10), "an online device was not told");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!dir.join("tablet.db").exists());
+
+        // Revoked while away: it finds out when it comes back.
+        phone.pump();
+        drop(phone);
+        a.core.revoke_device(&id).unwrap();
+        let t = Instant::now();
+        until("revoked", &mut [&mut a, &mut eve], |_| t.elapsed() > Duration::from_millis(400));
+        let mut phone = Client::unlock(dir.join("phone.db"), PASS, Box::new(|| {})).unwrap();
+        let t = Instant::now();
+        while phone.pump() {
+            assert!(t.elapsed() < Duration::from_secs(10), "never learned it was revoked");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!dir.join("phone.db").exists(), "erased itself");
+        drop((a, eve, phone));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lost_computer_comes_back_from_a_backup() {
+        let (url, _relay, dir) = start(vec![]);
+        let (mut a, mut b) = (create(&dir, "a.db", &url, false), create(&dir, "b.db", &url, false));
+        let (aid, bid) = (a.core.me.clone().unwrap(), b.core.me.clone().unwrap());
+        until("online", &mut [&mut a, &mut b], |c| c[0].online && c[1].online);
+        a.core.add_contact(&bid, "Bob").unwrap();
+        a.core.send_text(&bid, "before".into());
+        until("before", &mut [&mut a, &mut b], |c| texts(c[1], &aid) == ["before"]);
+        let phrase = a.create_recovery(PASS).unwrap();
+        let backup = a.backup(true).unwrap();
+        drop(a);
+        // Nothing can be stolen with the file alone, and the phrase must be right.
+        let restore = |words: &str| Client::restore(dir.join("new.db"), &backup, words, "another password", "new".into(), Box::new(|| {}));
+        assert!(restore("zoom ".repeat(12).trim()).is_err() && !dir.join("new.db").exists());
+        let mut n = restore(&phrase).unwrap();
+        until("restored", &mut [&mut n, &mut b], |c| c[0].online && c[0].core.is_primary() && c[0].core.devices().len() == 1);
+        b.core.accept_chat(&aid);
+        b.core.send_text(&aid, "is it you?".into());
+        n.core.send_text(&bid, "yes".into());
+        until("talking again", &mut [&mut n, &mut b], |c| texts(c[0], &bid).contains(&"is it you?".into()) && texts(c[1], &aid).contains(&"yes".into()));
+        // The lost computer, switched on by whoever has it, erases itself.
+        let mut a = Client::unlock(dir.join("a.db"), PASS, Box::new(|| {})).unwrap();
+        let t = Instant::now();
+        while a.pump() {
+            assert!(t.elapsed() < Duration::from_secs(10), "still trusted");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!dir.join("a.db").exists());
+        // The same phrase also opens the new profile if its password is forgotten.
+        drop(n);
+        assert!(Client::recover(dir.join("new.db"), &phrase, "third password", Box::new(|| {})).is_ok_and(|c| c.core.can_backup()));
+        drop((a, b));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn duress_password_leaves_an_empty_profile() {
+        let (url, _relay, dir) = start(vec![]);
+        let mut a = create(&dir, "a.db", &url, false);
+        a.core.device_name = "โทรศัพท์ · 📱".into(); // more bytes than letters
+        let aid = a.core.me.clone().unwrap();
+        a.core.add_contact(&vodozemac::Ed25519SecretKey::new().public_key().to_base64(), "Secret friend").unwrap();
+        assert!(a.set_duress("not my password", "open it now").is_err() && a.set_duress(PASS, PASS).is_err());
+        a.set_duress(PASS, "open it now").unwrap();
+        a.pump();
+        drop(a);
+        let open = |p: &str| Client::unlock(dir.join("a.db"), p, Box::new(|| {}));
+        assert!(open("something else").is_err());
+        let a = open(PASS).unwrap();
+        assert!(!a.wiped && a.core.chats.len() == 1 && a.core.v2.has_duress);
+        drop(a);
+        let mut a = open("open it now").unwrap();
+        assert!(a.wiped && a.core.chats.is_empty() && a.core.me.as_ref() != Some(&aid) && !a.core.v2.has_duress);
+        until("works like any new profile", &mut [&mut a], |c| c[0].online);
+        drop(a);
+        assert!(open(PASS).is_err());
+        assert!(open("open it now").is_ok_and(|c| !c.wiped));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Everything goes through the proxy, names included, and nothing goes around it when it is down.
+    #[test]
+    fn proxy_carries_everything() {
+        use std::io::{Read, Write};
+        let (url, _relay, dir) = start(vec![]);
+        let port: u16 = url.rsplit(':').next().unwrap().trim_end_matches("/ws").parse().unwrap();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let seen: Arc<Mutex<Vec<(String, String)>>> = Default::default();
+        let s2 = seen.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let (mut s, seen) = (s.unwrap(), s2.clone());
+                std::thread::spawn(move || {
+                    let take = |s: &mut std::net::TcpStream, n: usize| {
+                        let mut b = vec![0; n];
+                        s.read_exact(&mut b).map(|()| b)
+                    };
+                    let n = take(&mut s, 2)?[1];
+                    take(&mut s, n as usize)?;
+                    s.write_all(&[5, 2])?;
+                    let n = take(&mut s, 2)?[1];
+                    let user = take(&mut s, n as usize)?;
+                    let n = take(&mut s, 1)?[0];
+                    take(&mut s, n as usize)?;
+                    s.write_all(&[1, 0])?;
+                    assert_eq!(take(&mut s, 4)?[3], 3, "a name, not an address looked up here");
+                    let n = take(&mut s, 1)?[0];
+                    let host = take(&mut s, n as usize)?;
+                    take(&mut s, 2)?;
+                    seen.lock().unwrap().push((String::from_utf8_lossy(&user).into(), String::from_utf8_lossy(&host).into()));
+                    let mut out = std::net::TcpStream::connect(("127.0.0.1", port))?;
+                    s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])?;
+                    let (mut s2, mut out2) = (s.try_clone()?, out.try_clone()?);
+                    std::thread::spawn(move || std::io::copy(&mut out2, &mut s2));
+                    std::io::copy(&mut s, &mut out).map(|_| ())
+                });
+            }
+        });
+        let mut b = create(&dir, "b.db", &url, false);
+        let mut a = Client::create_via(dir.join("a.db"), PASS, "ws://nowhere.onion/ws".into(), Some(addr), "a".into(), false, Box::new(|| {})).unwrap();
+        let (aid, bid) = (a.core.me.clone().unwrap(), b.core.me.clone().unwrap());
+        until("online", &mut [&mut a, &mut b], |c| c[0].online && c[1].online);
+        a.core.add_contact(&bid, "Bob").unwrap();
+        a.core.send_text(&bid, "through the proxy".into());
+        until("arrives", &mut [&mut a, &mut b], |c| texts(c[1], &aid) == ["through the proxy"]);
+        let hops = seen.lock().unwrap().clone();
+        assert!(hops.iter().all(|(_, host)| host == "nowhere.onion"));
+        assert!(hops.iter().any(|(u, _)| *u != hops[0].0), "receiving and sending take different routes");
+        // Without the proxy an onion address makes no sense, and a dead proxy means no connection.
+        assert!(a.set_proxy(None).is_err());
+        a.set_server(&url).unwrap();
+        a.set_proxy(Some("127.0.0.1:1")).unwrap();
+        a.core.send_text(&bid, "must wait".into());
+        let t = Instant::now();
+        until("wait", &mut [&mut a, &mut b], |_| t.elapsed() > Duration::from_millis(700));
+        assert!(!a.online && texts(&b, &aid).len() == 1);
+        a.set_proxy(None).unwrap();
+        until("direct again", &mut [&mut a, &mut b], |c| texts(c[1], &aid).len() == 2);
+        drop((a, b));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn locked_phone_hears_only_that_something_waits() {
+        let (url, relay, dir) = start(vec![]);
+        let (mut a, mut b) = (create(&dir, "a.db", &url, false), create(&dir, "b.db", &url, false));
+        let (aid, bid) = (a.core.me.clone().unwrap(), b.core.me.clone().unwrap());
+        until("online", &mut [&mut a, &mut b], |c| c[0].online && c[1].online);
+        let token = "0123456789abcdef0123456789abcdef".to_string();
+        b.core.set_push(Some(proto::wake_endpoint(&token)));
+        a.core.add_contact(&bid, "Bob").unwrap();
+        a.core.send_text(&bid, "one".into());
+        let dev = b.core.device.clone();
+        until("ready", &mut [&mut a, &mut b], |c| texts(c[1], &aid) == ["one"] && relay.store.lock().unwrap().push(&dev).unwrap().is_some());
+        drop(b);
+        let watch = |token: &str| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let tx = Mutex::new(tx);
+            (engine::net::watch(&url, None, token.into(), Arc::new(move || { let _ = tx.lock().unwrap().send(()); })).unwrap(), rx)
+        };
+        let ((poke, heard), (_other, wrong)) = (watch(&token), watch("another token that nobody registered"));
+        assert!(heard.recv_timeout(Duration::from_millis(700)).is_err(), "nothing waits yet");
+        poke.send(()).unwrap();
+        a.core.send_text(&bid, "two".into());
+        let t = Instant::now();
+        until("sent", &mut [&mut a], |_| t.elapsed() > Duration::from_millis(300));
+        heard.recv_timeout(Duration::from_secs(5)).expect("told while connected");
+        poke.send(()).unwrap();
+        assert!(heard.recv_timeout(Duration::from_millis(900)).is_err(), "each one once");
+        drop(poke);
+        let (_poke, late) = watch(&token);
+        late.recv_timeout(Duration::from_secs(5)).expect("told about older mail on connecting");
+        assert!(wrong.try_recv().is_err());
+        drop(a);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sleeping_phone_gets_an_empty_ping_only_at_an_allowed_address() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ntfy = format!("http://{}/", l.local_addr().unwrap());
+        let (url, relay, dir) = start(vec![ntfy.clone()]);
+        assert!(!relay.may_push("http://169.254.169.254/") && relay.may_push(&format!("{ntfy}up123")));
+        let (mut a, mut b) = (create(&dir, "a.db", &url, false), create(&dir, "b.db", &url, false));
+        let (aid, bid) = (a.core.me.clone().unwrap(), b.core.me.clone().unwrap());
+        until("online", &mut [&mut a, &mut b], |c| c[0].online && c[1].online);
+        b.core.set_push(Some(format!("{ntfy}up123")));
+        a.core.add_contact(&bid, "Bob").unwrap();
+        a.core.send_text(&bid, "one".into());
+        until("session", &mut [&mut a, &mut b], |c| texts(c[1], &aid) == ["one"]);
+        let dev = b.core.device.clone();
+        until("endpoint", &mut [&mut a, &mut b], |_| relay.store.lock().unwrap().push(&dev).unwrap().is_some());
+        drop(b);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0; 2000];
+            let mut got = String::new();
+            while !got.ends_with("ping") {
+                let n = s.read(&mut buf).unwrap();
+                got += &String::from_utf8_lossy(&buf[..n]);
+            }
+            s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").unwrap();
+            tx.send(got).unwrap();
+        });
+        a.core.send_text(&bid, "very secret".into());
+        let t = Instant::now();
+        until("sent", &mut [&mut a], |_| t.elapsed() > Duration::from_millis(300));
+        let got = rx.recv_timeout(Duration::from_secs(10)).expect("no ping");
+        assert!(got.starts_with("POST /up123 ") && got.ends_with("ping"));
+        assert!(!got.contains(&aid) && !got.contains(&bid) && !got.contains(&dev));
+        drop(a);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_flood_is_turned_away() {
+        let r = Relay::new(":memory:", 1, vec![], false);
+        let (one, two): (IpAddr, IpAddr) = ("192.0.2.1".parse().unwrap(), "192.0.2.2".parse().unwrap());
+        assert!(r.allow(one, BURST - 1.0) && !r.allow(one, 5.0) && r.allow(two, 5.0));
+        let (x, y): (IpAddr, IpAddr) = ("2001:db8::1".parse().unwrap(), "2001:db8::2".parse().unwrap());
+        assert!(r.allow(x, BURST - 1.0) && !r.allow(y, 5.0), "same /64");
+    }
+
+    /// Just enough WebSocket to say things our own client never would.
+    struct Ws(std::net::TcpStream);
+
+    impl Ws {
+        fn open(addr: &str) -> Self {
+            use std::io::{Read, Write};
+            let mut s = std::net::TcpStream::connect(addr).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            write!(s, "GET /ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").unwrap();
+            let mut head = vec![];
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut b = [0];
+                s.read_exact(&mut b).unwrap();
+                head.push(b[0]);
+            }
+            assert!(head.starts_with(b"HTTP/1.1 101"));
+            Ws(s)
+        }
+
+        fn write(&mut self, text: &str) {
+            use std::io::Write;
+            let mut f = vec![0x81, 0xFF];
+            f.extend((text.len() as u64).to_be_bytes());
+            f.extend([0; 4]); // a mask of zeros changes nothing
+            f.extend(text.as_bytes());
+            let _ = self.0.write_all(&f); // the relay may hang up first
+        }
+
+        fn read(&mut self) -> String {
+            use std::io::Read;
+            let mut h = [0; 2];
+            self.0.read_exact(&mut h).unwrap();
+            let len = match h[1] {
+                126 => {
+                    let mut l = [0; 2];
+                    self.0.read_exact(&mut l).unwrap();
+                    u16::from_be_bytes(l) as usize
+                }
+                n => n as usize,
+            };
+            let mut body = vec![0; len];
+            self.0.read_exact(&mut body).unwrap();
+            String::from_utf8(body).unwrap()
+        }
+    }
+
+    fn post(http: &ureq::Agent, url: &str, blob: &str, body: &[u8]) -> u16 {
+        let q = http.post(url).header("content-type", "application/json").header(BLOB_HEADER, blob);
+        q.send(body).map_or(0, |r| r.status().as_u16())
+    }
+
+    /// Nonsense on every address, before and after logging in; then a normal chat still works.
+    #[test]
+    fn garbage_does_not_break_the_relay() {
+        let (url, relay, dir) = start(vec![]);
+        let base = url.replace("ws://", "http://").replace("/ws", "/v2/");
+        // No reuse: a connection the relay just hung up on would fail the next, innocent request.
+        let http: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).max_idle_connections(0).build().into();
+        let long = "x".repeat(MAX_ENVELOPE + 5000);
+        let bodies: Vec<Vec<u8>> = [
+            "", "{", "null", "[]", "{\"id\":1}", "{\"id\":\"\"}", "{\"id\":\"' OR 1=1 --\"}", "{\"to\":\"x\",\"payload\":\"y\"}", "{\"id\":\"x\",\"n\":4294967295}", "{\"id\":\"x\",\"n\":-1}", &long,
+        ]
+        .iter()
+        .map(|s| s.as_bytes().to_vec())
+        .chain([vec![0xFF; 100], "[".repeat(50_000).into_bytes()])
+        .collect();
+        let refill = || relay.limits.lock().unwrap().clear();
+        for path in ["keys", "devices", "send", "blob/reads", "blob/done", "blob/get", "blob/put", "nothing"] {
+            for body in &bodies {
+                for blob in ["", "../../etc/passwd", &"a".repeat(64)] {
+                    let ask = || post(&http, &format!("{base}{path}"), blob, body);
+                    // Refused unread, the hang-up can overtake the answer on Windows; a relay that broke stays at 0.
+                    let code = (0..5).map(|_| ask()).find(|c| *c != 0).unwrap_or(0);
+                    // 0: it hung up without reading a long body it has no use for.
+                    let fine = (200..500).contains(&code) || code == 507 || (code == 0 && body.len() > 10_000);
+                    assert!(fine, "{path}: {code}");
+                    refill();
+                }
+            }
+        }
+        assert!(post(&http, &format!("{base}blob/put"), &"b".repeat(64), &vec![0; MAX_BLOB + 1]) == 413);
+
+        // Logged in with a real key, then garbage: the connection goes, the relay stays.
+        let id = vodozemac::Ed25519SecretKey::new();
+        let me = id.public_key().to_base64();
+        let k = || proto::SignedKey { key: "k".repeat(3000), sig: String::new() };
+        let text = |m: &C2S| serde_json::to_string(m).unwrap();
+        let junk = [
+            "nonsense".to_string(),
+            "x".repeat(300 << 10),
+            text(&C2S::Ack { id: i64::MIN }),
+            text(&C2S::PublishDevices { list: "{}".into() }),
+            text(&C2S::PublishKeys { identity: k(), seal: k(), fallback: k(), otks: vec![k(); 3] }),
+            text(&C2S::Push { endpoint: Some("http://127.0.0.1:22/".into()) }),
+        ];
+        for j in junk {
+            let r = relay.clone();
+            let (id, me, j, addr) = (&id, &me, &j, url.replace("ws://", "").replace("/ws", ""));
+            let mut s = Ws::open(&addr);
+            let S2C::Challenge { nonce } = serde_json::from_str(&s.read()).unwrap() else { panic!() };
+            s.write(&text(&C2S::Hello { id: me.clone(), sig: id.sign(auth_message(&nonce).as_bytes()).to_base64() }));
+            assert!(s.read().contains("otk_count"));
+            s.write(j);
+            drop(s);
+            r.limits.lock().unwrap().clear();
+        }
+        assert_eq!(rows(&relay, "queue"), 0);
+
+        let (mut a, mut b) = (create(&dir, "a.db", &url, false), create(&dir, "b.db", &url, false));
+        let (aid, bid) = (a.core.me.clone().unwrap(), b.core.me.clone().unwrap());
+        until("online", &mut [&mut a, &mut b], |c| c[0].online && c[1].online);
+        a.core.add_contact(&bid, "b").unwrap();
+        a.core.send_text(&bid, "hello".into());
+        until("arrives", &mut [&mut a, &mut b], |c| texts(c[1], &aid) == ["hello"]);
+        drop((a, b));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

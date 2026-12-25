@@ -1,0 +1,3133 @@
+//! Protocol engine: Olm (3DH + Double Ratchet) per device pair, Megolm for groups,
+//! AES-256-GCM for attachments, signed device lists for multi-device, all inside an HPKE envelope.
+//! No UI, no IO: feed it events, send what it puts in `out` and `outbox`, write `files` to disk.
+use crate::envelope;
+use crate::net::{Out, Outcome};
+use crate::store::{open, random, seal};
+use proto::{key_message, list_message, seal_message, Device, DeviceList, PreKeys, SignedKey, SignedList, C2S, S2C};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use vodozemac::megolm::{
+    GroupSession, GroupSessionPickle, InboundGroupSession, InboundGroupSessionPickle, MegolmMessage, SessionKey,
+};
+use vodozemac::olm::{Account, AccountPickle, OlmMessage, Session, SessionConfig, SessionPickle};
+use vodozemac::{
+    base64_decode as b64d, base64_encode as b64, Curve25519PublicKey, Ed25519PublicKey, Ed25519SecretKey, Ed25519Signature,
+};
+
+mod extra;
+pub use extra::{Hit, Profile, MAX_PHOTO};
+use extra::Restore;
+
+const TARGET_OTKS: usize = 20;
+const MAX_SESSIONS_PER_DEVICE: usize = 5;
+/// Rotate our Megolm session after this many messages (limits exposure if a key leaks).
+const MEGOLM_ROTATE: u32 = 100;
+/// Re-fetch a contact's device list before sending if ours is older than this (seconds).
+const LIST_TTL: u64 = 60;
+pub const MAX_FILE: usize = 100 << 20;
+/// Up to this size a file is one attachment and downloads by itself. Bigger ones wait for a tap.
+pub const MAX_AUTO: usize = 15 << 20;
+/// A bigger file travels as several attachments of this size, each complete with its own key.
+const PART: usize = 4 << 20;
+/// Stands for a mention inside a text; which person it is comes beside the text.
+const MARK: char = '\u{FFFC}';
+const MAX_MENTIONS: usize = 50;
+/// Votes kept while waiting for their poll.
+const MAX_EARLY_VOTES: usize = 500;
+/// "Typing" is shown this long, and said at most this often (seconds).
+const TYPING_SHOWN: u64 = 7;
+const TYPING_EVERY: u64 = 4;
+/// Typing is told only to people we heard from this recently. Each one uses up a ratchet step that an
+/// absent device would later have to skip.
+const HEARD: u64 = 300;
+pub const MAX_TEXT: usize = 32 << 10;
+const MAX_TTL: u64 = 365 * 86400;
+/// New fallback prekey this often. The one before it keeps working, so this must be longer than the relay's queue.
+const FALLBACK_AGE: u64 = 15 * 86400;
+/// Give up on a device that hasn't been reachable for this long.
+const OUTBOX_AGE: u64 = 30 * 86400;
+/// Envelopes remembered to ignore a replay. Olm and Megolm refuse replays on their own; this also keeps
+/// a redelivery after a crash from looking like a broken message.
+const MAX_SEEN: usize = 5000;
+/// Group messages kept while waiting for their key.
+const MAX_STASH: usize = 500;
+const LINK_PREFIX: &str = "ghosting-link:";
+const JOIN_PREFIX: &str = "ghosting-join:";
+const CONTACT_PREFIX: &str = "ghosting-contact:";
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+
+// ---------- persisted user data ----------
+
+#[derive(Serialize, Deserialize, Clone)]
+pub enum MsgBody {
+    Text(String),
+    File {
+        name: String,
+        #[serde(default)]
+        file: FileRef,
+        /// The rest of a big file, in order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        more: Vec<FileRef>,
+        /// A photo or video that can be looked at once.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        once: bool,
+        /// A `once` photo that may be looked at twice: 2, then 1. Otherwise 0.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        looks: u8,
+        /// Before version 2 the whole file sat here, base64. Moved out on load.
+        #[serde(default, skip_serializing)]
+        data: String,
+    },
+    System(String),
+    /// Its author took it back.
+    Deleted,
+    Poll(Poll),
+    /// A view-once photo that has been looked at.
+    Opened,
+    /// The same for a video.
+    OpenedVideo,
+}
+
+pub const VIDEOS: [&str; 6] = ["mp4", "mov", "m4v", "webm", "mkv", "3gp"];
+
+pub fn is_video(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, e)| VIDEOS.contains(&e.to_lowercase().as_str()))
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Poll {
+    pub question: String,
+    pub options: Vec<String>,
+    /// More than one answer allowed.
+    pub multi: bool,
+    /// Account -> numbers of the options it chose. Everyone in the chat sees who voted for what.
+    #[serde(default)]
+    pub votes: BTreeMap<String, BTreeSet<u8>>,
+    #[serde(default)]
+    pub closed: bool,
+}
+
+impl Poll {
+    fn sane(&self) -> bool {
+        let ok = |s: &str, max: usize| !s.trim().is_empty() && s.chars().count() <= max;
+        ok(&self.question, 300) && (2..=12).contains(&self.options.len()) && self.options.iter().all(|o| ok(o, 100))
+    }
+}
+
+impl MsgBody {
+    /// Every piece of the attached file.
+    pub fn parts(&self) -> Vec<&FileRef> {
+        match self {
+            MsgBody::File { file, more, .. } => std::iter::once(file).chain(more).collect(),
+            _ => vec![],
+        }
+    }
+
+    fn parts_mut(&mut self) -> Vec<&mut FileRef> {
+        match self {
+            MsgBody::File { file, more, .. } => std::iter::once(file).chain(more).collect(),
+            _ => vec![],
+        }
+    }
+
+    pub fn size(&self) -> u64 {
+        self.parts().iter().fold(0, |n, p| n.saturating_add(p.size))
+    }
+
+    /// Of the whole file: the worst state among its pieces.
+    pub fn file_state(&self) -> FileState {
+        let p = self.parts();
+        [FileState::Lost, FileState::Offered, FileState::Waiting].into_iter().find(|s| p.iter().any(|f| f.state == *s)).unwrap_or_default()
+    }
+
+    /// How much of it is here, 0 to 100.
+    pub fn progress(&self) -> u8 {
+        let p = self.parts();
+        (p.iter().filter(|f| f.state == FileState::Ready).count() * 100 / p.len().max(1)) as u8
+    }
+
+    pub fn is_once(&self) -> bool {
+        matches!(self, MsgBody::File { once: true, .. })
+    }
+
+    /// How many looks are left at a view-once photo, and whether one was already taken.
+    pub fn looks(&self) -> (u8, bool) {
+        match self {
+            MsgBody::File { once: true, looks, .. } => ((*looks).max(1), *looks == 1),
+            _ => (0, false),
+        }
+    }
+
+    /// Whether what can be looked at once is, or was, a video.
+    pub fn once_video(&self) -> bool {
+        matches!(self, MsgBody::OpenedVideo) || matches!(self, MsgBody::File { name, once: true, .. } if is_video(name))
+    }
+
+    /// Takes one look at a view-once photo.
+    fn look(&mut self) {
+        match self {
+            MsgBody::File { once: true, looks: looks @ 2.., .. } => *looks = 1,
+            MsgBody::File { name, .. } if is_video(name) => *self = MsgBody::OpenedVideo,
+            _ => *self = MsgBody::Opened,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Default, Debug)]
+pub enum FileState {
+    #[default]
+    Ready,
+    /// Not downloaded yet.
+    Waiting,
+    /// Big: downloads when asked to.
+    Offered,
+    /// Expired on the relay, or changed on the way.
+    Lost,
+}
+
+/// An attachment: ciphertext in its own file, the same bytes that crossed the relay. Its key lives only
+/// in this message, so deleting the message makes the file unreadable.
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct FileRef {
+    pub id: String,
+    key: String,
+    pub size: u64,
+    pub state: FileState,
+}
+
+impl FileRef {
+    pub(crate) fn make(data: &[u8]) -> (Self, Vec<u8>) {
+        let key = random::<32>();
+        let id = random::<32>().iter().map(|b| format!("{b:02x}")).collect();
+        (FileRef { id, key: b64(key), size: data.len() as u64, state: FileState::Ready }, seal(&key, &envelope::pad_file(data)))
+    }
+
+    /// One attachment, or several for a big file.
+    pub fn cut(data: &[u8]) -> Vec<(Self, Vec<u8>)> {
+        if data.len() <= MAX_AUTO {
+            return vec![Self::make(data)];
+        }
+        data.chunks(PART).map(Self::make).collect()
+    }
+
+    /// None if the ciphertext isn't exactly what the sender encrypted.
+    pub fn open(&self, ct: &[u8]) -> Option<Vec<u8>> {
+        let key: [u8; 32] = b64d(&self.key).ok()?.try_into().ok()?;
+        envelope::unpad_file(open(&key, ct)?)
+    }
+}
+
+/// How far a message I sent has got.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Default, Debug)]
+pub enum State {
+    /// Still on this device.
+    Sending,
+    /// The relay has it for every device.
+    #[default]
+    Sent,
+    /// It reached the other side.
+    Delivered,
+    /// They opened it, and tell people so.
+    Read,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Msg {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub state: State,
+    pub mine: bool,
+    /// Account id of the author.
+    pub sender: String,
+    pub ts: u64,
+    pub expires: Option<u64>,
+    pub body: MsgBody,
+    /// Id of the message this answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
+    /// Account -> emoji.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reactions: BTreeMap<String, String>,
+    /// Its author changed the text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+    /// Accounts mentioned, one for each mark in the text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Chat {
+    pub name: String,
+    /// Some(member accounts incl. me) for a group chat, None for 1:1 (key = peer account).
+    pub group: Option<Vec<String>>,
+    pub msgs: Vec<Msg>,
+    pub ttl: Option<u64>,
+    pub unread: u32,
+    pub verified: bool,
+    /// False for a stranger who wrote first: nothing is downloaded or confirmed to them until you accept.
+    #[serde(default = "yes")]
+    pub accepted: bool,
+    /// The owner: chooses the other admins, and has the last word.
+    #[serde(default)]
+    pub admin: String,
+    /// Others who can change the name and the members.
+    #[serde(default)]
+    pub admins: BTreeSet<String>,
+    /// Number of the last change, and of the owner's last one.
+    #[serde(default)]
+    rev: u64,
+    #[serde(default)]
+    owner_rev: u64,
+    /// I left this group or was removed: read only.
+    #[serde(default)]
+    pub left: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    /// No notifications, except when I'm mentioned.
+    #[serde(default)]
+    pub muted: bool,
+    /// Something unread mentions me.
+    #[serde(default)]
+    pub mentioned: bool,
+    /// How this chat looks here; only the app knows what it means.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub theme: String,
+}
+
+impl Default for Chat {
+    fn default() -> Self {
+        Chat { name: String::new(), group: None, msgs: vec![], ttl: None, unread: 0, verified: false, accepted: true, admin: String::new(), admins: BTreeSet::new(), rev: 0, owner_rev: 0, left: false, pinned: false, muted: false, mentioned: false, theme: String::new() }
+    }
+}
+
+impl Chat {
+    pub fn last_ts(&self) -> u64 {
+        self.msgs.last().map_or(0, |m| m.ts)
+    }
+}
+
+// ---------- end-to-end plaintext (never seen by relay) ----------
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Contact {
+    id: String,
+    name: String,
+    verified: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct GroupInfo {
+    #[serde(alias = "group")]
+    id: String,
+    name: String,
+    members: Vec<String>,
+    #[serde(default)]
+    admin: String,
+    #[serde(default)]
+    rev: u64,
+    #[serde(default)]
+    admins: BTreeSet<String>,
+    /// The owner's last change this one builds on.
+    #[serde(default)]
+    owner_rev: u64,
+}
+
+/// Where a piece of a file waits on the relay.
+#[derive(Serialize, Deserialize, Clone)]
+struct Part {
+    id: String,
+    key: String,
+    size: u64,
+}
+
+impl Part {
+    fn of(f: &FileRef) -> Self {
+        Part { id: f.id.clone(), key: f.key.clone(), size: f.size }
+    }
+
+    fn waiting(self, state: FileState) -> FileRef {
+        FileRef { id: self.id, key: self.key, size: self.size, state }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+enum Body {
+    Text(String),
+    /// The encrypted file waits on the relay under `id`.
+    File {
+        name: String,
+        id: String,
+        key: String,
+        size: u64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        more: Vec<Part>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        once: bool,
+        /// Together with `once`, which is all an older app understands.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        twice: bool,
+    },
+    /// The sender's Megolm key, with the group as the sender knows it.
+    GroupKey { #[serde(flatten)] group: GroupInfo, session_key: String },
+    /// The admin changed the group. Goes to everyone in it before or after.
+    Group(GroupInfo),
+    Leave { group: String },
+    /// Empty emoji = taken back.
+    React { id: String, emoji: String },
+    Delete { id: String },
+    /// New text for a message of mine.
+    Edit { id: String, text: String, #[serde(default)] mentions: Vec<String> },
+    Poll { question: String, options: Vec<String>, multi: bool },
+    /// My whole answer; empty takes it back.
+    Vote { id: String, choices: BTreeSet<u8> },
+    /// By the poll's author.
+    ClosePoll { id: String },
+    /// I'm writing, in this group or (None) in our own chat.
+    Typing { group: Option<String> },
+    /// I looked at a view-once photo. `chat` is only filled in for my own devices.
+    Opened { chat: String, id: String },
+    /// I added you: what do you call yourself?
+    AskProfile,
+    /// Let me into a group; the token is from its invite link.
+    Join { group: String, token: String },
+    /// To my own devices only. None = no link any more.
+    Invite { group: String, invite: Option<Invite> },
+    /// Primary -> newly linked device: a file with everything said so far.
+    History { parts: Vec<Part> },
+    Profile(Profile),
+    /// Primary -> newly linked device: who we are and who we talk to (no history).
+    /// `waiting`: chats I haven't accepted yet, so they still wait there too.
+    Provision { contacts: Vec<Contact>, groups: Vec<GroupInfo>, #[serde(default)] waiting: Vec<String>, #[serde(default)] blocked: HashSet<String> },
+    /// To my own devices only.
+    Block { id: String, on: bool },
+    /// Primary -> newly linked device: what a contact calls themselves.
+    ContactProfile { id: String, profile: Profile },
+    /// These messages arrived. Only for 1:1 chats, only to people we accepted.
+    Receipt { ids: Vec<String> },
+    /// I opened these. The same limits, and only if I haven't turned it off.
+    Read { ids: Vec<String> },
+    /// What my own devices are called; the public list doesn't say.
+    DeviceNames(HashMap<String, String>),
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Inner {
+    #[serde(default)]
+    id: String,
+    ts: u64,
+    ttl: Option<u64>,
+    group: Option<String>,
+    /// 1:1 peer account. Lets my other devices file a synced copy under the right chat.
+    to: Option<String>,
+    #[serde(default)]
+    reply: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mentions: Vec<String>,
+    body: Body,
+}
+
+/// The way into a group for anyone who has the link.
+#[derive(Serialize, Deserialize, Clone)]
+struct Invite {
+    token: String,
+    /// Removed by an admin: the link doesn't work for them.
+    banned: BTreeSet<String>,
+}
+
+// ---------- inside the envelope: hidden from the relay, not yet trusted ----------
+
+#[derive(Serialize, Deserialize)]
+struct Letter {
+    /// Sending device. Only a claim until the Olm or Megolm message inside proves it.
+    from: String,
+    payload: String,
+}
+
+#[derive(Serialize, Deserialize)]
+enum Kind {
+    /// `account`: sender's account. `list` (SignedList JSON) and `seal` (envelope key) come with
+    /// session-opening messages, so the other side can answer without asking the relay about us.
+    Olm { ty: usize, curve_sig: String, account: String, list: Option<String>, #[serde(default)] seal: Option<SignedKey> },
+    Group { session: String },
+}
+
+#[derive(Serialize, Deserialize)]
+struct Payload {
+    kind: Kind,
+    body: String,
+}
+
+/// Something to send, before it is sealed for a device.
+#[derive(Serialize, Deserialize, Clone)]
+struct Job {
+    /// Inner JSON to Olm-encrypt per device; or, if `raw`, an already encrypted (Megolm) payload.
+    body: String,
+    raw: bool,
+    /// The message of mine this carries, to know when it is sent.
+    msg: Option<String>,
+    /// Doesn't wake a sleeping phone.
+    #[serde(default)]
+    quiet: bool,
+    /// Now or never.
+    #[serde(default)]
+    live: bool,
+}
+
+/// Version 1 kept waiting messages in this form.
+#[derive(Deserialize)]
+enum OldJob {
+    Olm { inner: String, att: Option<String> },
+    Raw { payload: String },
+}
+
+/// Work for the anonymous HTTP side, saved until the relay confirms it.
+#[derive(Serialize, Deserialize, Clone)]
+pub enum Item {
+    Send { to: String, payload: String, msg: Option<String>, #[serde(default)] quiet: bool, #[serde(default)] live: bool },
+    /// `msg`: the message that must not go before it.
+    Upload { id: String, #[serde(default)] msg: String },
+    Reads { id: String, count: u32 },
+    Done { id: String },
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Queued {
+    pub n: u64,
+    at: u64,
+    pub item: Item,
+    /// Don't try before this time.
+    #[serde(skip)]
+    after: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Known {
+    signed: SignedList,
+    list: DeviceList,
+    /// Not persisted: after a restart every list counts as stale.
+    #[serde(skip)]
+    fetched: u64,
+}
+
+struct InGroup {
+    sender: String,
+    device: String,
+    group: String,
+    sess: InboundGroupSession,
+    /// Message numbers already read. A Megolm message decrypts twice, so a replay must be caught here.
+    seen: HashSet<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct InGroupDisk {
+    sender: String,
+    device: String,
+    group: String,
+    pickle: InboundGroupSessionPickle,
+    #[serde(default)]
+    seen: HashSet<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Disk {
+    account: AccountPickle,
+    account_key: Option<String>,
+    me: Option<String>,
+    device_name: String,
+    lists: HashMap<String, Known>,
+    sessions: HashMap<String, Vec<SessionPickle>>,
+    out_groups: HashMap<String, GroupSessionPickle>,
+    in_groups: HashMap<String, InGroupDisk>,
+    stash: Vec<(String, String)>,
+    #[serde(default, skip_serializing)]
+    pending_dev: HashMap<String, Vec<(String, Option<String>)>>,
+    #[serde(default, skip_serializing)]
+    pending_acct: HashMap<String, Vec<OldJob>>,
+    chats: BTreeMap<String, Chat>,
+    pub server: String,
+    #[serde(default)]
+    saved: Saved,
+}
+
+/// State added in version 2; empty when an older profile is opened.
+#[derive(Serialize, Deserialize, Default)]
+pub struct Saved {
+    /// Our envelope key pair (secret half).
+    seal_sk: String,
+    /// Other devices' envelope keys, checked against their signature.
+    seals: HashMap<String, String>,
+    fallback: Option<SignedKey>,
+    fallback_at: u64,
+    /// Waiting for a device's keys.
+    wait_dev: HashMap<String, Vec<Job>>,
+    /// Waiting for an account's device list.
+    wait_acct: HashMap<String, Vec<Job>>,
+    outbox: VecDeque<Queued>,
+    next: u64,
+    /// My message id -> (attachment, devices it was sent to), until all are sent.
+    uploads: HashMap<String, (String, u32)>,
+    /// The other pieces of big files, by the same message id.
+    #[serde(default)]
+    more_uploads: HashMap<String, Vec<String>>,
+    /// Account -> its messages to confirm.
+    receipts: BTreeMap<String, Vec<String>>,
+    /// The same for messages I opened.
+    #[serde(default)]
+    reads: BTreeMap<String, Vec<String>>,
+    /// Accounts whose messages are dropped unseen. They are not told.
+    #[serde(default)]
+    pub blocked: BTreeSet<String>,
+    seen: VecDeque<String>,
+    /// My own devices' names.
+    names: HashMap<String, String>,
+    /// Where the relay sends an empty wake-up ping.
+    push: Option<String>,
+    /// SOCKS5 proxy (Tor) for every connection to the relay.
+    #[serde(default)]
+    pub proxy: Option<String>,
+    #[serde(default)]
+    pub has_duress: bool,
+    /// Encrypts account backups; made from the recovery phrase.
+    #[serde(default)]
+    backup_key: Option<String>,
+    /// Freshly restored from a backup: our device list isn't published yet.
+    #[serde(default)]
+    restore: Option<Restore>,
+    /// My own profile, everyone else's, and who has the current version of mine.
+    #[serde(default)]
+    profile: Profile,
+    #[serde(default)]
+    profiles: HashMap<String, Profile>,
+    #[serde(default)]
+    shared: HashSet<String>,
+    /// Groups I left and deleted, up to which change: a late message must not bring them back.
+    #[serde(default)]
+    gone: HashMap<String, u64>,
+    /// Group keys from people the admin hasn't told me about yet: (account, device, body).
+    #[serde(default)]
+    early: Vec<(String, String, String)>,
+    /// Votes that came before their poll: (chat, account, poll, choices).
+    #[serde(default)]
+    early_votes: Vec<(String, String, String, BTreeSet<u8>)>,
+    /// Links into my groups.
+    #[serde(default)]
+    invites: HashMap<String, Invite>,
+    /// Groups I asked to join: the admin I asked, and when.
+    #[serde(default)]
+    joining: HashMap<String, (String, u64)>,
+    /// Disappearing timer that chats I start begin with.
+    #[serde(default)]
+    pub default_ttl: Option<u64>,
+    /// Don't show my name and photo to someone who added me until I accept them.
+    #[serde(default)]
+    pub hide_profile: bool,
+    /// Who asked for my profile, and when, so nobody can make this device answer all day.
+    #[serde(default)]
+    answered: HashMap<String, u64>,
+    /// Chat history on its way to this new device.
+    #[serde(default)]
+    history: Vec<FileRef>,
+    /// Chat background, kept like an attachment.
+    #[serde(default)]
+    pub wallpaper: Option<FileRef>,
+}
+
+pub struct DeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub this: bool,
+}
+
+pub struct Core {
+    acc: Account,
+    /// Signs our device list. Only on the device that created the account (the primary).
+    account_key: Option<Ed25519SecretKey>,
+    /// Our account id; None until this device has been linked.
+    pub me: Option<String>,
+    pub device: String,
+    pub device_name: String,
+    lists: HashMap<String, Known>,
+    sessions: HashMap<String, Vec<Session>>,
+    out_groups: HashMap<String, GroupSession>,
+    in_groups: HashMap<String, InGroup>,
+    /// Group payloads that arrived before their key: (from device, payload json).
+    stash: Vec<(String, String)>,
+    pub v2: Saved,
+    /// Attachments (ciphertext) not written to disk yet.
+    pub files: HashMap<String, Vec<u8>>,
+    /// Set when a message with a file may have gone, so its file can be deleted.
+    pub tidy: bool,
+    /// Lookups wanted: devices' keys and accounts' device lists.
+    pub want_keys: Vec<String>,
+    pub want_devices: Vec<String>,
+    pub chats: BTreeMap<String, Chat>,
+    pub server: String,
+    pub out: Vec<Out>,
+    pub dirty: bool,
+    pub notice: Option<String>,
+    /// This device was removed from its account: the app must wipe it.
+    pub revoked: bool,
+    /// Accounts / devices already reported as unreachable, so retries don't repeat the notice.
+    unreachable: HashSet<String>,
+    /// Chats that received something since the app last took this (for notifications).
+    pub incoming: HashSet<String>,
+    /// Chat -> who is writing there -> until when to show it.
+    typing: HashMap<String, HashMap<String, u64>>,
+    /// When I last said that I'm writing, by chat; and when I last heard from people.
+    typed: HashMap<String, u64>,
+    heard: HashMap<String, u64>,
+}
+
+fn json<T: Serialize>(v: &T) -> String {
+    serde_json::to_string(v).expect("serialize")
+}
+
+fn verify(id: &str, msg: &str, sig: &str) -> Result<(), String> {
+    let k = Ed25519PublicKey::from_base64(id).map_err(|e| e.to_string())?;
+    let s = Ed25519Signature::from_base64(sig).map_err(|e| e.to_string())?;
+    k.verify(msg.as_bytes(), &s).map_err(|_| "bad signature".to_string())
+}
+
+/// A message that isn't shown in a chat.
+fn control(body: Body) -> Job {
+    let inner = Inner { id: String::new(), ts: now(), ttl: None, group: None, to: None, reply: None, mentions: vec![], body };
+    let quiet = matches!(inner.body, Body::Receipt { .. } | Body::Read { .. } | Body::Opened { .. } | Body::AskProfile | Body::Profile(_) | Body::Typing { .. });
+    let live = matches!(inner.body, Body::Typing { .. });
+    Job { body: json(&inner), raw: false, msg: None, quiet, live }
+}
+
+/// None = from a newer app that can say things this one doesn't know.
+fn read_inner(pt: &[u8]) -> Result<Option<Inner>, String> {
+    match serde_json::from_slice(pt) {
+        Ok(i) => Ok(Some(i)),
+        Err(_) if serde_json::from_slice::<serde_json::Value>(pt).is_ok_and(|v| v["body"].is_object() || v["body"].is_string()) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub fn valid_id(id: &str) -> bool {
+    Ed25519PublicKey::from_base64(id).is_ok()
+}
+
+pub fn short_id(id: &str) -> String {
+    format!("anon-{}", id.chars().filter(|c| c.is_ascii_alphanumeric()).take(6).collect::<String>())
+}
+
+/// Signal-style safety number: 60 digits from both account keys, same on both sides.
+pub fn safety_number(a: &str, b: &str) -> String {
+    use sha2::{Digest, Sha512};
+    let (x, y) = if a < b { (a, b) } else { (b, a) };
+    let h = Sha512::digest(format!("ghosting-safety:{x}:{y}"));
+    h.chunks(5)
+        .take(12)
+        .map(|c| format!("{:05}", c.iter().fold(0u64, |acc, b| acc << 8 | *b as u64) % 100_000))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn ttl_label(t: Option<u64>) -> String {
+    match t {
+        None => "off".into(),
+        Some(s) if s < 60 => format!("{s} sec"),
+        Some(s) if s < 3600 => format!("{} min", s / 60),
+        Some(s) if s < 86400 => format!("{} hr", s / 3600),
+        Some(s) => format!("{} days", s / 86400),
+    }
+}
+
+impl Core {
+    fn blank(server: String, device_name: String) -> Disk {
+        Disk {
+            account: Account::new().pickle(),
+            account_key: None,
+            me: None,
+            device_name,
+            lists: HashMap::new(),
+            sessions: HashMap::new(),
+            out_groups: HashMap::new(),
+            in_groups: HashMap::new(),
+            stash: vec![],
+            pending_dev: HashMap::new(),
+            pending_acct: HashMap::new(),
+            chats: BTreeMap::new(),
+            server,
+            saved: Saved::default(),
+        }
+    }
+
+    /// A brand-new account; this device becomes its primary.
+    pub fn new_account(server: String, device_name: String) -> Self {
+        let key = Ed25519SecretKey::new();
+        let mut d = Self::blank(server, device_name);
+        d.account_key = Some(key.to_base64());
+        d.me = Some(key.public_key().to_base64());
+        let mut c = Self::from_disk(d);
+        let me = c.device.clone();
+        c.v2.names.insert(me.clone(), c.device_name.clone());
+        c.publish_list(vec![me]);
+        c
+    }
+
+    /// A device waiting to be linked to an existing account by scanning `link_code()`.
+    pub fn new_unlinked(server: String, device_name: String) -> Self {
+        Self::from_disk(Self::blank(server, device_name))
+    }
+
+    pub fn from_disk(d: Disk) -> Self {
+        let acc = Account::from_pickle(d.account);
+        let mut v2 = d.saved;
+        if v2.seal_sk.is_empty() {
+            v2.seal_sk = envelope::keypair().0;
+        }
+        let mut c = Core {
+            device: acc.ed25519_key().to_base64(),
+            acc,
+            account_key: d.account_key.and_then(|k| Ed25519SecretKey::from_base64(&k).ok()),
+            me: d.me,
+            device_name: d.device_name,
+            lists: d.lists,
+            sessions: d.sessions.into_iter().map(|(k, v)| (k, v.into_iter().map(Session::from_pickle).collect())).collect(),
+            out_groups: d.out_groups.into_iter().map(|(k, v)| (k, GroupSession::from_pickle(v))).collect(),
+            in_groups: d
+                .in_groups
+                .into_iter()
+                .map(|(k, v)| {
+                    let sess = InboundGroupSession::from_pickle(v.pickle);
+                    (k, InGroup { sender: v.sender, device: v.device, group: v.group, sess, seen: v.seen })
+                })
+                .collect(),
+            stash: d.stash,
+            v2,
+            files: HashMap::new(),
+            tidy: true,
+            want_keys: vec![],
+            want_devices: vec![],
+            chats: d.chats,
+            server: d.server,
+            out: vec![],
+            dirty: false,
+            notice: None,
+            revoked: false,
+            unreachable: HashSet::new(),
+            incoming: HashSet::new(),
+            typing: HashMap::new(),
+            typed: HashMap::new(),
+            heard: HashMap::new(),
+        };
+        c.upgrade(d.pending_dev, d.pending_acct);
+        c
+    }
+
+    /// Bring a version 1 profile up to date. Does nothing to a current one.
+    fn upgrade(&mut self, dev: HashMap<String, Vec<(String, Option<String>)>>, acct: HashMap<String, Vec<OldJob>>) {
+        let mut dropped = false;
+        let mut job = |body: String, raw: bool, att: bool| {
+            dropped |= att;
+            (!att).then_some(Job { body, raw, msg: None, quiet: false, live: false })
+        };
+        for (id, v) in dev {
+            self.v2.wait_dev.entry(id).or_default().extend(v.into_iter().filter_map(|(inner, att)| job(inner, false, att.is_some())));
+        }
+        for (id, v) in acct {
+            self.v2.wait_acct.entry(id).or_default().extend(v.into_iter().filter_map(|j| match j {
+                OldJob::Olm { inner, att } => job(inner, false, att.is_some()),
+                OldJob::Raw { payload } => job(payload, true, false),
+            }));
+        }
+        if dropped {
+            self.notice = Some("A file was still waiting to be sent in the old format. Please send it again.".into());
+        }
+        for m in self.chats.values_mut().flat_map(|c| &mut c.msgs) {
+            if let MsgBody::File { file, data, .. } = &mut m.body {
+                if let Some(bytes) = (!data.is_empty()).then(|| b64d(std::mem::take(data)).ok()).flatten() {
+                    let (f, ct) = FileRef::make(&bytes);
+                    self.files.insert(f.id.clone(), ct);
+                    *file = f;
+                    self.dirty = true;
+                }
+            }
+        }
+        for c in self.chats.values_mut() {
+            // Groups made before there were admins: the creator is the last one on the list.
+            if let (Some(m), true) = (&c.group, c.admin.is_empty()) {
+                c.admin = m.last().cloned().unwrap_or_default();
+            }
+            // Everything can be picked, answered and deleted by id.
+            for m in c.msgs.iter_mut().filter(|m| m.id.is_empty()) {
+                m.id = b64(random::<16>());
+                self.dirty = true;
+            }
+        }
+        // Device names used to be public in the signed list; take them out of it.
+        let named: Vec<Device> = self.me.as_ref().and_then(|m| self.lists.get(m)).map_or(vec![], |k| k.list.devices.clone());
+        if named.iter().any(|d| !d.name.is_empty()) {
+            self.v2.names.extend(named.iter().filter(|d| !d.name.is_empty()).map(|d| (d.id.clone(), d.name.clone())));
+            self.publish_list(named.into_iter().map(|d| d.id).collect());
+        }
+    }
+
+    pub fn to_disk(&self) -> Vec<u8> {
+        let d = Disk {
+            account: self.acc.pickle(),
+            account_key: self.account_key.as_ref().map(|k| k.to_base64()),
+            me: self.me.clone(),
+            device_name: self.device_name.clone(),
+            lists: self.lists.clone(),
+            sessions: self.sessions.iter().map(|(k, v)| (k.clone(), v.iter().map(|s| s.pickle()).collect())).collect(),
+            out_groups: self.out_groups.iter().map(|(k, v)| (k.clone(), v.pickle())).collect(),
+            in_groups: self
+                .in_groups
+                .iter()
+                .map(|(k, v)| {
+                    let d = InGroupDisk { sender: v.sender.clone(), device: v.device.clone(), group: v.group.clone(), pickle: v.sess.pickle(), seen: v.seen.clone() };
+                    (k.clone(), d)
+                })
+                .collect(),
+            stash: self.stash.clone(),
+            pending_dev: HashMap::new(),
+            pending_acct: HashMap::new(),
+            chats: BTreeMap::new(),
+            server: self.server.clone(),
+            saved: Saved::default(),
+        };
+        // big parts serialized by reference to avoid cloning every message
+        let mut v = serde_json::to_value(&d).expect("serialize");
+        v["chats"] = serde_json::to_value(&self.chats).expect("serialize");
+        v["saved"] = serde_json::to_value(&self.v2).expect("serialize");
+        serde_json::to_vec(&v).expect("serialize")
+    }
+
+    pub fn load(bytes: &[u8]) -> Result<Self, String> {
+        serde_json::from_slice::<Disk>(bytes).map(Self::from_disk).map_err(|e| e.to_string())
+    }
+
+    fn send(&mut self, m: C2S) {
+        self.out.push(Out::Msg(json(&m)));
+    }
+
+    fn me(&self) -> &str {
+        self.me.as_deref().unwrap_or("")
+    }
+
+    pub fn is_primary(&self) -> bool {
+        self.account_key.is_some()
+    }
+
+    pub fn name_of(&self, id: &str) -> String {
+        if Some(id) == self.me.as_deref() {
+            return "You".into();
+        }
+        self.title(id)
+    }
+
+    fn sign_key(&self, k: Curve25519PublicKey) -> SignedKey {
+        let key = k.to_base64();
+        SignedKey { sig: self.acc.sign(key_message(&key)).to_base64(), key }
+    }
+
+    // ---------- devices ----------
+
+    /// Shown as a QR code on a new device; the primary scans it to link.
+    pub fn link_code(&self) -> String {
+        format!("{LINK_PREFIX}{}:{}", self.device, self.device_name)
+    }
+
+    pub fn devices(&self) -> Vec<DeviceInfo> {
+        let Some(k) = self.me.as_ref().and_then(|m| self.lists.get(m)) else { return vec![] };
+        k.list.devices.iter().map(|d| {
+            let this = d.id == self.device;
+            let name = if this { Some(&self.device_name) } else { self.v2.names.get(&d.id) };
+            DeviceInfo { id: d.id.clone(), name: name.cloned().unwrap_or_else(|| short_id(&d.id)), this }
+        }).collect()
+    }
+
+    fn has_device(&self, account: &str, device: &str) -> bool {
+        self.lists.get(account).is_some_and(|k| k.list.devices.iter().any(|d| d.id == device))
+    }
+
+    fn owner(&self, device: &str) -> Option<&str> {
+        self.lists.values().find(|k| k.list.devices.iter().any(|d| d.id == device)).map(|k| k.list.account.as_str())
+    }
+
+    /// Primary only: sign and publish a new version of our device list.
+    fn publish_list(&mut self, devices: Vec<String>) {
+        self.publish_after(0, devices);
+    }
+
+    /// `version`: the newest one known to exist, if that isn't in `lists`.
+    fn publish_after(&mut self, version: u64, devices: Vec<String>) {
+        let Some(key) = &self.account_key else { return };
+        let account = key.public_key().to_base64();
+        // The clock, so a list from a restored backup is newer than any the lost device published.
+        let version = self.lists.get(&account).map_or(0, |k| k.list.version).max(version).saturating_add(1).max(now());
+        let devices = devices.into_iter().map(|id| Device { id, name: String::new() }).collect();
+        let list = json(&DeviceList { account: account.clone(), version, devices });
+        let signed = SignedList { sig: key.sign(list_message(&list).as_bytes()).to_base64(), list };
+        self.send(C2S::PublishDevices { list: json(&signed) });
+        if let Err(e) = self.accept_list(&account, &json(&signed)) {
+            self.notice = Some(e);
+        }
+    }
+
+    /// Tell the relay which account this device is in, so it can pass on a revocation at once.
+    fn claim_account(&mut self) {
+        if let Some(k) = self.me.as_ref().and_then(|m| self.lists.get(m)) {
+            let list = json(&k.signed);
+            self.send(C2S::PublishDevices { list });
+        }
+    }
+
+    /// Returns the new device's id.
+    pub fn link_device(&mut self, code: &str) -> Result<String, String> {
+        if !self.is_primary() {
+            return Err("Only the main device can add devices".into());
+        }
+        let (id, name) = code.trim().strip_prefix(LINK_PREFIX).and_then(|r| r.split_once(':')).ok_or("Invalid link code")?;
+        if !valid_id(id) {
+            return Err("Invalid link code".into());
+        }
+        let mut devices: Vec<String> = self.lists[self.me()].list.devices.iter().map(|d| d.id.clone()).collect();
+        if devices.iter().any(|d| d == id) {
+            return Err("This device is already linked".into());
+        }
+        devices.push(id.to_string());
+        self.v2.names.insert(id.to_string(), name.chars().take(40).collect());
+        self.publish_list(devices);
+        let contacts = self
+            .chats
+            .iter()
+            .filter(|(_, c)| c.group.is_none())
+            .map(|(k, c)| Contact { id: k.clone(), name: c.name.clone(), verified: c.verified })
+            .collect();
+        let groups = self
+            .chats
+            .iter()
+            .filter_map(|(k, c)| self.group_info(k).filter(|_| !c.left))
+            .collect();
+        let waiting = self.chats.iter().filter(|(_, c)| !c.accepted).map(|(k, _)| k.clone()).collect();
+        let blocked = self.v2.blocked.iter().cloned().collect();
+        self.post(id, control(Body::Provision { contacts, groups, waiting, blocked }));
+        // One each: a photo is up to 64 KB and all of them would not fit in one message.
+        for (contact, profile) in self.v2.profiles.clone() {
+            self.post(id, control(Body::ContactProfile { id: contact, profile }));
+        }
+        if self.v2.profile != Profile::default() {
+            self.post(id, control(Body::Profile(self.v2.profile.clone())));
+        }
+        let me = self.me().to_string();
+        self.deliver(&[me], control(Body::DeviceNames(self.v2.names.clone())));
+        self.dirty = true;
+        Ok(id.to_string())
+    }
+
+    pub fn revoke_device(&mut self, id: &str) -> Result<(), String> {
+        if !self.is_primary() {
+            return Err("Only the main device can revoke devices".into());
+        }
+        if id == self.device {
+            return Err("The main device can't be revoked".into());
+        }
+        let devices = self.lists[self.me()].list.devices.iter().map(|d| d.id.clone()).filter(|d| d != id).collect();
+        self.publish_list(devices);
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Take a signed list if it is newer than what we have; forget removed devices.
+    fn accept_list(&mut self, account: &str, signed: &str) -> Result<(), String> {
+        let s: SignedList = serde_json::from_str(signed).map_err(|e| e.to_string())?;
+        let list = s.verify().ok_or("device list has a bad signature")?;
+        if list.account != account {
+            return Err("device list for the wrong account".into());
+        }
+        if self.v2.restore.is_some() && Some(account) == self.me.as_deref() {
+            return Ok(()); // still says we don't exist; finish_restore replaces it
+        }
+        let old = self.lists.get(account).map(|k| k.list.clone());
+        if let Some(o) = &old {
+            if list.version < o.version {
+                // rollback attempt (or stale relay): keep ours, it is still the newest we trust
+                self.lists.get_mut(account).expect("present").fetched = now();
+                return Ok(());
+            }
+        }
+        let mut again = (vec![], vec![]);
+        if old.as_ref().is_none_or(|o| list.version > o.version) {
+            let removed: Vec<String> =
+                old.iter().flat_map(|o| &o.devices).map(|d| d.id.clone()).filter(|id| !list.devices.iter().any(|d| d.id == *id)).collect();
+            // Anyone can put someone else's device in their own list; dropping it there must not touch the real one.
+            let removed: Vec<String> =
+                removed.into_iter().filter(|d| !self.lists.iter().any(|(a, k)| a != account && k.list.devices.iter().any(|x| x.id == *d))).collect();
+            for d in &removed {
+                self.sessions.remove(d);
+                self.v2.seals.remove(d);
+                self.v2.wait_dev.remove(d);
+            }
+            let to_removed = |q: &Queued| matches!(&q.item, Item::Send { to, .. } if removed.contains(to));
+            let msgs: Vec<String> = self.v2.outbox.iter().filter(|q| to_removed(q)).filter_map(|q| if let Item::Send { msg, .. } = &q.item { msg.clone() } else { None }).collect();
+            self.v2.outbox.retain(|q| !to_removed(q));
+            // What was on its way to a device that has been replaced goes to its replacement (below).
+            let added: Vec<String> = list.devices.iter().map(|d| d.id.clone()).filter(|id| !old.iter().flat_map(|o| &o.devices).any(|d| d.id == *id)).collect();
+            again = (msgs, added);
+            self.in_groups.retain(|_, g| !removed.contains(&g.device));
+            // New or removed devices must not reuse (or keep) our current group keys.
+            let gids: Vec<String> = self
+                .chats
+                .iter()
+                .filter(|(_, c)| c.group.as_ref().is_some_and(|m| m.iter().any(|x| x == account)))
+                .map(|(k, _)| k.clone())
+                .collect();
+            for g in gids {
+                self.out_groups.remove(&g);
+            }
+            if Some(account) == self.me.as_deref() && !list.devices.iter().any(|d| d.id == self.device) {
+                self.revoked = true;
+            }
+        }
+        self.lists.insert(account.to_string(), Known { signed: s, list, fetched: now() });
+        for m in again.0 {
+            self.resend(&m, &again.1);
+            self.settle(&m);
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    // ---------- server events ----------
+
+    pub fn on_server(&mut self, m: S2C) {
+        match m {
+            S2C::Challenge { nonce } => {
+                let sig = self.acc.sign(proto::auth_message(&nonce)).to_base64();
+                self.out.push(Out::Hello(json(&C2S::Hello { id: self.device.clone(), sig })));
+            }
+            S2C::Ready { otk_count } => {
+                self.publish_keys(otk_count);
+                // The relay may not have our list any more.
+                self.claim_account();
+                if self.v2.push.is_some() {
+                    let endpoint = self.v2.push.clone();
+                    self.send(C2S::Push { endpoint });
+                }
+                self.retry();
+            }
+            S2C::Deliver { id, payload } => {
+                self.on_envelope(&payload);
+                // Ack is flushed only after the app has saved state to disk. 0 = the relay didn't keep it.
+                if id != 0 {
+                    self.send(C2S::Ack { id });
+                }
+                self.dirty = true;
+            }
+            // Believed only if our own account key signed us out; a hostile relay can't erase anyone.
+            S2C::Revoked { list } => {
+                if let Some(me) = self.me.clone() {
+                    let _ = self.accept_list(&me, &list);
+                }
+            }
+        }
+    }
+
+    fn on_envelope(&mut self, envelope: &str) {
+        use sha2::{Digest, Sha256};
+        let Ok(raw) = b64d(envelope) else { return };
+        let hash = b64(&Sha256::digest(raw)[..16]);
+        if self.v2.seen.contains(&hash) {
+            return;
+        }
+        // Not sealed for us: junk, nothing to tell the user.
+        let Some(l) = envelope::open(&self.v2.seal_sk, &self.device, envelope).and_then(|b| serde_json::from_slice::<Letter>(&b).ok()) else { return };
+        self.v2.seen.push_back(hash);
+        if self.v2.seen.len() > MAX_SEEN {
+            self.v2.seen.pop_front();
+        }
+        if let Err(e) = self.on_payload(&l.from, &l.payload) {
+            let who = self.owner(&l.from).map_or_else(|| short_id(&l.from), |a| self.name_of(a));
+            self.notice = Some(format!("Couldn't decrypt a message from {who}: {e}"));
+        }
+    }
+
+    /// Ask again for whatever a waiting message still needs (the other side had never been online,
+    /// or the relay restarted and lost it). Without this it would wait for the next message typed.
+    pub fn retry(&mut self) {
+        self.want_devices.extend(self.me.clone().filter(|_| self.v2.restore.is_some()));
+        self.want_devices.extend(self.v2.wait_acct.keys().cloned());
+        self.want_keys.extend(self.v2.wait_dev.keys().cloned());
+    }
+
+    fn publish_keys(&mut self, otk_count: usize) {
+        self.acc.generate_one_time_keys(TARGET_OTKS.saturating_sub(otk_count));
+        // Not on every connection: only one older fallback key is kept, and messages made with it may still be on the way.
+        if self.v2.fallback.is_none() || now().saturating_sub(self.v2.fallback_at) > FALLBACK_AGE {
+            self.acc.generate_fallback_key();
+            let k = self.acc.fallback_key().into_values().next().expect("just generated");
+            self.v2.fallback = Some(self.sign_key(k));
+            self.v2.fallback_at = now();
+        }
+        let otks = self.acc.one_time_keys().into_values().map(|k| self.sign_key(k)).collect();
+        let fallback = self.v2.fallback.clone().expect("set above");
+        let m = C2S::PublishKeys { identity: self.sign_key(self.acc.curve25519_key()), seal: self.seal_key(), fallback, otks };
+        self.acc.mark_keys_as_published();
+        self.send(m);
+        self.dirty = true;
+    }
+
+    fn seal_key(&self) -> SignedKey {
+        let key = envelope::public(&self.v2.seal_sk).expect("our own key");
+        SignedKey { sig: self.acc.sign(seal_message(&key)).to_base64(), key }
+    }
+
+    fn learn_seal(&mut self, device: &str, k: &SignedKey) -> Result<(), String> {
+        verify(device, &seal_message(&k.key), &k.sig)?;
+        self.v2.seals.insert(device.to_string(), k.key.clone());
+        Ok(())
+    }
+
+    pub fn on_keys(&mut self, id: String, keys: Option<PreKeys>) {
+        // A second answer to a retried request: nothing is waiting any more.
+        if !self.v2.wait_dev.contains_key(&id) {
+            return;
+        }
+        let res = keys.ok_or_else(|| "This device has never been online".to_string()).and_then(|k| {
+            // The relay is untrusted: every key must be signed by the device we asked for.
+            self.learn_seal(&id, &k.seal)?;
+            if self.sessions.contains_key(&id) {
+                return Ok(());
+            }
+            verify(&id, &key_message(&k.identity.key), &k.identity.sig)?;
+            verify(&id, &key_message(&k.otk.key), &k.otk.sig)?;
+            let ik = Curve25519PublicKey::from_base64(&k.identity.key).map_err(|e| e.to_string())?;
+            let otk = Curve25519PublicKey::from_base64(&k.otk.key).map_err(|e| e.to_string())?;
+            let s = self.acc.create_outbound_session(SessionConfig::version_2(), ik, otk).map_err(|e| e.to_string())?;
+            self.add_session(&id, s);
+            Ok(())
+        });
+        match res {
+            Ok(()) => {
+                self.unreachable.remove(&id);
+                let jobs = self.v2.wait_dev.remove(&id).unwrap_or_default();
+                let msgs: Vec<String> = jobs.iter().filter_map(|j| j.msg.clone()).collect();
+                for j in jobs {
+                    self.post(&id, j);
+                }
+                msgs.iter().for_each(|m| self.settle(m));
+            }
+            // keep waiting: retried by retry()
+            Err(e) => {
+                if self.unreachable.insert(id) {
+                    self.notice = Some(e);
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub fn on_devices(&mut self, account: String, list: Option<String>) {
+        if self.v2.restore.is_some() && Some(&account) == self.me.as_ref() {
+            self.finish_restore(list);
+            return;
+        }
+        let res = list.ok_or_else(|| format!("Account not found on the server (never online): {}", short_id(&account)));
+        match res.and_then(|l| self.accept_list(&account, &l)) {
+            Ok(()) => {
+                self.unreachable.remove(&account);
+                let jobs = self.v2.wait_acct.remove(&account).unwrap_or_default();
+                let msgs: Vec<String> = jobs.iter().filter_map(|j| j.msg.clone()).collect();
+                for j in jobs {
+                    self.run_job(&account, j);
+                }
+                msgs.iter().for_each(|m| self.settle(m));
+            }
+            // keep waiting: retried by retry()
+            Err(e) => {
+                if self.unreachable.insert(account) {
+                    self.notice = Some(e);
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn add_session(&mut self, device: &str, s: Session) {
+        let v = self.sessions.entry(device.to_string()).or_default();
+        v.push(s);
+        let extra = v.len().saturating_sub(MAX_SESSIONS_PER_DEVICE);
+        v.drain(..extra);
+    }
+
+    // ---------- sending ----------
+
+    /// Run `job` for every device of every account (our own other devices included).
+    fn deliver(&mut self, accounts: &[String], job: Job) {
+        for a in accounts {
+            if self.lists.get(a).is_some_and(|k| now().saturating_sub(k.fetched) < LIST_TTL) {
+                self.run_job(a, job.clone());
+            } else {
+                self.v2.wait_acct.entry(a.clone()).or_default().push(job.clone());
+                self.want_devices.push(a.clone());
+            }
+        }
+        if let Some(m) = &job.msg {
+            self.settle(m);
+        }
+    }
+
+    fn run_job(&mut self, account: &str, job: Job) {
+        let devs: Vec<String> =
+            self.lists.get(account).map_or(vec![], |k| k.list.devices.iter().map(|d| d.id.clone()).filter(|d| *d != self.device).collect());
+        for d in devs {
+            self.post(&d, job.clone());
+        }
+    }
+
+    /// Encrypt for one device and put it in the outbox, or wait for its keys.
+    fn post(&mut self, to: &str, job: Job) {
+        let seal_pk = self.v2.seals.get(to).cloned();
+        let ready = seal_pk.filter(|_| job.raw || self.sessions.get(to).is_some_and(|v| !v.is_empty()));
+        let Some(seal_pk) = ready else {
+            self.v2.wait_dev.entry(to.to_string()).or_default().push(job);
+            self.want_keys.push(to.to_string());
+            return;
+        };
+        let sealed = self.payload_for(to, &job).and_then(|payload| {
+            let letter = Letter { from: self.device.clone(), payload };
+            envelope::seal(&seal_pk, to, json(&letter).as_bytes())
+        });
+        match sealed {
+            Ok(payload) => {
+                if let Some((_, n)) = job.msg.as_ref().and_then(|m| self.v2.uploads.get_mut(m)) {
+                    *n += 1;
+                }
+                self.enqueue(Item::Send { to: to.to_string(), payload, msg: job.msg, quiet: job.quiet, live: job.live });
+            }
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
+    fn payload_for(&mut self, to: &str, job: &Job) -> Result<String, String> {
+        if job.raw {
+            return Ok(job.body.clone());
+        }
+        let curve_sig = self.sign_key(self.acc.curve25519_key()).sig;
+        let account = self.me().to_string();
+        let s = self.sessions.get_mut(to).and_then(|v| v.last_mut()).ok_or("No session")?;
+        let msg = s.encrypt(&job.body).map_err(|e| e.to_string())?;
+        let first = matches!(msg, OlmMessage::PreKey(_));
+        let list = first.then(|| self.lists.get(&account).map(|k| json(&k.signed))).flatten();
+        let (ty, ct) = msg.to_parts();
+        let kind = Kind::Olm { ty, curve_sig, account, list, seal: first.then(|| self.seal_key()) };
+        Ok(json(&Payload { kind, body: b64(ct) }))
+    }
+
+    // ---------- outbox: survives a crash, a lock and being offline ----------
+
+    fn enqueue(&mut self, item: Item) {
+        self.v2.next += 1;
+        self.v2.outbox.push_back(Queued { n: self.v2.next, at: now(), item, after: 0 });
+        self.dirty = true;
+    }
+
+    /// The next thing for the relay. A message waits for its file, and whatever else goes to the same device waits
+    /// with it: Olm keeps only a few keys for messages that arrive out of order. Everyone else needn't wait.
+    pub fn next_item(&self) -> Option<&Queued> {
+        let t = now();
+        let (mut files, mut devices) = (HashSet::new(), HashSet::new());
+        let mut other = None;
+        for q in &self.v2.outbox {
+            match &q.item {
+                Item::Send { to, msg, .. } => {
+                    if devices.contains(to) || msg.as_ref().is_some_and(|m| files.contains(m)) {
+                        devices.insert(to);
+                    } else if q.after <= t {
+                        return Some(q);
+                    }
+                }
+                // Queued by an older version, which didn't say for which message.
+                Item::Upload { msg, .. } if msg.is_empty() => return other.or(Some(q)),
+                Item::Upload { msg, .. } => {
+                    files.insert(msg);
+                    other = other.or(Some(q));
+                }
+                _ => other = other.or(Some(q)),
+            }
+        }
+        other.filter(|q| q.after <= t)
+    }
+
+    /// What became of outbox entry `n`.
+    pub fn item_done(&mut self, n: u64, r: Outcome) {
+        let Some(i) = self.v2.outbox.iter().position(|q| q.n == n) else { return };
+        let q = &mut self.v2.outbox[i];
+        let keep = match r {
+            _ if matches!(q.item, Item::Send { live: true, .. }) => false,
+            Outcome::Ok | Outcome::Never => false,
+            Outcome::Later | Outcome::Offline => now().saturating_sub(q.at) < OUTBOX_AGE,
+        };
+        if keep {
+            // One full mailbox must not hold up everyone else. An upload must stay ahead of its message, though.
+            if let (Outcome::Later, Item::Send { to, .. }) = (&r, &q.item) {
+                q.after = now() + 60;
+                // Perhaps that device is gone and there is another.
+                let to = to.clone();
+                self.want_devices.extend(self.owner(&to).map(String::from));
+            }
+            return;
+        }
+        let q = self.v2.outbox.remove(i).expect("found above");
+        match q.item {
+            Item::Send { msg: Some(m), .. } => self.settle(&m),
+            // A view-once photo isn't kept here once it is gone.
+            Item::Upload { .. } => self.tidy = true,
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
+    /// Nothing left to send for this message: mark it sent, and tell the relay how many devices will fetch its file.
+    fn settle(&mut self, msg: &str) {
+        let is = |m: &Option<String>| m.as_deref() == Some(msg);
+        let waiting = self.v2.outbox.iter().any(|q| matches!(&q.item, Item::Send { msg, .. } if is(msg)))
+            || self.v2.wait_dev.values().chain(self.v2.wait_acct.values()).flatten().any(|j| is(&j.msg));
+        if waiting {
+            return;
+        }
+        if let Some(m) = self.find(msg).filter(|m| m.state == State::Sending) {
+            m.state = State::Sent;
+        }
+        if let Some((id, count)) = self.v2.uploads.remove(msg) {
+            let more = self.v2.more_uploads.remove(msg).unwrap_or_default();
+            for id in std::iter::once(id).chain(more) {
+                self.enqueue(Item::Reads { id, count });
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn find(&mut self, msg: &str) -> Option<&mut Msg> {
+        self.chats.values_mut().flat_map(|c| c.msgs.iter_mut().rev()).find(|m| m.mine && m.id == msg)
+    }
+
+    /// Confirm what arrived since the last call, one message per person.
+    pub fn flush_receipts(&mut self) {
+        for (account, ids) in std::mem::take(&mut self.v2.receipts) {
+            self.deliver(&[account], control(Body::Receipt { ids }));
+        }
+        for (account, ids) in std::mem::take(&mut self.v2.reads) {
+            self.deliver(&[account], control(Body::Read { ids }));
+        }
+    }
+
+    // ---------- attachments ----------
+
+    /// The next attachment to download.
+    pub fn next_download(&self, skip: &HashSet<String>) -> Option<&FileRef> {
+        let shown = self.chats.values().filter(|c| c.accepted).flat_map(|c| &c.msgs).flat_map(|m| m.body.parts());
+        self.v2.history.iter().chain(shown).find(|f| f.state == FileState::Waiting && !skip.contains(&f.id))
+    }
+
+    /// `ct` = what the relay had; None = it is gone.
+    pub fn downloaded(&mut self, id: &str, ct: Option<Vec<u8>>) {
+        let mut done = false;
+        let shown = self.chats.values_mut().flat_map(|c| &mut c.msgs).flat_map(|m| m.body.parts_mut());
+        for file in self.v2.history.iter_mut().chain(shown) {
+            if file.id != id || file.state != FileState::Waiting {
+                continue;
+            }
+            // GCM tag = integrity check: any tampering on the relay fails here.
+            file.state = match &ct {
+                Some(ct) if file.open(ct).is_some() => FileState::Ready,
+                _ => FileState::Lost,
+            };
+            done |= file.state == FileState::Ready;
+            self.dirty = true;
+        }
+        if let (true, Some(ct)) = (done, ct) {
+            self.files.insert(id.to_string(), ct);
+            self.enqueue(Item::Done { id: id.to_string() });
+        }
+    }
+
+    /// Ids of every attachment still in a chat or waiting to be uploaded.
+    pub fn file_ids(&self) -> HashSet<String> {
+        // Not my own view-once photos: they only stay until they are uploaded.
+        let shown = self.chats.values().flat_map(|c| &c.msgs).filter(|m| !(m.mine && m.body.is_once())).flat_map(|m| m.body.parts());
+        let leaving = self.v2.outbox.iter().filter_map(|q| if let Item::Upload { id, .. } = &q.item { Some(id.clone()) } else { None });
+        shown.chain(&self.v2.history).chain(&self.v2.wallpaper).map(|f| f.id.clone()).chain(leaving).collect()
+    }
+
+    /// Let this person in: their files download, and what they already sent is confirmed.
+    pub fn accept_chat(&mut self, chat: &str) {
+        let Some(c) = self.chats.get_mut(chat).filter(|c| !c.accepted) else { return };
+        c.accepted = true;
+        if c.group.is_none() {
+            let ids: Vec<String> = c.msgs.iter().filter(|m| !m.mine && !m.id.is_empty()).map(|m| m.id.clone()).collect();
+            let seen = c.unread == 0;
+            self.v2.receipts.entry(chat.to_string()).or_default().extend(ids.clone());
+            if seen {
+                self.confirm_read(chat, ids);
+            }
+            self.share_profile(vec![chat.to_string()]);
+        }
+        self.dirty = true;
+    }
+
+    /// Where the relay should send an empty wake-up ping, or None.
+    pub fn set_push(&mut self, endpoint: Option<String>) {
+        if self.v2.push != endpoint {
+            self.v2.push = endpoint.clone();
+            self.dirty = true;
+            self.send(C2S::Push { endpoint });
+        }
+    }
+
+    /// Create (or rotate) our Megolm session for a group and share its key via Olm.
+    fn group_session(&mut self, gid: &str) -> Option<&mut GroupSession> {
+        let chat = self.chats.get(gid)?;
+        let members = chat.group.clone().filter(|_| !chat.left)?;
+        let rotate = self.out_groups.get(gid).is_none_or(|g| g.message_index() >= MEGOLM_ROTATE);
+        if rotate {
+            let gs = GroupSession::new(vodozemac::megolm::SessionConfig::version_2());
+            let key = control(Body::GroupKey { group: self.group_info(gid)?, session_key: gs.session_key().to_base64() });
+            self.deliver(&members, key);
+            self.out_groups.insert(gid.to_string(), gs);
+        }
+        self.out_groups.get_mut(gid)
+    }
+
+    /// For my QR code: my ID and the name I chose, so whoever scans it sees the name at once.
+    pub fn contact_code(&self) -> String {
+        match (self.me(), &self.v2.profile.name) {
+            (me, name) if name.is_empty() => me.to_string(),
+            (me, name) => format!("{CONTACT_PREFIX}{me}:{name}"),
+        }
+    }
+
+    /// `id`: a bare ID or a `contact_code`. Returns the ID.
+    pub fn add_contact(&mut self, id: &str, name: &str) -> Result<String, String> {
+        let (id, theirs) = match id.trim().strip_prefix(CONTACT_PREFIX) {
+            Some(code) => code.split_once(':').ok_or("Invalid ID")?,
+            None => (id.trim(), ""),
+        };
+        if !valid_id(id) {
+            return Err("Invalid ID".into());
+        }
+        if Some(id) == self.me.as_deref() {
+            return Err("That's your own ID".into());
+        }
+        let name = if name.trim().is_empty() { short_id(id) } else { name.trim().to_string() };
+        let ttl = self.v2.default_ttl;
+        let c = self.chats.entry(id.to_string()).or_insert_with(|| Chat { ttl, ..Default::default() });
+        c.name = name;
+        if self.is_blocked(id) {
+            self.set_blocked(id, false);
+        }
+        self.accept_chat(id);
+        if !theirs.is_empty() && !self.v2.profiles.contains_key(id) {
+            self.on_profile(id, Profile { name: theirs.into(), ..Default::default() });
+        }
+        self.deliver(&[id.to_string()], control(Body::AskProfile));
+        self.dirty = true;
+        Ok(id.to_string())
+    }
+
+    pub fn create_group(&mut self, name: String, mut members: Vec<String>) -> String {
+        let gid = b64(random::<16>());
+        let me = self.me().to_string();
+        members.retain(|m| *m != me);
+        members.push(me.clone());
+        self.chats.insert(gid.clone(), Chat { name, group: Some(members), admin: me, ttl: self.v2.default_ttl, ..Default::default() });
+        self.group_session(&gid);
+        self.system(&gid, "Group created");
+        gid
+    }
+
+    pub fn send_text(&mut self, chat: &str, text: String) {
+        self.send_reply(chat, text, None);
+    }
+
+    /// `reply`: id of the message this answers.
+    pub fn send_reply(&mut self, chat: &str, text: String, reply: Option<String>) {
+        if text.len() > MAX_TEXT {
+            self.notice = Some("This message is too long. Send it as a file instead.".into());
+            return;
+        }
+        let (text, mentions) = self.find_mentions(chat, &text);
+        self.send_body(chat, Body::Text(text.clone()), MsgBody::Text(text), reply, mentions);
+    }
+
+    /// Photos, videos and sounds lose their metadata and file name here, whatever the app did before.
+    pub fn send_file(&mut self, chat: &str, name: String, data: &[u8]) {
+        match prepare(name, data) {
+            Ok((name, pieces)) => {
+                let (parts, cts): (Vec<_>, Vec<_>) = pieces.into_iter().unzip();
+                self.files.extend(parts.iter().map(|p| p.id.clone()).zip(cts));
+                self.send_parts(chat, name, parts, 0);
+            }
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
+    /// `parts`: from `prepare`, with their ciphertext on disk or in `files`. `looks`: a photo or video to be looked at once or twice; 0 = as often as they like.
+    pub fn send_parts(&mut self, chat: &str, name: String, parts: Vec<FileRef>, looks: u8) {
+        self.tidy = true; // whatever doesn't get sent below
+        let mut parts = parts.into_iter();
+        let Some(file) = parts.next() else { return };
+        let more: Vec<_> = parts.collect();
+        let local = MsgBody::File { name, file, more, once: looks > 0, looks: if looks > 1 { 2 } else { 0 }, data: String::new() };
+        let Some(body) = wire(&local) else { return };
+        self.send_body(chat, body, local, None, vec![]);
+    }
+
+    pub fn send_poll(&mut self, chat: &str, question: &str, options: Vec<String>, multi: bool) -> Result<(), String> {
+        let options = options.iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect();
+        let p = Poll { question: question.trim().into(), options, multi, ..Default::default() };
+        if !p.sane() {
+            return Err("A poll needs a question and 2 to 12 short answers".into());
+        }
+        let local = MsgBody::Poll(p);
+        if let Some(body) = wire(&local) {
+            self.send_body(chat, body, local, None, vec![]);
+        }
+        Ok(())
+    }
+
+    fn send_body(&mut self, chat_id: &str, body: Body, local: MsgBody, reply: Option<String>, mentions: Vec<String>) {
+        let Some(me) = self.me.clone() else { return };
+        if self.is_blocked(chat_id) {
+            self.notice = Some("You blocked this person".into());
+            return;
+        }
+        self.accept_chat(chat_id);
+        let Some(chat) = self.chats.get(chat_id) else { return };
+        let ttl = chat.ttl;
+        let id = b64(random::<16>());
+        if chat.left {
+            self.notice = Some("You are no longer in this group".into());
+            return;
+        }
+        let to = chat.group.clone().unwrap_or_else(|| vec![chat_id.to_string()]);
+        let parts: Vec<String> = local.parts().iter().map(|p| p.id.clone()).collect();
+        self.upload(&id, parts);
+        self.typed.remove(chat_id);
+        let ts = now();
+        let msg = Msg { id: id.clone(), state: State::Sending, mine: true, sender: me, ts, expires: ttl.map(|t| ts + t), body: local, reply: reply.clone(), reactions: BTreeMap::new(), edited: false, mentions: mentions.clone() };
+        self.push(chat_id, msg);
+        self.dispatch(chat_id, body, reply, mentions, Some(id));
+        self.share_profile(to);
+    }
+
+    /// Queue these attachments ahead of message `msg`.
+    fn upload(&mut self, msg: &str, parts: Vec<String>) {
+        for id in &parts {
+            self.enqueue(Item::Upload { id: id.clone(), msg: msg.into() });
+        }
+        let mut parts = parts.into_iter();
+        if let Some(first) = parts.next() {
+            self.v2.uploads.insert(msg.into(), (first, 0));
+            let more: Vec<_> = parts.collect();
+            if !more.is_empty() {
+                self.v2.more_uploads.insert(msg.into(), more);
+            }
+        }
+    }
+
+    /// Encrypt for everyone in the chat and my other devices. `msg`: the message of mine it carries, if any.
+    fn dispatch(&mut self, chat_id: &str, body: Body, reply: Option<String>, mentions: Vec<String>, msg: Option<String>) {
+        let Some(chat) = self.chats.get(chat_id) else { return };
+        let (ttl, group) = (chat.ttl, chat.group.clone());
+        let inner = Inner {
+            id: msg.clone().unwrap_or_default(),
+            ts: now(),
+            ttl,
+            group: group.as_ref().map(|_| chat_id.to_string()),
+            to: group.is_none().then(|| chat_id.to_string()),
+            reply,
+            mentions,
+            body,
+        };
+        match group {
+            None => {
+                let mut to = vec![chat_id.to_string(), self.me().to_string()];
+                to.dedup(); // notes to myself
+                self.deliver(&to, Job { body: json(&inner), raw: false, msg, quiet: false, live: false });
+            }
+            Some(members) => {
+                let Some(gs) = self.group_session(chat_id) else { return };
+                let session = gs.session_id();
+                let body = gs.encrypt(json(&inner)).to_base64();
+                let payload = json(&Payload { kind: Kind::Group { session }, body });
+                self.deliver(&members, Job { body: payload, raw: true, msg, quiet: false, live: false });
+            }
+        }
+    }
+
+    /// The same message once more, for devices that weren't there when it was sent.
+    fn resend(&mut self, msg: &str, devices: &[String]) {
+        let Some((id, c)) = self.chats.iter().find(|(_, c)| c.msgs.iter().any(|m| m.mine && m.id == msg)) else { return };
+        let m = c.msgs.iter().find(|m| m.id == msg).expect("just found");
+        let Some(body) = wire(&m.body) else { return };
+        let (chat, group) = (id.clone(), c.group.is_some());
+        let inner = Inner { id: m.id.clone(), ts: m.ts, ttl: c.ttl, group: group.then(|| id.clone()), to: (!group).then(|| id.clone()), reply: m.reply.clone(), mentions: m.mentions.clone(), body };
+        let mut job = Job { body: json(&inner), raw: false, msg: Some(msg.into()), quiet: false, live: false };
+        if group {
+            let Some(gs) = self.group_session(&chat) else { return };
+            let session = gs.session_id();
+            job = Job { body: json(&Payload { kind: Kind::Group { session }, body: gs.encrypt(&job.body).to_base64() }), raw: true, ..job };
+        }
+        for d in devices {
+            self.post(d, job.clone());
+        }
+    }
+
+    pub fn set_ttl(&mut self, chat: &str, ttl: Option<u64>) {
+        if let Some(c) = self.chats.get_mut(chat) {
+            c.ttl = ttl;
+        }
+        self.system(chat, &format!("Disappearing messages: {}", ttl_label(ttl)));
+    }
+
+    pub fn set_verified(&mut self, chat: &str, v: bool) {
+        if let Some(c) = self.chats.get_mut(chat) {
+            c.verified = v;
+            self.dirty = true;
+        }
+    }
+
+    pub fn rename(&mut self, chat: &str, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        // The admin renames a group for everyone.
+        if self.can_edit(chat) {
+            self.change_group(chat, |g| g.name = name.to_string());
+        } else if let Some(c) = self.chats.get_mut(chat) {
+            c.name = name.to_string();
+            self.dirty = true;
+        }
+    }
+
+    /// Other devices and the other side keep their copy. A group is left first, or it would come right back.
+    pub fn delete_chat(&mut self, chat: &str) {
+        if let Some(c) = self.chats.get(chat).filter(|c| c.group.is_some()) {
+            // Strangers don't get to know that anyone looked.
+            let until = if c.accepted { now().max(c.rev + 1) } else { u64::MAX };
+            if c.accepted {
+                self.leave_group(chat);
+            }
+            self.v2.gone.insert(chat.to_string(), until);
+        }
+        self.chats.remove(chat);
+        self.out_groups.remove(chat);
+        self.tidy = true;
+        self.dirty = true;
+    }
+
+    pub fn mark_read(&mut self, chat: &str) {
+        if let Some(c) = self.chats.get_mut(chat).filter(|c| c.unread > 0) {
+            let new = c.msgs.iter().rev().filter(|m| !m.mine && !m.id.is_empty()).take(c.unread as usize).map(|m| m.id.clone()).collect();
+            c.unread = 0;
+            c.mentioned = false;
+            self.dirty = true;
+            if c.accepted && c.group.is_none() {
+                self.confirm_read(chat, new);
+            }
+        }
+    }
+
+    fn push(&mut self, chat: &str, m: Msg) {
+        let named = self.me.as_ref().is_some_and(|me| m.mentions.contains(me));
+        if let Some(t) = self.typing.get_mut(chat) {
+            t.remove(&m.sender);
+        }
+        if let Some(c) = self.chats.get_mut(chat) {
+            if !m.mine {
+                c.mentioned |= named;
+                if !c.muted || named {
+                    self.incoming.insert(chat.to_string());
+                }
+                c.unread += 1;
+            }
+            c.msgs.push(m);
+        }
+        self.dirty = true;
+    }
+
+    fn system(&mut self, chat: &str, text: &str) {
+        let me = self.me().to_string();
+        self.push(chat, Msg { id: b64(random::<16>()), state: State::Sent, mine: true, sender: me, ts: now(), expires: None, body: MsgBody::System(text.into()), reply: None, reactions: BTreeMap::new(), edited: false, mentions: vec![] });
+    }
+
+    /// Drop expired messages. Returns true if anything was removed.
+    pub fn sweep(&mut self) -> bool {
+        let t = now();
+        let mut changed = false;
+        for c in self.chats.values_mut() {
+            let n = c.msgs.len();
+            c.msgs.retain(|m| m.expires.is_none_or(|e| e > t));
+            changed |= n != c.msgs.len();
+        }
+        self.dirty |= changed;
+        self.tidy |= changed;
+        // Typing that couldn't be told at once is stale.
+        self.v2.outbox.retain(|q| !matches!(q.item, Item::Send { live: true, .. }) || q.at + TYPING_SHOWN > t);
+        changed
+    }
+
+    // ---------- receiving ----------
+
+    fn on_payload(&mut self, from: &str, payload: &str) -> Result<(), String> {
+        let p: Payload = serde_json::from_str(payload).map_err(|e| e.to_string())?;
+        match p.kind {
+            Kind::Olm { ty, curve_sig, account, list, seal } => {
+                if let Some(l) = list {
+                    self.accept_list(&account, &l)?;
+                }
+                // The letter names the sending device; its account's signed list must contain it.
+                if !self.has_device(&account, from) {
+                    return Err("The sending device isn't in that account (it may have been revoked)".into());
+                }
+                let ct = b64d(&p.body).map_err(|e| e.to_string())?;
+                let msg = OlmMessage::from_parts(ty, &ct).map_err(|e| e.to_string())?;
+                let pt = self.olm_decrypt(from, &msg, &curve_sig)?;
+                // Only now is `from` proven.
+                if let Some(k) = seal {
+                    self.learn_seal(from, &k)?;
+                }
+                let Some(inner) = read_inner(&pt)? else { return Ok(()) };
+                self.accept(&account, from, inner, None)
+            }
+            Kind::Group { session } => {
+                let Some(ig) = self.in_groups.get_mut(&session) else {
+                    // key not here yet (Olm key-share may still be in flight)
+                    if self.stash.len() >= MAX_STASH {
+                        self.stash.remove(0);
+                    }
+                    self.stash.push((from.to_string(), payload.to_string()));
+                    return Ok(());
+                };
+                let msg = MegolmMessage::from_base64(&p.body).map_err(|e| e.to_string())?;
+                let d = ig.sess.decrypt(&msg).map_err(|e| e.to_string())?;
+                if !ig.seen.insert(d.message_index) {
+                    return Err("The same message was sent twice".into());
+                }
+                let pt = d.plaintext;
+                // Sender identity comes from who shared the Megolm key over Olm, not from the letter.
+                let (sender, device, group) = (ig.sender.clone(), ig.device.clone(), ig.group.clone());
+                let Some(inner) = read_inner(&pt)? else { return Ok(()) };
+                if inner.group.as_deref() != Some(group.as_str()) {
+                    return Err("group mismatch".into());
+                }
+                self.accept(&sender, &device, inner, Some(group))
+            }
+        }
+    }
+
+    fn olm_decrypt(&mut self, from: &str, msg: &OlmMessage, curve_sig: &str) -> Result<Vec<u8>, String> {
+        if let Some(v) = self.sessions.get_mut(from) {
+            for s in v.iter_mut().rev() {
+                if let Ok(pt) = s.decrypt(msg) {
+                    return Ok(pt);
+                }
+            }
+        }
+        let OlmMessage::PreKey(pk) = msg else { return Err("No session".into()) };
+        // A session we already have but that can't read this: a replay, which a fallback key would accept again.
+        if self.sessions.get(from).is_some_and(|v| v.iter().any(|s| s.session_id() == pk.session_id())) {
+            return Err("The same message was sent twice".into());
+        }
+        // Bind the sender's Curve25519 key to the Ed25519 device id the letter claims.
+        verify(from, &key_message(&pk.identity_key().to_base64()), curve_sig)?;
+        let r = self.acc.create_inbound_session(SessionConfig::version_2(), pk.identity_key(), pk).map_err(|e| e.to_string())?;
+        self.add_session(from, r.session);
+        Ok(r.plaintext)
+    }
+
+    fn accept(&mut self, from: &str, device: &str, inner: Inner, group: Option<String>) -> Result<(), String> {
+        let mine = Some(from) == self.me.as_deref();
+        if !mine && self.is_blocked(from) {
+            // Groups we share keep working; what this person says or does in them is not shown.
+            let needed = match &inner.body {
+                Body::Leave { .. } => true,
+                Body::Group(g) | Body::GroupKey { group: g, .. } => self.chats.contains_key(&g.id),
+                _ => false,
+            };
+            if !needed {
+                return Ok(());
+            }
+        }
+        if !mine && now().saturating_sub(inner.ts) < HEARD {
+            self.heard.insert(from.to_string(), now());
+        }
+        let body = match inner.body {
+            Body::Provision { contacts, groups, waiting, blocked } => {
+                // Only an unlinked device takes this, and only for an account whose signed list names it.
+                let ok = self.me.is_none() && self.has_device(from, &self.device);
+                if !ok {
+                    return Err("unexpected provisioning message".into());
+                }
+                self.me = Some(from.to_string());
+                self.claim_account();
+                self.v2.blocked.extend(blocked);
+                for c in contacts {
+                    self.chats.insert(c.id, Chat { name: c.name, verified: c.verified, ..Default::default() });
+                }
+                for g in groups {
+                    self.chats.insert(g.id, Chat { name: g.name, group: Some(g.members), admin: g.admin, admins: g.admins, rev: g.rev, owner_rev: g.owner_rev, ..Default::default() });
+                }
+                for id in waiting {
+                    if let Some(c) = self.chats.get_mut(&id) {
+                        c.accepted = false;
+                    }
+                }
+                self.dirty = true;
+                return Ok(());
+            }
+            Body::ContactProfile { id, profile } => {
+                if !mine || id == from {
+                    return Err("unexpected contact profile".into());
+                }
+                self.on_profile(&id, profile);
+                return Ok(());
+            }
+            Body::GroupKey { group, session_key } => return self.on_group_key(from, device, group, session_key),
+            Body::Group(info) => {
+                self.apply_group(from, device, info)?;
+                self.retry_early();
+                return Ok(());
+            }
+            Body::Leave { group } => {
+                self.on_leave(from, &group);
+                return Ok(());
+            }
+            Body::React { .. } | Body::Delete { .. } | Body::Edit { .. } | Body::Vote { .. } | Body::ClosePoll { .. } => return self.on_change(from, inner, group),
+            Body::Profile(p) => {
+                self.on_profile(from, p);
+                return Ok(());
+            }
+            Body::Text(t) => MsgBody::Text(t),
+            Body::Poll { question, options, multi } => {
+                let p = Poll { question, options, multi, ..Default::default() };
+                if !p.sane() {
+                    return Err("bad poll".into());
+                }
+                MsgBody::Poll(p)
+            }
+            Body::File { name, id, key, size, more, once, twice } => {
+                let total = more.iter().fold(size, |n, p| n.saturating_add(p.size));
+                if !proto::valid_blob(&id) || more.iter().any(|p| !proto::valid_blob(&p.id)) || more.len() > MAX_FILE / PART || total > MAX_FILE as u64 {
+                    return Err("bad file".into());
+                }
+                let state = if total > MAX_AUTO as u64 { FileState::Offered } else { FileState::Waiting };
+                let file = Part { id, key, size }.waiting(state);
+                MsgBody::File { name, file, more: more.into_iter().map(|p| p.waiting(state)).collect(), once, looks: if once && twice { 2 } else { 0 }, data: String::new() }
+            }
+            Body::Typing { group } => {
+                self.on_typing(from, group);
+                return Ok(());
+            }
+            Body::Opened { chat, id } => {
+                self.on_opened(from, &chat, &id);
+                return Ok(());
+            }
+            Body::AskProfile => {
+                self.on_ask_profile(from);
+                return Ok(());
+            }
+            Body::Join { group, token } => {
+                self.on_join(from, &group, &token);
+                return Ok(());
+            }
+            Body::Invite { group, invite } => {
+                if mine {
+                    self.keep_invite(&group, invite);
+                }
+                return Ok(());
+            }
+            Body::History { parts } => {
+                // From the main device, which linked this one.
+                let main = mine && self.lists.get(from).and_then(|k| k.list.devices.first()).is_some_and(|d| d.id == device);
+                if !main || parts.len() > 100 || parts.iter().any(|p| !proto::valid_blob(&p.id)) {
+                    return Err("unexpected chat history".into());
+                }
+                self.v2.history = parts.into_iter().map(|p| p.waiting(FileState::Waiting)).collect();
+                self.dirty = true;
+                return Ok(());
+            }
+            Body::Receipt { ids } => {
+                self.on_receipt(from, &ids, State::Delivered);
+                return Ok(());
+            }
+            Body::Read { ids } => {
+                self.on_receipt(from, &ids, State::Read);
+                return Ok(());
+            }
+            Body::Block { id, on } => {
+                if mine {
+                    self.apply_block(&id, on);
+                }
+                return Ok(());
+            }
+            Body::DeviceNames(names) => {
+                if mine {
+                    self.v2.names = names;
+                    self.dirty = true;
+                }
+                return Ok(());
+            }
+        };
+        // A copy of what I sent from another device goes under the chat it was sent to.
+        let chat_id = self.route(from, &inner.to, &group)?;
+        if group.as_ref().is_some_and(|g| !self.chats.contains_key(g) && self.v2.gone.contains_key(g)) {
+            return Ok(());
+        }
+        if group.is_none() && !self.chats.contains_key(&chat_id) {
+            self.chats.insert(chat_id.clone(), Chat { name: short_id(&chat_id), accepted: mine, ..Default::default() });
+        }
+        let chat = self.chats.get_mut(&chat_id).ok_or("unknown chat")?;
+        if let Some(m) = &chat.group {
+            if !m.iter().any(|x| x == from) {
+                return Err("sender not in group".into());
+            }
+        }
+        if !mine && group.is_none() && chat.accepted && !inner.id.is_empty() {
+            self.v2.receipts.entry(from.to_string()).or_default().push(inner.id.clone());
+        }
+        // Ids name messages here (replies, deleting, list rows), so one chat never holds the same id twice.
+        if !inner.id.is_empty() && chat.msgs.iter().any(|m| m.id == inner.id) {
+            return Ok(());
+        }
+        let id = if inner.id.is_empty() { b64(random::<16>()) } else { inner.id };
+        // The other side picks these numbers: no dates in the future, no overflowing timers.
+        let ts = inner.ts.min(now());
+        let ttl = inner.ttl.map(|t| t.clamp(1, MAX_TTL));
+        chat.accepted |= mine;
+        let mentions = if group.is_some() { inner.mentions } else { vec![] };
+        if chat.ttl != ttl {
+            chat.ttl = ttl;
+            let label = format!("{} set disappearing messages: {}", self.name_of(from), ttl_label(ttl));
+            self.system(&chat_id, &label);
+        }
+        let msg = Msg { id, state: State::Sent, mine, sender: from.to_string(), ts, expires: ttl.map(|t| now() + t), body, reply: inner.reply, reactions: BTreeMap::new(), edited: false, mentions: mentions.into_iter().take(MAX_MENTIONS).collect() };
+        let poll = matches!(msg.body, MsgBody::Poll(_)).then(|| msg.id.clone());
+        self.push(&chat_id, msg);
+        if let Some(poll) = poll {
+            self.count_early(&chat_id, &poll);
+        }
+        Ok(())
+    }
+}
+
+/// What the others get for a message of mine.
+fn wire(m: &MsgBody) -> Option<Body> {
+    Some(match m {
+        MsgBody::Text(t) => Body::Text(t.clone()),
+        MsgBody::File { name, file, more, once, looks, .. } => {
+            Body::File { name: name.clone(), id: file.id.clone(), key: file.key.clone(), size: file.size, more: more.iter().map(Part::of).collect(), once: *once, twice: *looks == 2 }
+        }
+        MsgBody::Poll(p) => Body::Poll { question: p.question.clone(), options: p.options.clone(), multi: p.multi },
+        MsgBody::System(_) | MsgBody::Deleted | MsgBody::Opened | MsgBody::OpenedVideo => return None,
+    })
+}
+
+/// Take out the metadata and encrypt. Slow for a big file; needs nothing from the profile, so it can run anywhere.
+pub fn prepare(name: String, data: &[u8]) -> Result<(String, Vec<(FileRef, Vec<u8>)>), String> {
+    if data.len() > MAX_FILE {
+        return Err(format!("File is too large (MB limit): {}", MAX_FILE >> 20));
+    }
+    Ok(match crate::clean::clean(&name, data) {
+        // Stickers are recognised by name; it only says which one.
+        Some((_, d)) if name.starts_with("sticker_") => (name, FileRef::cut(&d)),
+        Some((n, d)) => (n, FileRef::cut(&d)),
+        None => (name, FileRef::cut(data)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The start of a 64 x 64 picture; nobody here looks further.
+    const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 64, 0, 64, 1, 1, 0x11, 0];
+
+    /// In-memory relay: prekeys, device lists and routing by device id.
+    #[derive(Default)]
+    struct Relay {
+        prekeys: HashMap<String, (SignedKey, SignedKey, Vec<SignedKey>)>,
+        lists: HashMap<String, String>,
+        blobs: HashMap<String, Vec<u8>>,
+        /// Everything ever sent: (to, envelope).
+        wire: Vec<(String, String)>,
+    }
+
+    fn file(c: &Core, chat: &str, i: usize) -> Vec<u8> {
+        let MsgBody::File { file, .. } = &c.chats[chat].msgs[i].body else { panic!("not a file") };
+        file.open(&c.files[&file.id]).unwrap()
+    }
+
+    impl Relay {
+        fn pump(&mut self, cores: &mut [&mut Core]) {
+            for _ in 0..12 {
+                let mut deliveries = vec![];
+                for i in 0..cores.len() {
+                    let c = &mut *cores[i];
+                    let me = c.device.clone();
+                    for o in std::mem::take(&mut c.out) {
+                        let Out::Msg(m) = o else { continue };
+                        match serde_json::from_str::<C2S>(&m).unwrap() {
+                            C2S::PublishKeys { identity, seal, otks, .. } => {
+                                let e = self.prekeys.entry(me.clone()).or_insert((identity, seal.clone(), vec![]));
+                                e.1 = seal;
+                                e.2.extend(otks);
+                            }
+                            C2S::PublishDevices { list } => {
+                                let l = serde_json::from_str::<SignedList>(&list).unwrap().verify().unwrap();
+                                self.lists.insert(l.account, list);
+                            }
+                            _ => {}
+                        }
+                    }
+                    for id in std::mem::take(&mut c.want_keys) {
+                        let keys = self.prekeys.get_mut(&id).map(|(i, s, o)| PreKeys { identity: i.clone(), seal: s.clone(), otk: o.pop().unwrap() });
+                        c.on_keys(id, keys);
+                    }
+                    for a in std::mem::take(&mut c.want_devices) {
+                        let list = self.lists.get(&a).cloned();
+                        c.on_devices(a, list);
+                    }
+                    c.flush_receipts();
+                    while let Some(q) = c.next_item().cloned() {
+                        c.item_done(q.n, Outcome::Ok);
+                        match q.item {
+                            Item::Send { to, payload, .. } => deliveries.push((to, payload)),
+                            Item::Upload { id, .. } => {
+                                self.blobs.insert(id.clone(), c.files[&id].clone());
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(f) = c.next_download(&HashSet::new()).cloned() {
+                        c.downloaded(&f.id, self.blobs.get(&f.id).cloned());
+                    }
+                }
+                for (to, payload) in deliveries {
+                    self.wire.push((to.clone(), payload.clone()));
+                    if let Some(c) = cores.iter_mut().find(|c| c.device == to) {
+                        c.on_server(S2C::Deliver { id: 0, payload });
+                    }
+                }
+            }
+        }
+    }
+
+    fn texts(c: &Core, chat: &str) -> Vec<String> {
+        c.chats[chat].msgs.iter().filter_map(|m| if let MsgBody::Text(t) = &m.body { Some(t.clone()) } else { None }).collect()
+    }
+
+    fn acct(c: &Core) -> String {
+        c.me.clone().unwrap()
+    }
+
+    fn online(r: &mut Relay, cores: &mut [&mut Core]) {
+        for c in cores.iter_mut() {
+            c.on_server(S2C::Ready { otk_count: 0 });
+        }
+        r.pump(cores);
+    }
+
+    #[test]
+    fn one_to_one_group_and_file() {
+        let mut r = Relay::default();
+        let (mut a, mut b, mut c) = (Core::new_account(String::new(), "a".into()), Core::new_account(String::new(), "b".into()), Core::new_account(String::new(), "c".into()));
+        online(&mut r, &mut [&mut a, &mut b, &mut c]);
+        let (aid, bid) = (acct(&a), acct(&b));
+
+        a.add_contact(&bid, "bob").unwrap();
+        a.send_text(&bid, "สวัสดี".into());
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        assert!(a.notice.is_none() && b.notice.is_none(), "{:?} {:?}", a.notice, b.notice);
+        assert_eq!(texts(&b, &aid), ["สวัสดี"]);
+
+        b.send_text(&aid, "hi back".into());
+        b.send_file(&aid, "x.txt".into(), b"secret file");
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        assert_eq!(texts(&a, &bid), ["สวัสดี", "hi back"]);
+        assert_eq!(file(&a, &bid, 2), b"secret file");
+        assert!(a.chats[&bid].msgs[0].state == State::Delivered && b.chats[&aid].msgs[2].state == State::Delivered);
+
+        let gid = a.create_group("g".into(), vec![bid.clone(), acct(&c)]);
+        a.send_text(&gid, "group hello".into());
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        assert_eq!(texts(&b, &gid), ["group hello"]);
+        assert_eq!(texts(&c, &gid), ["group hello"]);
+
+        c.send_text(&gid, "from c".into());
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        assert_eq!(texts(&a, &gid), ["group hello", "from c"]);
+
+        // persistence roundtrip keeps the ratchets usable
+        let mut a2 = Core::load(&a.to_disk()).unwrap();
+        a2.send_text(&bid, "after reload".into());
+        r.pump(&mut [&mut a2, &mut b, &mut c]);
+        assert_eq!(texts(&b, &aid).last().unwrap(), "after reload");
+    }
+
+    #[test]
+    fn message_to_someone_not_online_yet_arrives_later() {
+        let mut r = Relay::default();
+        let (mut a, mut b) = (Core::new_account(String::new(), "a".into()), Core::new_account(String::new(), "b".into()));
+        let (aid, bid) = (acct(&a), acct(&b));
+        online(&mut r, &mut [&mut a]);
+        a.add_contact(&bid, "bob").unwrap();
+        a.send_text(&bid, "are you there".into());
+        r.pump(&mut [&mut a]);
+        assert!(a.notice.take().is_some());
+        online(&mut r, &mut [&mut b]);
+        a.retry();
+        r.pump(&mut [&mut a, &mut b]);
+        assert_eq!(texts(&b, &aid), ["are you there"]);
+        assert_eq!(b.chats[&aid].unread, 1);
+        assert!(b.incoming.contains(&aid) && a.incoming.is_empty());
+    }
+
+    #[test]
+    fn link_sync_and_revoke() {
+        let mut r = Relay::default();
+        let mut a = Core::new_account(String::new(), "desktop".into());
+        let mut b = Core::new_account(String::new(), "bob".into());
+        let mut a2 = Core::new_unlinked(String::new(), "phone".into());
+        online(&mut r, &mut [&mut a, &mut b, &mut a2]);
+        let (aid, bid) = (acct(&a), acct(&b));
+        a.add_contact(&bid, "Bob").unwrap();
+
+        // link the phone
+        assert!(a2.link_code().starts_with(LINK_PREFIX));
+        a.link_device(&a2.link_code()).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        assert_eq!(a2.me.as_deref(), Some(aid.as_str()));
+        assert_eq!(a2.chats[&bid].name, "Bob");
+        assert_eq!(a.devices().len(), 2);
+
+        // bob reaches both of alice's devices; what the phone sends shows up on the desktop
+        b.add_contact(&aid, "Alice").unwrap();
+        b.send_text(&aid, "to both".into());
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        assert!(a.notice.is_none() && b.notice.is_none() && a2.notice.is_none(), "{:?} {:?} {:?}", a.notice, b.notice, a2.notice);
+        assert_eq!(texts(&a, &bid), ["to both"]);
+        assert_eq!(texts(&a2, &bid), ["to both"]);
+        a2.send_text(&bid, "from phone".into());
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        assert_eq!(texts(&b, &aid), ["to both", "from phone"]);
+        assert!(a.chats[&bid].msgs.last().unwrap().mine);
+        assert_eq!(texts(&a, &bid), ["to both", "from phone"]);
+
+        // a forged provisioning or a non-primary can't add devices
+        assert!(a2.link_device("ghosting-link:x:y").is_err());
+        // names reach my own devices, not the public list
+        assert_eq!(a2.devices().iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["desktop", "phone"]);
+        assert!(!r.lists[&aid].contains("phone"));
+
+        // revoke the phone: it learns, and bob stops encrypting to it
+        let phone = a2.device.clone();
+        a.revoke_device(&phone).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        b.lists.values_mut().for_each(|k| k.fetched = 0); // bob's cache expires
+        b.send_text(&aid, "after revoke".into());
+        a2.out.clear();
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        assert_eq!(texts(&a, &bid).last().unwrap(), "after revoke");
+        assert_ne!(texts(&a2, &bid).last().unwrap(), "after revoke");
+        assert!(!b.sessions.contains_key(&phone));
+    }
+
+    #[test]
+    fn linking_brings_profiles_and_keeps_requests_waiting() {
+        let mut r = Relay::default();
+        let (mut a, mut b, mut c, mut a2) = (person("a"), person("b"), person("c"), Core::new_unlinked(String::new(), "a2".into()));
+        online(&mut r, &mut [&mut a, &mut b, &mut c, &mut a2]);
+        let (aid, bid, cid) = (acct(&a), acct(&b), acct(&c));
+        a.add_contact(&bid, &short_id(&bid)).unwrap();
+        for (x, name) in [(&mut b, "Bob"), (&mut c, "Stranger")] {
+            x.add_contact(&aid, "a").unwrap();
+            x.set_profile(name, Some(JPEG)).unwrap();
+            x.send_text(&aid, "hi".into());
+        }
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        assert!(a.chats[&bid].accepted && !a.chats[&cid].accepted);
+        a.link_device(&a2.link_code()).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        assert!(a2.notice.is_none(), "{:?}", a2.notice);
+        assert_eq!((a2.title(&bid).as_str(), a2.photo(&bid).as_deref()), ("Bob", Some(&JPEG[..])));
+        assert!(!a2.chats[&cid].accepted && a2.photo(&cid).is_some(), "a request I haven't answered still waits");
+
+        // nobody else can say what a contact is called
+        let dev = a.device.clone();
+        b.post(&dev, control(Body::ContactProfile { id: cid.clone(), profile: Profile::default() }));
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        assert_eq!(a.title(&cid), "Stranger");
+    }
+
+    #[test]
+    fn rejects_rollback_and_forged_lists() {
+        let mut a = Core::new_account(String::new(), "a".into());
+        let aid = acct(&a);
+        let v1 = json(&a.lists[&aid].signed);
+        a.publish_list(vec![a.device.clone()]);
+        let v2 = a.lists[&aid].list.version;
+        a.accept_list(&aid, &v1).unwrap();
+        assert_eq!(a.lists[&aid].list.version, v2, "rollback ignored");
+        let mut forged: SignedList = serde_json::from_str(&v1).unwrap();
+        forged.list = forged.list.replace("\"version\":", "\"version\":9");
+        assert!(a.accept_list(&aid, &json(&forged)).is_err());
+    }
+
+    #[test]
+    fn replays_are_ignored_even_when_wrapped_again() {
+        let mut r = Relay::default();
+        let mut a = Core::new_account(String::new(), "a".into());
+        let mut b = Core::new_account(String::new(), "b".into());
+        online(&mut r, &mut [&mut a, &mut b]);
+        let (aid, bid) = (acct(&a), acct(&b));
+        a.add_contact(&bid, "bob").unwrap();
+        a.send_text(&bid, "once".into());
+        let gid = a.create_group("g".into(), vec![bid.clone()]);
+        a.send_text(&gid, "group once".into());
+        r.pump(&mut [&mut a, &mut b]);
+        let dev = b.device.clone();
+        for (to, payload) in r.wire.clone().into_iter().filter(|(to, _)| *to == dev) {
+            // the same bytes again, as a hostile relay could
+            b.on_server(S2C::Deliver { id: 0, payload: payload.clone() });
+            assert!(b.notice.is_none());
+            // the same letter in a new envelope, as another member could
+            let letter = envelope::open(&b.v2.seal_sk, &to, &payload).unwrap();
+            let again = envelope::seal(&envelope::public(&b.v2.seal_sk).unwrap(), &to, &letter).unwrap();
+            b.on_server(S2C::Deliver { id: 0, payload: again });
+            assert!(b.notice.take().is_some());
+        }
+        assert_eq!(texts(&b, &aid), ["once"]);
+        assert_eq!(texts(&b, &gid), ["group once"]);
+    }
+
+    fn person(name: &str) -> Core {
+        Core::new_account(String::new(), name.into())
+    }
+
+    fn quiet(cores: &[&Core]) {
+        cores.iter().for_each(|c| assert!(c.notice.is_none(), "{}: {:?}", c.device_name, c.notice));
+    }
+
+    #[test]
+    fn group_members_come_and_go() {
+        let mut r = Relay::default();
+        let (mut a, mut b, mut c, mut d) = (person("a"), person("b"), person("c"), person("d"));
+        online(&mut r, &mut [&mut a, &mut b, &mut c, &mut d]);
+        let (aid, bid, cid, did) = (acct(&a), acct(&b), acct(&c), acct(&d));
+        let gid = a.create_group("g".into(), vec![bid.clone(), cid.clone()]);
+        a.send_text(&gid, "one".into());
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+        c.send_text(&gid, "from c".into());
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+
+        // d joins: reads what comes next, not what was said, and can answer everyone
+        a.add_members(&gid, vec![did.clone()]).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+        b.send_text(&gid, "two".into());
+        d.accept_chat(&gid);
+        d.send_text(&gid, "from d".into());
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+        assert!(texts(&d, &gid).len() == 2 && !texts(&d, &gid).contains(&"one".into()));
+        for x in [&a, &b, &c] {
+            assert!(["one", "from c", "two", "from d"].iter().all(|t| texts(x, &gid).contains(&t.to_string())));
+        }
+        quiet(&[&a, &b, &c, &d]);
+
+        // only the admin changes it, whatever a member's own app says
+        assert!(b.remove_member(&gid, &cid).is_err() && !b.can_edit(&gid));
+        b.change_group(&gid, |g| g.members.retain(|m| *m != cid));
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+        assert_eq!(a.chats[&gid].group.as_ref().unwrap().len(), 4);
+        assert!(a.notice.take().is_some() && c.notice.take().is_some());
+        a.change_group(&gid, |_| {});
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+
+        // c is removed: can neither read nor write any more
+        a.rename(&gid, "team");
+        a.remove_member(&gid, &cid).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+        assert!(c.chats[&gid].left && c.chats[&gid].name == "team");
+        [&mut a, &mut b, &mut c, &mut d].into_iter().for_each(|x| x.notice = None);
+        for (x, t) in [(&mut a, "three"), (&mut b, "four"), (&mut d, "five")] {
+            x.send_text(&gid, t.into());
+        }
+        c.chats.get_mut(&gid).unwrap().left = false; // a modified app tries anyway
+        c.send_text(&gid, "still here".into());
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+        for x in [&a, &b, &d] {
+            assert!(["three", "four", "five"].iter().all(|t| texts(x, &gid).contains(&t.to_string())));
+            assert!(!texts(x, &gid).contains(&"still here".into()));
+        }
+        assert!(!["three", "four", "five"].iter().any(|t| texts(&c, &gid).contains(&t.to_string())));
+
+        // d leaves and deletes it; a late message doesn't bring it back
+        [&mut a, &mut b, &mut c, &mut d].into_iter().for_each(|x| x.notice = None);
+        a.send_text(&gid, "crossing".into());
+        d.delete_chat(&gid);
+        r.pump(&mut [&mut a, &mut b, &mut d]);
+        assert!(!d.chats.contains_key(&gid) && a.chats[&gid].group.as_ref().unwrap().len() == 2);
+        // the admin leaves: b takes over
+        a.leave_group(&gid);
+        r.pump(&mut [&mut a, &mut b, &mut d]);
+        assert!(a.chats[&gid].left && b.can_edit(&gid));
+        assert_eq!(b.chats[&gid].group.as_ref().unwrap(), &[bid.clone()]);
+        // and can be invited back
+        b.add_members(&gid, vec![aid.clone(), did]).unwrap();
+        b.send_text(&gid, "again".into());
+        r.pump(&mut [&mut a, &mut b, &mut d]);
+        for x in [&a, &d] {
+            assert!(!x.chats[&gid].left && texts(x, &gid).last().unwrap() == "again");
+        }
+    }
+
+    #[test]
+    fn a_group_cannot_pose_as_someones_chat() {
+        let mut b = person("b");
+        let (bid, eve) = (acct(&b), acct(&person("eve")));
+        let info = |id: &str, admin: &str| GroupInfo { admins: BTreeSet::new(), owner_rev: 0, id: id.into(), name: "x".into(), members: vec![bid.clone(), eve.clone()], admin: admin.into(), rev: 1 };
+        assert!(b.apply_group(&eve, "", info(&acct(&person("alice")), &eve)).is_err());
+        assert!(b.apply_group(&eve, "", info(&b64([1; 16]), &bid)).is_err());
+        assert!(b.chats.is_empty());
+        b.apply_group(&eve, "", info(&b64([1; 16]), &eve)).unwrap();
+        assert!(!b.chats.values().next().unwrap().accepted, "a stranger's group waits for a yes");
+    }
+
+    #[test]
+    fn numbers_and_ids_from_the_other_side_are_not_trusted() {
+        let mut r = Relay::default();
+        let (mut a, mut b) = (person("a"), person("b"));
+        online(&mut r, &mut [&mut a, &mut b]);
+        let (aid, adev) = (acct(&a), a.device.clone());
+        for (id, text) in [("same", "one"), ("same", "two"), ("", "three"), ("", "four")] {
+            let inner = Inner { id: id.into(), ts: u64::MAX, ttl: Some(u64::MAX), group: None, to: Some(acct(&b)), reply: None, mentions: vec![], body: Body::Text(text.into()) };
+            b.accept(&aid, &adev, inner, None).unwrap();
+        }
+        let c = &b.chats[&aid];
+        let ids: HashSet<_> = c.msgs.iter().map(|m| &m.id).collect();
+        assert_eq!((ids.len(), c.msgs.iter().filter(|m| matches!(m.body, MsgBody::Text(_))).count()), (c.msgs.len(), 3));
+        assert!(c.msgs.iter().all(|m| m.ts <= now() && m.expires.is_none_or(|e| e <= now() + MAX_TTL)));
+    }
+
+    /// Small repeatable random numbers, so a failure can be run again. `FUZZ` = how many rounds.
+    struct Dice(u64);
+
+    impl Dice {
+        fn up_to(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n.max(1) as u64) as usize
+        }
+
+        fn of<T: Clone>(&mut self, v: &[T]) -> T {
+            v[self.up_to(v.len())].clone()
+        }
+    }
+
+    fn rounds(n: u64) -> u64 {
+        std::env::var("FUZZ").ok().and_then(|v| v.parse().ok()).unwrap_or(n)
+    }
+
+    #[test]
+    fn broken_envelopes_and_answers_change_nothing() {
+        let mut r = Relay::default();
+        let (mut a, mut b) = (person("a"), person("b"));
+        online(&mut r, &mut [&mut a, &mut b]);
+        let (aid, bid) = (acct(&a), acct(&b));
+        a.add_contact(&bid, "bob").unwrap();
+        a.send_text(&bid, "real".into());
+        r.pump(&mut [&mut a, &mut b]);
+        let wire: Vec<String> = r.wire.iter().filter(|w| w.0 == b.device).map(|w| w.1.clone()).collect();
+        let list = r.lists[&aid].clone();
+        let mut d = Dice(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..rounds(400) {
+            let mut bytes = if d.up_to(4) == 0 { list.clone() } else { d.of(&wire) }.into_bytes();
+            for _ in 0..=d.up_to(4) {
+                let at = d.up_to(bytes.len());
+                match d.up_to(3) {
+                    0 => bytes[at] = d.up_to(128) as u8,
+                    1 => bytes.truncate(at.max(1)),
+                    _ => bytes.extend_from_within(at..),
+                }
+            }
+            let Ok(text) = String::from_utf8(bytes) else { continue };
+            b.on_server(S2C::Deliver { id: 1, payload: text.clone() });
+            b.on_devices(d.of(&[aid.clone(), bid.clone(), text.clone()]), Some(text.clone()));
+            let _ = SealedJunk(&text).try_everywhere();
+        }
+        assert_eq!(texts(&b, &aid), ["real"]);
+        a.send_text(&bid, "still works".into());
+        r.pump(&mut [&mut a, &mut b]);
+        assert_eq!(texts(&b, &aid), ["real", "still works"]);
+    }
+
+    /// The other places that take text or bytes from outside.
+    struct SealedJunk<'a>(&'a str);
+
+    impl SealedJunk<'_> {
+        fn try_everywhere(&self) -> usize {
+            let bytes = self.0.as_bytes();
+            let magics: [&[u8]; 14] = [
+                b"\xFF\xD8\xFF", b"\x89PNG\r\n\x1a\n", b"GIF89a", b"RIFF\x40\0\0\0WEBP", b"RIFF\x40\0\0\0WAVE", b"\0\0\0\x18ftypheic", b"\0\0\0\x18ftypisom",
+                b"\x1A\x45\xDF\xA3", b"OggS\0\x02", b"fLaC", b"%PDF-1.7\n", b"PK\x03\x04", b"ID3\x04\0\0", b"",
+            ];
+            let n = magics.iter().filter(|m| crate::clean::clean("x.bin", &[m, bytes].concat()).is_some()).count();
+            let disk = Core::load(bytes).is_ok() || Core::from_backup(bytes, [0; 32], String::new()).is_some();
+            assert!(!disk);
+            n
+        }
+    }
+
+    /// A contact who really is one, but sends every kind of nonsense inside properly encrypted messages.
+    #[test]
+    fn a_hostile_contact_cannot_crash_or_take_over() {
+        let mut r = Relay::default();
+        let (mut a, mut b, mut c) = (person("a"), person("b"), person("c"));
+        online(&mut r, &mut [&mut a, &mut b, &mut c]);
+        let (aid, bid, cid, adev) = (acct(&a), acct(&b), acct(&c), a.device.clone());
+        b.add_contact(&aid, "al").unwrap();
+        b.add_contact(&cid, "carl").unwrap();
+        b.send_text(&cid, "private to c".into());
+        let gid = b.create_group("mine".into(), vec![aid.clone(), cid.clone()]);
+        b.send_text(&gid, "hello group".into());
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        let ids: Vec<String> = b.chats.values().flat_map(|c| c.msgs.iter().map(|m| m.id.clone())).collect();
+        let long = "\u{202E}ก\0\n".repeat(20_000);
+        let blob = "ab".repeat(32);
+        let mut words: Vec<String> = [aid.as_str(), &bid, &cid, &gid, &adev, "", "👍", "/../../x", "a", &long, &blob, "AAAAAAAAAAAAAAAAAAAAAA=="].map(String::from).to_vec();
+        words.extend(ids);
+        let mut d = Dice(0xD1B5_4A32_D192_ED03);
+        for _ in 0..rounds(1500) {
+            let n = d.of(&[0u64, 1, now(), u64::MAX, i64::MAX as u64]);
+            let mut w = || d.of(&words);
+            let group = serde_json::json!({ "id": w(), "name": w(), "members": [w(), w(), w()], "admin": w(), "rev": n, "session_key": w() });
+            let bodies = [
+                serde_json::json!({ "Text": w() }),
+                serde_json::json!({ "File": { "name": w(), "id": w(), "key": w(), "size": n } }),
+                serde_json::json!({ "GroupKey": group }),
+                serde_json::json!({ "Group": group }),
+                serde_json::json!({ "Leave": { "group": w() } }),
+                serde_json::json!({ "React": { "id": w(), "emoji": w() } }),
+                serde_json::json!({ "Delete": { "id": w() } }),
+                serde_json::json!({ "Profile": { "name": w(), "photo": w() } }),
+                serde_json::json!({ "Provision": { "contacts": [], "groups": [group] } }),
+                serde_json::json!({ "Receipt": { "ids": [w(), w()] } }),
+                serde_json::json!({ "DeviceNames": { (w()): w() } }),
+            ];
+            let (id, to, reply, g) = (w(), w(), w(), w());
+            let body = d.of(&bodies);
+            let inner = serde_json::json!({ "id": id, "ts": n, "ttl": n, "group": g, "to": to, "reply": reply, "body": body });
+            let Ok(mut inner) = serde_json::from_value::<Inner>(inner) else { continue };
+            // In a group its session says which one; otherwise there is none.
+            let group = inner.group.take().filter(|g| d.up_to(3) == 0 && b.chats.get(g).is_some_and(|c| c.group.is_some()));
+            let _ = b.accept(&aid, &adev, inner, group);
+            b.sweep();
+        }
+        // What only I or Carl may change is as it was.
+        assert_eq!((b.me.as_ref(), b.title(&cid).as_str()), (Some(&bid), "carl"));
+        assert!(b.chats[&cid].group.is_none() && matches!(&b.chats[&cid].msgs[0].body, MsgBody::Text(t) if t == "private to c"));
+        let g = &b.chats[&gid];
+        assert!(g.admin == bid && g.name == "mine" && g.group.as_ref().unwrap().contains(&cid));
+        assert!(matches!(&g.msgs.iter().find(|m| m.sender == bid && !matches!(m.body, MsgBody::System(_))).unwrap().body, MsgBody::Text(t) if t == "hello group"));
+        // Everything the screens ask for, and a save and load.
+        b.search("a");
+        for id in b.chats.keys() {
+            let c = &b.chats[id];
+            let unique: HashSet<_> = c.msgs.iter().map(|m| &m.id).collect();
+            assert_eq!(unique.len(), c.msgs.len(), "one id, one message");
+            assert!(c.msgs.iter().all(|m| m.ts <= now()));
+            (b.title(id), b.photo(id), b.photo_tag(id));
+        }
+        let mut b = Core::load(&b.to_disk()).unwrap();
+        b.send_text(&cid, "fine".into());
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        assert_eq!(texts(&c, &bid).last().unwrap(), "fine");
+    }
+
+    #[test]
+    fn edits_and_read_receipts() {
+        let mut r = Relay::default();
+        let (mut a, mut b, mut a2) = (person("a"), person("b"), Core::new_unlinked(String::new(), "a2".into()));
+        online(&mut r, &mut [&mut a, &mut b, &mut a2]);
+        a.link_device(&a2.link_code()).unwrap();
+        let (aid, bid) = (acct(&a), acct(&b));
+        a.add_contact(&bid, "b").unwrap();
+        a.send_text(&bid, "helo".into());
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        let msg = a.chats[&bid].msgs[0].id.clone();
+        b.mark_read(&aid);
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        assert!(a.chats[&bid].msgs[0].state == State::Sent, "a stranger's opening it says nothing");
+        b.accept_chat(&aid);
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        assert!(a.chats[&bid].msgs[0].state == State::Read, "read before accepting, told after");
+
+        a.edit_message(&bid, &msg, " hello ");
+        b.edit_message(&aid, &msg, "not mine");
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        for (x, chat) in [(&a, &bid), (&a2, &bid), (&b, &aid)] {
+            assert!(texts(x, chat) == ["hello"] && x.chats[chat].msgs[0].edited);
+        }
+        // a forged edit of my message, straight from the other side
+        b.post(&a.device.clone(), control(Body::Edit { id: msg.clone(), text: "forged".into(), mentions: vec![] }));
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        assert_eq!(texts(&a, &bid), ["hello"]);
+    }
+
+    #[test]
+    fn notes_mentions_polls_and_typing() {
+        let mut r = Relay::default();
+        let (mut a, mut b, mut c, mut a2) = (person("a"), person("b"), person("c"), Core::new_unlinked(String::new(), "a2".into()));
+        online(&mut r, &mut [&mut a, &mut b, &mut c, &mut a2]);
+        a.link_device(&a2.link_code()).unwrap();
+        let (aid, bid, cid) = (acct(&a), acct(&b), acct(&c));
+
+        // to myself: on my devices, nowhere else
+        let notes = a.open_notes();
+        a.send_text(&notes, "milk".into());
+        a.send_file(&notes, "list.txt".into(), b"eggs");
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        assert!(texts(&a2, &aid) == ["milk"] && file(&a2, &aid, 1) == b"eggs" && a2.incoming.is_empty() && a2.chats[&aid].unread == 0);
+        assert!(a.chats[&aid].msgs.iter().all(|m| m.state == State::Sent) && b.chats.is_empty());
+
+        // everyone reads a mention with the name they know
+        a.add_contact(&bid, "Bob").unwrap();
+        a.add_contact(&cid, "Bobby Lee").unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        a.set_typing(&bid);
+        assert!(a.v2.outbox.is_empty(), "nobody heard from b yet");
+        let gid = a.create_group("g".into(), vec![bid.clone(), cid.clone()]);
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        b.set_profile("Robert", None).unwrap();
+        b.set_muted(&gid, true);
+        b.incoming.clear();
+        c.incoming.clear();
+        a.send_text(&gid, "x@y @Bobไปไหม @Bobby Lee @Bobcat\u{FFFC}".into());
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        let shown = |x: &Core| {
+            let m = x.chats[&gid].msgs.last().unwrap();
+            let MsgBody::Text(t) = &m.body else { panic!() };
+            assert!(!t.contains("Bobby"), "my names for people stay with me");
+            let (t, marks) = x.text_of(t, &m.mentions);
+            (t.clone(), marks.iter().map(|(r, me)| (t[r.clone()].to_string(), *me)).collect::<Vec<_>>())
+        };
+        assert_eq!(shown(&a), ("x@y @Bobไปไหม @Bobby Lee @Bobcat".into(), vec![("@Bob".into(), false), ("@Bobby Lee".into(), false)]));
+        assert_eq!(shown(&b).1[0], ("@Robert".into(), true));
+        assert!(b.chats[&gid].mentioned && b.incoming.contains(&gid), "a mention gets through a muted group");
+        b.mark_read(&gid);
+        assert!(!b.chats[&gid].mentioned);
+        assert_eq!(b.search("robertไป").len(), 1);
+
+        // polls
+        assert!(a.send_poll(&gid, "Lunch?", vec!["Rice".into(), " ".into()], false).is_err());
+        a.send_poll(&gid, "Lunch?", vec!["Rice".into(), "Noodles".into(), "".into()], false).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut a2]); // c is away
+        let id = a.chats[&gid].msgs.last().unwrap().id.clone();
+        b.vote(&gid, &id, &[1]);
+        c.vote(&gid, &id, &[0]);
+        let votes = |x: &Core| x.chats[&gid].msgs.iter().find_map(|m| if let MsgBody::Poll(p) = &m.body { Some(p.clone()) } else { None }).unwrap();
+        for bad in [vec![0, 1], vec![9]] {
+            b.change(&gid, Body::Vote { id: id.clone(), choices: bad.into_iter().collect() });
+        }
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        for x in [&a, &b, &a2] {
+            assert_eq!(votes(x).votes[&bid], [1].into());
+        }
+        // a vote that overtakes its poll is counted when the poll comes
+        let poll = Body::Poll { question: "Late".into(), options: vec!["x".into(), "y".into()], multi: true };
+        let inner = |id: &str, body| Inner { id: id.into(), ts: now(), ttl: None, group: Some(gid.clone()), to: None, reply: None, mentions: vec![], body };
+        let dev = b.device.clone();
+        c.accept(&bid, &dev, inner("", Body::Vote { id: "p".into(), choices: [0, 1].into() }), Some(gid.clone())).unwrap();
+        c.accept(&aid, &dev, inner("p", poll), Some(gid.clone())).unwrap();
+        assert!(votes_of(&c, &gid, "p").votes[&bid].len() == 2 && c.v2.early_votes.iter().all(|v| v.2 != "p"));
+        b.close_poll(&gid, &id); // not theirs
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        assert!(!votes(&a).closed);
+        a.close_poll(&gid, &id);
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        b.vote(&gid, &id, &[0]);
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        assert!([&a, &b, &a2].iter().all(|x| votes(x).closed && votes(x).votes[&bid] == [1].into()));
+
+        // typing: only to someone who was just here
+        b.add_contact(&aid, "").unwrap();
+        b.send_text(&aid, "hi".into());
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        a.typed.clear();
+        a.set_typing(&bid);
+        a.set_typing(&bid);
+        assert!(a.v2.outbox.len() == 1 && matches!(a.v2.outbox[0].item, Item::Send { live: true, .. }));
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        assert_eq!(b.typing(&aid), [aid.clone()]);
+        a.send_text(&bid, "done".into());
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        assert!(b.typing(&aid).is_empty(), "the message is what they were writing");
+        a.set_typing(&bid);
+        a.v2.outbox[0].at -= 60;
+        a.sweep();
+        assert!(a.v2.outbox.is_empty(), "stale typing isn't sent");
+        quiet(&[&a, &b, &a2]);
+    }
+
+    fn votes_of(x: &Core, chat: &str, id: &str) -> Poll {
+        let Some(MsgBody::Poll(p)) = x.chats[chat].msgs.iter().find(|m| m.id == id).map(|m| &m.body) else { panic!("no poll") };
+        p.clone()
+    }
+
+    #[test]
+    fn a_photo_seen_once_and_a_timer_for_new_chats() {
+        let mut r = Relay::default();
+        let (mut a, mut b, mut b2) = (person("a"), person("b"), Core::new_unlinked(String::new(), "b2".into()));
+        online(&mut r, &mut [&mut a, &mut b, &mut b2]);
+        b.link_device(&b2.link_code()).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        let (aid, bid) = (acct(&a), acct(&b));
+        a.v2.default_ttl = Some(3600);
+        a.add_contact(&bid, "b").unwrap();
+        let (name, pieces) = prepare("x.jpg".into(), JPEG).unwrap();
+        let (parts, cts): (Vec<_>, Vec<_>) = pieces.into_iter().unzip();
+        a.files.insert(parts[0].id.clone(), cts[0].clone());
+        a.send_parts(&bid, name, parts, 1);
+        let blob = a.chats[&bid].msgs[0].body.parts()[0].id.clone();
+        assert!(a.file_ids().contains(&blob), "until it is uploaded");
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        assert!(!a.file_ids().contains(&blob));
+        assert_eq!(b.chats[&aid].ttl, Some(3600));
+        b.accept_chat(&aid);
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        let id = b.chats[&aid].msgs.iter().find(|m| m.body.is_once()).unwrap().id.clone();
+        assert!(b.search("photo").is_empty() && b2.chats[&aid].msgs.iter().any(|m| m.body.is_once()));
+        a.opened(&bid, &id); // the sender can't
+        assert!(a.chats[&bid].msgs[0].body.is_once());
+        b.opened(&aid, &id);
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        for (x, chat) in [(&a, &bid), (&b, &aid), (&b2, &aid)] {
+            assert!(x.chats[chat].msgs.iter().any(|m| m.id == id && matches!(m.body, MsgBody::Opened)));
+        }
+        assert!(b.file_ids().is_empty() && b2.file_ids().is_empty());
+
+        // Twice: the first look leaves one, on every device and for the sender; the second takes it away.
+        let (name, pieces) = prepare("x.jpg".into(), JPEG).unwrap();
+        let (parts, cts): (Vec<_>, Vec<_>) = pieces.into_iter().unzip();
+        a.files.insert(parts[0].id.clone(), cts[0].clone());
+        a.send_parts(&bid, name, parts, 2);
+        b2.accept_chat(&aid); // or it wouldn't tell the sender
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        let id = a.chats[&bid].msgs.last().unwrap().id.clone();
+        for left in [(2, false), (1, true), (0, false)] {
+            for (x, chat) in [(&a, &bid), (&b, &aid), (&b2, &aid)] {
+                assert_eq!(x.chats[chat].msgs.iter().find(|m| m.id == id).unwrap().body.looks(), left);
+            }
+            assert_eq!(b.file_ids().is_empty(), left.0 == 0);
+            (if left.0 == 2 { &mut b } else { &mut b2 }).opened(&aid, &id);
+            r.pump(&mut [&mut a, &mut b, &mut b2]);
+        }
+    }
+
+    #[test]
+    fn several_admins_and_the_owner_has_the_last_word() {
+        let mut r = Relay::default();
+        let (mut a, mut b, mut c, mut d) = (person("a"), person("b"), person("c"), person("d"));
+        online(&mut r, &mut [&mut a, &mut b, &mut c, &mut d]);
+        let (aid, bid, cid, did) = (acct(&a), acct(&b), acct(&c), acct(&d));
+        let gid = a.create_group("g".into(), vec![bid.clone(), cid.clone()]);
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+        assert!(b.add_members(&gid, vec![did.clone()]).is_err() && b.set_admin(&gid, &cid, true).is_err());
+        a.set_admin(&gid, &bid, true).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+        assert!(b.can_edit(&gid) && !b.is_owner(&gid) && b.set_admin(&gid, &cid, true).is_err() && b.remove_member(&gid, &aid).is_err());
+        // an admin lets someone in, who then hears everyone
+        b.add_members(&gid, vec![did.clone()]).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+        let members = |x: &Core| x.chats[&gid].group.clone().unwrap().len();
+        assert_eq!([&a, &b, &c, &d].map(members), [4; 4]);
+        for x in [&mut a, &mut b, &mut c] {
+            x.send_text(&gid, "hi".into());
+        }
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+        assert_eq!(texts(&d, &gid).len(), 3);
+        // forged: an admin makes themself the owner, or throws the owner out
+        for f in [|g: &mut GroupInfo, me: &str| g.admin = me.into(), |g: &mut GroupInfo, _: &str| { let o = g.admin.clone(); g.members.retain(|m| *m != o) }] {
+            let mut g = b.group_info(&gid).unwrap();
+            f(&mut g, &bid);
+            g.rev += 5;
+            let to = c.device.clone();
+            b.post(&to, control(Body::Group(g)));
+        }
+        let mut g = b.group_info(&gid).unwrap();
+        g.rev = u64::MAX;
+        let to = c.device.clone();
+        b.post(&to, control(Body::Group(g)));
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+        assert!(c.chats[&gid].admin == aid && members(&c) == 4 && c.chats[&gid].rev < u64::MAX);
+        // the owner removes b, who at the same moment throws c out: whoever hears b first ends up the same
+        c.notice = None;
+        a.remove_member(&gid, &bid).unwrap();
+        b.change_group(&gid, |g| g.members.retain(|m| *m != cid));
+        r.pump(&mut [&mut b, &mut d, &mut c]);
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+        for x in [&a, &c, &d] {
+            let mut m = x.chats[&gid].group.clone().unwrap();
+            m.sort();
+            let mut want = [aid.clone(), cid.clone(), did.clone()];
+            want.sort();
+            assert_eq!(m, want);
+            assert!(!x.chats[&gid].left);
+        }
+        assert!(b.chats[&gid].left);
+        // the owner leaves: an admin comes before whoever is first
+        a.set_admin(&gid, &did, true).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+        a.leave_group(&gid);
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+        assert!(d.is_owner(&gid) && c.chats[&gid].admin == did && c.chats[&gid].admins.is_empty());
+        d.rename(&gid, "ours");
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d]);
+        assert_eq!(c.chats[&gid].name, "ours");
+    }
+
+    #[test]
+    fn an_invite_link_lets_people_in_until_it_is_changed() {
+        let mut r = Relay::default();
+        let (mut a, mut b, mut c, mut a2) = (person("a"), person("b"), person("c"), Core::new_unlinked(String::new(), "a2".into()));
+        online(&mut r, &mut [&mut a, &mut b, &mut c, &mut a2]);
+        a.link_device(&a2.link_code()).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        let (bid, cid) = (acct(&b), acct(&c));
+        let gid = a.create_group("trip: north".into(), vec![]);
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        assert!(a.invite(&gid).is_none());
+        a.set_invite(&gid, true).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        let link = a.invite(&gid).unwrap();
+        assert_eq!((Core::invite_name(&link).as_deref(), a2.invite(&gid).as_ref()), (Some("trip: north"), Some(&link)));
+        a.set_profile("Ann", None).unwrap();
+        b.set_profile("Ben", None).unwrap();
+        assert_eq!(b.join(&link).unwrap(), gid);
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        // Both sides know each other's names at once.
+        assert_eq!((a.title(&bid), b.title(&acct(&a))), ("Ben".into(), "Ann".into()));
+        assert!(a.chats[&gid].msgs.iter().any(|m| matches!(&m.body, MsgBody::System(t) if t == "Joined the group: Ben")));
+        assert!(b.chats[&gid].accepted && a.chats[&gid].group.as_ref().unwrap().contains(&bid));
+        b.send_text(&gid, "I'm in".into());
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        assert!(texts(&a, &gid) == ["I'm in"] && texts(&a2, &gid) == ["I'm in"]);
+        // left and back again
+        b.leave_group(&gid);
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        b.join(&link).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        assert!(!b.chats[&gid].left && a.chats[&gid].group.as_ref().unwrap().contains(&bid));
+        // removed: not with the link
+        a.remove_member(&gid, &bid).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        b.join(&link).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        assert!(b.chats[&gid].left);
+        // a new link: the old one is dead
+        a.set_invite(&gid, true).unwrap();
+        c.join(&link).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        assert!(!c.chats.contains_key(&gid));
+        c.join(&a.invite(&gid).unwrap()).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        assert!(c.chats.contains_key(&gid) && a.chats[&gid].group.as_ref().unwrap().contains(&cid));
+        for bad in ["", "ghosting-join:x", "ghosting-join:a:b:c:d"] {
+            assert!(c.join(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn a_message_waits_for_its_file_and_others_dont() {
+        let (mut a, other) = (person("a"), |to: &str, msg: Option<&str>| Item::Send { to: to.into(), payload: String::new(), msg: msg.map(Into::into), quiet: false, live: false });
+        a.v2.outbox.clear();
+        a.enqueue(Item::Upload { id: "f1".into(), msg: "m".into() });
+        a.enqueue(Item::Upload { id: "f2".into(), msg: "m".into() });
+        a.enqueue(other("x", Some("m")));
+        a.enqueue(other("x", None));
+        a.enqueue(other("y", None));
+        let mut order = vec![];
+        while let Some(q) = a.next_item().cloned() {
+            order.push(q.n);
+            a.item_done(q.n, Outcome::Ok);
+        }
+        let first = *order.iter().min().unwrap();
+        assert_eq!(order.iter().map(|n| n - first).collect::<Vec<_>>(), [4, 0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn a_blocked_person_is_not_heard_anywhere() {
+        let mut r = Relay::default();
+        let (mut a, mut b, mut c, mut a2) = (person("a"), person("b"), person("c"), Core::new_unlinked(String::new(), "a2".into()));
+        online(&mut r, &mut [&mut a, &mut b, &mut c, &mut a2]);
+        a.link_device(&a2.link_code()).unwrap();
+        let (aid, bid, cid) = (acct(&a), acct(&b), acct(&c));
+        b.add_contact(&aid, "a").unwrap();
+        a.add_contact(&bid, "b").unwrap();
+        b.send_text(&aid, "before".into());
+        let gid = a.create_group("g".into(), vec![bid.clone(), cid.clone()]);
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        a.set_blocked(&bid, true);
+        a.incoming.clear();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        assert!(a2.is_blocked(&bid), "my other devices know");
+
+        b.set_profile("New name", None).unwrap();
+        b.send_text(&aid, "spam".into());
+        b.send_text(&gid, "spam".into());
+        b.create_group("trap".into(), vec![aid.clone()]);
+        c.send_text(&gid, "from c".into());
+        a.send_text(&bid, "can't".into());
+        a.set_profile("Alice", None).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        for x in [&a, &a2] {
+            assert_eq!(texts(x, &gid), ["from c"]);
+            assert!(x.chats.len() == 2 && x.title(&bid) != "New name");
+        }
+        assert!(texts(&a, &bid) == ["before"] && a.incoming.iter().eq([&gid]));
+        assert!(texts(&c, &gid).contains(&"spam".to_string()), "others still see it");
+        let sent = |x: &Core| x.chats[&aid].msgs.iter().rev().find(|m| m.mine).unwrap().state;
+        assert!(sent(&b) == State::Sent && !b.v2.profiles.contains_key(&aid), "nothing tells them");
+
+        a.set_blocked(&bid, false);
+        a.send_text(&bid, "hi again".into());
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        assert_eq!(b.title(&aid), "a");
+        assert_eq!(b.v2.profiles[&aid].name, "Alice");
+        b.send_text(&aid, "sorry".into());
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut a2]);
+        assert!(texts(&a, &bid).ends_with(&["sorry".into()]) && !a2.is_blocked(&bid));
+    }
+
+    #[test]
+    fn adding_someone_brings_their_name_and_photo() {
+        let mut r = Relay::default();
+        let (mut a, mut b) = (person("a"), person("b"));
+        online(&mut r, &mut [&mut a, &mut b]);
+        let bid = acct(&b);
+        assert_eq!(b.contact_code(), bid, "no name, nothing to add");
+        b.set_profile("Bob: PC", Some(JPEG)).unwrap();
+        assert_eq!(a.add_contact(&b.contact_code(), "").unwrap(), bid);
+        assert_eq!(a.title(&bid), "Bob: PC");
+        assert!(a.self_named(&bid));
+        r.pump(&mut [&mut a, &mut b]);
+        assert!(b.chats.is_empty() && b.incoming.is_empty(), "asking for it shows nothing on the other side");
+        assert_eq!(a.photo(&bid).as_deref(), Some(&JPEG[..]));
+        // an old code doesn't replace what they told me since
+        a.add_contact(&format!("{CONTACT_PREFIX}{bid}:Old"), "").unwrap();
+        assert_eq!(a.title(&bid), "Bob: PC");
+        for bad in ["ghosting-contact:", "ghosting-contact:x:y", "ghosting-link:x:y"] {
+            assert!(a.add_contact(bad, "").is_err());
+        }
+        // switched off: only after accepting
+        let mut c = person("c");
+        online(&mut r, &mut [&mut c]);
+        b.v2.hide_profile = true;
+        c.set_profile("Carol", Some(JPEG)).unwrap();
+        c.add_contact(&bid, "").unwrap();
+        c.send_text(&bid, "hello".into());
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        assert!(c.photo(&bid).is_none() && c.title(&bid) == short_id(&bid));
+        // a request comes with the face of whoever sent it, if it is small enough to be harmless
+        let cid = acct(&c);
+        assert!(!b.chats[&cid].accepted && b.title(&cid) == "Carol" && b.photo(&cid).is_some());
+        let mut huge = JPEG.to_vec();
+        huge[7] = 0xFF;
+        for photo in [&huge[..], b"GIF89a"] {
+            c.set_profile("Carol", Some(photo)).unwrap();
+            r.pump(&mut [&mut a, &mut b, &mut c]);
+            assert!(b.photo(&cid).is_none());
+        }
+        b.accept_chat(&cid);
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        assert!(c.photo(&bid).is_some());
+    }
+
+    #[test]
+    fn replies_reactions_and_taking_back() {
+        let mut r = Relay::default();
+        let (mut a, mut b, mut a2) = (person("a"), person("b"), Core::new_unlinked(String::new(), "a2".into()));
+        online(&mut r, &mut [&mut a, &mut b, &mut a2]);
+        a.link_device(&a2.link_code()).unwrap();
+        let (aid, bid) = (acct(&a), acct(&b));
+        a.add_contact(&bid, &short_id(&bid)).unwrap();
+        a.set_profile(" Alice\u{202E}\n ", Some(JPEG)).unwrap();
+        a.send_text(&bid, "lunch?".into());
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        let msg = b.chats[&aid].msgs[0].id.clone();
+        assert_eq!(b.title(&aid), "Alice");
+
+        b.send_reply(&aid, "yes".into(), Some(msg.clone()));
+        b.react(&aid, &msg, "👍");
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        assert_eq!(b.photo(&aid).unwrap(), JPEG);
+        for x in [&a, &a2] {
+            let m = &x.chats[&bid].msgs;
+            assert_eq!((m[0].reactions[&bid].as_str(), m[1].reply.as_ref()), ("👍", Some(&msg)));
+            assert_eq!(x.profile().name, "Alice");
+        }
+        b.react(&aid, &msg, "👍"); // again: off
+        b.delete_message(&aid, &msg, true); // not theirs to take back
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        assert!(a.chats[&bid].msgs[0].reactions.is_empty());
+        assert!([&a, &b].iter().all(|x| x.chats.values().all(|c| matches!(c.msgs[0].body, MsgBody::Text(_)))));
+        a2.delete_message(&bid, &msg, true); // from my other device
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        assert!([&a, &b, &a2].iter().all(|x| x.chats.values().all(|c| matches!(c.msgs[0].body, MsgBody::Deleted))));
+        quiet(&[&a, &b, &a2]);
+
+        assert_eq!(a.search("YES").iter().map(|h| h.text.as_str()).collect::<Vec<_>>(), ["yes"]);
+        assert!(a.search("lunch").is_empty() && a.search(" ").is_empty());
+        b.set_muted(&aid, true);
+        b.incoming.clear();
+        a.send_text(&bid, "psst".into());
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        assert!(b.incoming.is_empty() && b.chats[&aid].unread > 0);
+    }
+
+    #[test]
+    fn a_backup_brings_the_account_back_and_locks_the_lost_device_out() {
+        let mut r = Relay::default();
+        let (mut a, mut b, mut a2) = (person("a"), person("b"), Core::new_unlinked(String::new(), "phone".into()));
+        online(&mut r, &mut [&mut a, &mut b, &mut a2]);
+        let (aid, bid) = (acct(&a), acct(&b));
+        a.add_contact(&bid, "Bob").unwrap();
+        let gid = a.create_group("g".into(), vec![bid.clone()]);
+        a.send_text(&bid, "before".into());
+        a.send_text(&gid, "group before".into());
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        assert!(a.backup(true).is_err(), "no phrase yet");
+        a.set_backup_key(Some([7; 32]));
+        let backup = a.backup(true).unwrap();
+        assert!(!a.backup(false).unwrap().is_empty() && a2.backup(true).is_err());
+        // linked after the backup was made: must survive it
+        a.link_device(&a2.link_code()).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+
+        assert!(Core::from_backup(&backup, [8; 32], "new".into()).is_none());
+        let mut n = Core::from_backup(&backup, [7; 32], "new".into()).unwrap();
+        assert_eq!(acct(&n), aid);
+        n = Core::load(&n.to_disk()).unwrap(); // closed before it ever connected
+        online(&mut r, &mut [&mut n]);
+        r.pump(&mut [&mut n, &mut b, &mut a2]);
+        assert!(n.is_primary() && n.v2.restore.is_none());
+        assert_eq!(texts(&n, &bid), ["before"]);
+        let ids: Vec<String> = n.devices().into_iter().map(|d| d.id).collect();
+        assert_eq!(ids, [n.device.clone(), a2.device.clone()], "the lost main device is out, the phone stays");
+
+        b.lists.values_mut().for_each(|k| k.fetched = 0);
+        a.out.clear();
+        b.send_text(&aid, "welcome back".into());
+        b.send_text(&gid, "group too".into());
+        r.pump(&mut [&mut n, &mut b, &mut a2, &mut a]);
+        n.send_text(&bid, "thanks".into());
+        n.send_text(&gid, "still admin".into());
+        r.pump(&mut [&mut n, &mut b, &mut a2, &mut a]);
+        assert_eq!(texts(&n, &bid), ["before", "welcome back", "thanks"]);
+        assert_eq!(texts(&n, &gid), ["group before", "group too", "still admin"]);
+        assert!(texts(&b, &gid).contains(&"still admin".into()) && texts(&a2, &bid).contains(&"welcome back".into()));
+        assert!(n.can_edit(&gid) && !texts(&a, &bid).contains(&"welcome back".into()));
+        // a relay that hands back the old list changes nothing
+        n.accept_list(&aid, &json(&a.lists[&aid].signed)).unwrap();
+        assert!(!n.devices().iter().any(|d| d.id == a.device));
+    }
+
+    #[test]
+    fn strangers_cannot_erase_a_device_or_break_its_chats() {
+        let mut r = Relay::default();
+        let mut a = Core::new_account(String::new(), "a".into());
+        let mut b = Core::new_account(String::new(), "b".into());
+        let mut eve = Core::new_account(String::new(), "eve".into());
+        online(&mut r, &mut [&mut a, &mut b, &mut eve]);
+        let (aid, bid, eid) = (acct(&a), acct(&b), acct(&eve));
+        a.add_contact(&bid, "bob").unwrap();
+        a.add_contact(&eid, "eve").unwrap();
+        a.send_text(&bid, "hi".into());
+        r.pump(&mut [&mut a, &mut b, &mut eve]);
+        for devices in [vec![eve.device.clone(), b.device.clone()], vec![eve.device.clone()]] {
+            eve.publish_list(devices);
+            let list = json(&eve.lists[&eid].signed);
+            a.on_devices(eid.clone(), Some(list.clone()));
+            b.on_server(S2C::Revoked { list });
+        }
+        assert!(!b.revoked);
+        b.send_text(&aid, "still here".into());
+        r.pump(&mut [&mut a, &mut b, &mut eve]);
+        assert_eq!(texts(&a, &bid), ["hi", "still here"]);
+    }
+
+    #[test]
+    fn version_1_profile_opens() {
+        let mut a = Core::new_account(String::new(), "a".into());
+        a.add_contact(&acct(&Core::new_account(String::new(), "b".into())), "bob").unwrap();
+        let bid = a.chats.keys().next().unwrap().clone();
+        let mut v: serde_json::Value = serde_json::from_slice(&a.to_disk()).unwrap();
+        v.as_object_mut().unwrap().remove("saved");
+        v["pending_dev"] = serde_json::json!({ "dev": [["{}", null], ["{}", "QUJD"]] });
+        v["pending_acct"] = serde_json::json!({ "acct": [{ "Olm": { "inner": "{}", "att": null } }, { "Raw": { "payload": "{}" } }] });
+        let chat = &mut v["chats"][&bid];
+        chat.as_object_mut().unwrap().remove("accepted");
+        chat["msgs"] = serde_json::json!([
+            { "mine": true, "sender": "x", "ts": 1, "expires": null, "body": { "Text": "old" } },
+            { "mine": true, "sender": "x", "ts": 1, "expires": null, "body": { "File": { "name": "a.txt", "data": b64("old file") } } }
+        ]);
+        let c = Core::load(&serde_json::to_vec(&v).unwrap()).unwrap();
+        assert!(c.chats[&bid].accepted && c.dirty && c.notice.is_some());
+        assert_eq!(texts(&c, &bid), ["old"]);
+        assert_eq!(file(&c, &bid, 1), b"old file");
+        assert_eq!((c.v2.wait_dev["dev"].len(), c.v2.wait_acct["acct"].len()), (1, 2));
+        let again = Core::load(&c.to_disk()).unwrap();
+        assert!(again.files.is_empty() && again.v2.seal_sk == c.v2.seal_sk);
+    }
+
+    /// Profiles written by the previous release (vodozemac 0.9): keys, sessions and group must keep working.
+    #[test]
+    fn real_version_1_profiles_keep_talking() {
+        let mut r = Relay::default();
+        let mut a = Core::load(include_bytes!("../tests/v1a.json")).unwrap();
+        let mut b = Core::load(include_bytes!("../tests/v1b.json")).unwrap();
+        let (aid, bid) = (acct(&a), acct(&b));
+        online(&mut r, &mut [&mut a, &mut b]);
+        assert!(!r.lists[&aid].contains("\\\"name\\\":\\\"a"), "device name left the public list");
+        assert_eq!(a.devices()[0].name, "a");
+        assert_eq!(file(&a, &bid, 2), b"secret file");
+        a.send_text(&bid, "after the update".into());
+        r.pump(&mut [&mut a, &mut b]);
+        assert_eq!(texts(&b, &aid).last().unwrap(), "after the update");
+        b.send_text(&aid, "works".into());
+        let gid = a.chats.iter().find(|(_, c)| c.group.is_some()).unwrap().0.clone();
+        b.send_text(&gid, "group too".into());
+        r.pump(&mut [&mut a, &mut b]);
+        assert_eq!(texts(&a, &bid).last().unwrap(), "works");
+        assert_eq!(texts(&a, &gid).last().unwrap(), "group too");
+        assert!(a.notice.is_none() && b.notice.as_deref().is_none_or(|n| n.contains("never")), "{:?} {:?}", a.notice, b.notice);
+    }
+
+    #[test]
+    fn safety_number_symmetric() {
+        assert_eq!(safety_number("a", "b"), safety_number("b", "a"));
+        assert_eq!(safety_number("a", "b").len(), 12 * 5 + 11);
+    }
+}

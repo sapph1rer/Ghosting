@@ -1,0 +1,10 @@
+[package]
+name = "proto"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+sha2 = "0.10"
+serde = { workspace = true }
+serde_json = { workspace = true }
+vodozemac = { workspace = true }

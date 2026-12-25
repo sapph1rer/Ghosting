@@ -1,0 +1,9 @@
+//! Everything but the UI, shared by the desktop app and the Android FFI.
+pub mod chat;
+pub mod clean;
+pub mod client;
+pub mod envelope;
+pub mod net;
+pub mod store;
+pub mod update;
+pub mod voice;

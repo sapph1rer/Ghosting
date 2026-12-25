@@ -1,0 +1,25 @@
+[package]
+name = "engine"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+proto = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+vodozemac = { workspace = true }
+getrandom = { workspace = true }
+tokio = { workspace = true }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+aes-gcm = "0.10"
+argon2 = "0.5"
+sha2 = "0.10"
+hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "mlkem", "chacha", "hkdfsha2", "x25519"] }
+zeroize = "1"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "socks-proxy"] }
+tokio-socks = "0.5"
+# Cleaning documents before they are sent.
+lopdf = { version = "0.48", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }

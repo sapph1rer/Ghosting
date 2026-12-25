@@ -1,0 +1,38 @@
+# /etc/systemd/system/ghosting-relay.service
+[Unit]
+Description=Ghosting blind relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/relay 127.0.0.1:8080
+Environment=GHOSTING_DB=/var/lib/ghosting/relay.db
+Environment=GHOSTING_MAX_GB=5
+Environment=GHOSTING_BEHIND_PROXY=1
+Environment=GHOSTING_PUSH=https://push.ghostrelay.link
+Restart=always
+# One connection per online device; the default of 1024 would turn people away.
+LimitNOFILE=65536
+DynamicUser=yes
+StateDirectory=ghosting
+StateDirectoryMode=0700
+UMask=0077
+# Ciphertext must not end up in a crash dump or in swap.
+LimitCORE=0
+MemorySwapMax=0
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

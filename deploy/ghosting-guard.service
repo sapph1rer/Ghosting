@@ -1,0 +1,14 @@
+[Unit]
+Description=Ghosting: limits per address on the web ports
+After=network-pre.target
+Before=caddy.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/ghosting-guard.nft
+ExecReload=/usr/sbin/nft -f /etc/ghosting-guard.nft
+ExecStop=/usr/sbin/nft delete table inet ghosting
+
+[Install]
+WantedBy=multi-user.target

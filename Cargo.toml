@@ -1,0 +1,19 @@
+[workspace]
+members = ["proto", "relay", "engine", "desktop", "ffi"]
+resolver = "2"
+
+[workspace.dependencies]
+proto = { path = "proto" }
+engine = { path = "engine" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+vodozemac = { version = "0.12", features = ["experimental-session-config"] }
+getrandom = "0.3"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "sync", "time"] }
+
+# argon2 / crypto are painfully slow unoptimised; keep debug builds usable
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+strip = true

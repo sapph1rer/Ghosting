@@ -1,0 +1,166 @@
+package app.ghosting
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Person
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.Bitmap
+import android.graphics.drawable.Icon
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import androidx.annotation.RequiresApi
+import org.unifiedpush.android.connector.FailedReason
+import org.unifiedpush.android.connector.PushService
+import org.unifiedpush.android.connector.UnifiedPush
+import org.unifiedpush.android.connector.data.PushEndpoint
+import org.unifiedpush.android.connector.data.PushMessage
+import uniffi.ghosting_ffi.ChatView
+
+/** How much a notification may give away while Ghosting is unlocked. Locked, nothing can be read anyway. */
+enum class Reveal(val label: String) { NOTHING("Without names"), NAME("Show who"), MESSAGE("Show message") }
+
+/** Made here, after decryption: neither the relay nor a push app ever sees any of it. */
+object Notes {
+    private const val CHANNEL = "messages"
+
+    private fun manager(ctx: Context) = ctx.getSystemService(NotificationManager::class.java)
+
+    fun allowed(ctx: Context) = manager(ctx).areNotificationsEnabled()
+
+    fun reveal(ctx: Context) = settings(ctx).getString("notify_reveal", null)?.let { v -> Reveal.entries.find { it.name == v } } ?: Reveal.NAME
+
+    /** `chats` empty: locked, so all we know is that something may be waiting. */
+    fun show(ctx: Context, chats: List<ChatView> = emptyList(), photo: (ChatView) -> Bitmap? = { null }) {
+        val prefs = settings(ctx)
+        if (!prefs.getBoolean("notifications", true) || !allowed(ctx)) return
+        Lang.pref = prefs.getString("lang", "system")!!
+        manager(ctx).createNotificationChannel(NotificationChannel(CHANNEL, tr("Messages"), NotificationManager.IMPORTANCE_HIGH))
+        val reveal = reveal(ctx)
+        if (chats.isEmpty()) post(ctx, null, "Ghosting", tr("You may have new messages"))
+        else if (reveal == Reveal.NOTHING) post(ctx, null, "Ghosting", tr("New message"))
+        else chats.forEach {
+            // Someone I haven't accepted doesn't get to put a picture on the screen either.
+            val face = Icon.createWithBitmap(avatarBitmap(it.name, if (it.accepted) photo(it) else null))
+            post(ctx, it.id, it.name, if (reveal == Reveal.MESSAGE) words(it) else tr("New message"), face)
+        }
+    }
+
+    /** The newest message. People I haven't accepted don't get to put words on the screen, and what is meant to disappear stays inside. */
+    private fun words(c: ChatView): String {
+        if (!c.accepted || c.ttl != null || c.previewState != null) return tr("New message")
+        val text = kindLabel(c.previewKind, c.preview).second.take(200)
+        return if (c.group && c.previewWho.isNotEmpty()) "${whoText(c.previewWho)}: $text" else text
+    }
+
+    /** Android shows someone's picture in place of the app's only for a "conversation", and that needs a shortcut to it. */
+    @RequiresApi(30)
+    private fun conversation(ctx: Context, chat: String, person: Person, face: Icon): String {
+        // Kept by the system until `clear`: no account id in it. Android ignores hidden ones here.
+        val id = shortcut(chat)
+        ctx.getSystemService(ShortcutManager::class.java).pushDynamicShortcut(
+            ShortcutInfo.Builder(ctx, id).setShortLabel(person.name!!).setLongLived(true).setPerson(person).setIcon(face)
+                .setIntent(Intent(ctx, MainActivity::class.java).setAction(Intent.ACTION_VIEW)).build(),
+        )
+        return id
+    }
+
+    private fun post(ctx: Context, tag: String?, title: String, text: String, face: Icon? = null) {
+        fun build(title: String, text: String) = Notification.Builder(ctx, CHANNEL)
+            .setSmallIcon(R.drawable.ic_ghost).setColor(0xFF1B78CC.toInt())
+            .setContentTitle(title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
+            .setContentIntent(open(ctx)).setAutoCancel(true)
+        val hidden = settings(ctx).getBoolean("hide_on_lock_screen", true)
+        manager(ctx).notify(
+            tag, 1,
+            build(title, text).apply {
+                if (face == null || tag == null) return@apply
+                setLargeIcon(face)
+                if (Build.VERSION.SDK_INT < 28) return@apply
+                val person = Person.Builder().setName(title.ifBlank { "?" }).setIcon(face).setKey(tag).build()
+                setStyle(Notification.MessagingStyle(Person.Builder().setName(tr("You")).build()).addMessage(text, System.currentTimeMillis(), person))
+                if (Build.VERSION.SDK_INT >= 30) runCatching { setShortcutId(conversation(ctx, tag, person, face)) }
+            }
+                .setVisibility(if (hidden) Notification.VISIBILITY_SECRET else Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(build("Ghosting", tr("New message")).build())
+                .build(),
+        )
+        // The notification holds on to its own copy: taken back, the name isn't listed when the app's icon is held.
+        if (Build.VERSION.SDK_INT >= 30 && tag != null) Handler(Looper.getMainLooper()).postDelayed({
+            runCatching { ctx.getSystemService(ShortcutManager::class.java).removeDynamicShortcuts(listOf(shortcut(tag))) }
+        }, 1500)
+    }
+
+    private fun shortcut(chat: String) = "chat-" + Integer.toHexString(chat.hashCode())
+
+    fun clear(ctx: Context) {
+        manager(ctx).run { activeNotifications.filter { it.id == 1 }.forEach { cancel(it.tag, 1) } }
+        if (Build.VERSION.SDK_INT >= 30) ctx.getSystemService(ShortcutManager::class.java).run {
+            runCatching { removeLongLivedShortcuts(getShortcuts(ShortcutManager.FLAG_MATCH_DYNAMIC or ShortcutManager.FLAG_MATCH_CACHED).map { it.id }) }
+        }
+    }
+
+    /** Android wants one for as long as the connection is kept; it sits quietly at the bottom. */
+    fun background(ctx: Context): Notification {
+        Lang.pref = settings(ctx).getString("lang", "system")!!
+        manager(ctx).createNotificationChannel(NotificationChannel("background", tr("Stay connected"), NotificationManager.IMPORTANCE_MIN))
+        return Notification.Builder(ctx, "background").setSmallIcon(R.drawable.ic_ghost).setColor(0xFF1B78CC.toInt())
+            .setContentTitle(tr("Waiting for messages")).setContentIntent(open(ctx)).setVisibility(Notification.VISIBILITY_SECRET).build()
+    }
+
+    private fun open(ctx: Context) = PendingIntent.getActivity(
+        ctx, 0, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE,
+    )
+}
+
+fun settings(ctx: Context) = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)!!
+
+/**
+ * Receives the relay's empty wake-up ping through a UnifiedPush app such as ntfy. It says nothing about
+ * who wrote or what; the messages themselves come through Ghosting's own encrypted connection.
+ */
+class Push : PushService() {
+    private fun live(block: (AppState?) -> Unit) = Handler(Looper.getMainLooper()).post { block(AppState.live) }
+
+    override fun onMessage(message: PushMessage, instance: String) {
+        live { it?.ping() ?: Notes.show(applicationContext) }
+    }
+
+    override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) = save(endpoint.url)
+
+    override fun onUnregistered(instance: String) = save(null)
+
+    override fun onRegistrationFailed(reason: FailedReason, instance: String) {
+        save(null)
+        live { it?.toast = tr("The push app couldn't register. Check its connection and try again.") }
+    }
+
+    private fun save(url: String?) {
+        val prefs = settings(this)
+        // An answer that arrives after the user switched it off is ignored.
+        val wanted = url.takeIf { prefs.getBoolean("push", false) }
+        prefs.edit().putString("push_endpoint", wanted).apply()
+        live { it?.endpoint(wanted) }
+    }
+
+    companion object {
+        /** Also called on every unlock: the push app may have been reinstalled or moved to another server. */
+        fun register(ctx: Context) {
+            runCatching { UnifiedPush.register(ctx, messageForDistributor = "Ghosting") }.onFailure {
+                Log.w("Push", "register", it)
+                AppState.live?.toast = tr("The push app couldn't register. Check its connection and try again.")
+            }
+        }
+
+        fun stop(ctx: Context) {
+            settings(ctx).edit().putBoolean("push", false).remove("push_endpoint").apply()
+            runCatching { UnifiedPush.unregister(ctx) }
+        }
+    }
+}

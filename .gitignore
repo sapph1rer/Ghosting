@@ -1,0 +1,23 @@
+target/
+*.db
+*.tmp
+# Profiles and relays next to the program: keys and messages, encrypted or not, are never to be published.
+*.db-*
+*.files/
+*.lock
+!Cargo.lock
+*.prefs
+*.open
+*.backup
+# Signing keys
+*.jks
+*.keystore
+.kotlin/
+testdata/
+*.hello
+*.lock
+!Cargo.lock
+*.p12
+*.key
+.env*
+__pycache__/

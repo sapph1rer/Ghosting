@@ -1,0 +1,68 @@
+# /etc/caddy/Caddyfile: TLS in front of the relay, the website and ntfy. Caddy keeps no access log unless told to.
+{
+	log default {
+		# Failed requests would be logged with the visitor's IP.
+		exclude http.log.error
+	}
+	servers {
+		# HTTP/3 needs a UDP port, which stays shut.
+		protocols h1 h2
+		max_header_size 16KB
+		# Nobody can hold a connection by sending or reading very slowly. Long enough for a 17 MB piece of a file on a poor line.
+		timeouts {
+			read_header 10s
+			read_body 10m
+			write 30m
+			idle 2m
+		}
+	}
+}
+
+ghostrelay.link {
+	@relay path /ws /wake /v2/*
+	handle @relay {
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	# The website: plain files. No program, no database, no script, so nothing to inject into.
+	handle {
+		root * /var/www/ghosting
+		encode gzip
+		header {
+			Content-Security-Policy "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			Strict-Transport-Security "max-age=31536000"
+			X-Content-Type-Options nosniff
+			X-Frame-Options DENY
+			Referrer-Policy no-referrer
+			Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+			Cross-Origin-Opener-Policy same-origin
+			Cross-Origin-Resource-Policy same-site
+			-Server
+		}
+		header /img/* Cache-Control "public, max-age=86400"
+		header /fonts/* Cache-Control "public, max-age=2592000"
+		header /style.css Cache-Control "public, max-age=2592000"
+		header /update.json Cache-Control no-cache
+		header *.apk Content-Type application/vnd.android.package-archive
+
+		@odd not method GET HEAD
+		error @odd 405
+
+		@thai {
+			path /
+			header Accept-Language th*
+		}
+		header / Vary Accept-Language
+		redir @thai /th/ 302
+		redir / /en/ 302
+		file_server
+	}
+	handle_errors {
+		header -Server
+		respond "{err.status_code} {err.status_text}"
+	}
+}
+
+push.ghostrelay.link {
+	reverse_proxy 127.0.0.1:2586
+}

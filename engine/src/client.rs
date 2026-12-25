@@ -1,0 +1,643 @@
+//! One unlocked profile: engine state + encrypted file + relay connection.
+use crate::chat::{prepare, Core, FileRef, FileState, Item, MsgBody};
+use crate::net::{self, Event, Net, Outcome, Req};
+use crate::store::{self, Vault};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub type Notify = Box<dyn Fn() + Send + Sync>;
+type Shared = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+pub struct Client {
+    pub core: Core,
+    vault: Vault,
+    path: PathBuf,
+    net: Net,
+    notify: Shared,
+    /// The duress password was used: the profile is gone and this is a new, empty one.
+    pub wiped: bool,
+    pub online: bool,
+    retried: Instant,
+    /// Outbox entry and attachment on their way right now; one at a time keeps messages in order.
+    sending: Option<u64>,
+    getting: Option<String>,
+    /// After a failure, wait until then before the next try.
+    resume: Instant,
+    /// Lookups without an answer yet, and downloads that failed; both forgotten at every retry.
+    asked: HashSet<String>,
+    skip: HashSet<String>,
+    /// Two copies running on one profile would overwrite each other's keys.
+    _lock: std::fs::File,
+}
+
+pub const MIN_PASSWORD: usize = 8;
+/// Newest attachments that go along to a new device, in bytes.
+const HISTORY_FILES: u64 = 50 << 20;
+const BAD_PROXY: &str = "Use host:port for the proxy, for example 127.0.0.1:9050 for Tor";
+const BAD_SERVER: &str = "Use a wss:// address. Plain ws:// is only for this computer or your home network.";
+
+fn lock(path: &std::path::Path) -> Result<std::fs::File, String> {
+    let f = std::fs::File::create(path.with_extension("lock")).map_err(|e| e.to_string())?;
+    match f.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => Err("This profile is already open in another window".into()),
+        // Not every file system has locks; better to run without than not at all.
+        _ => Ok(f),
+    }
+}
+
+/// Our name for an attachment, without what marks a half-written one.
+fn blob_name(f: &std::fs::DirEntry) -> Option<String> {
+    let name = f.file_name().to_string_lossy().to_string();
+    // Only what we made ourselves.
+    proto::valid_blob(name.trim_end_matches(".tmp").trim_end_matches(".part")).then_some(name)
+}
+
+/// A file encrypted and on disk, but in no chat yet.
+pub struct Packed {
+    name: String,
+    parts: Vec<FileRef>,
+    looks: u8,
+}
+
+/// The slow half of sending a file. `looks`: a photo or video that can be looked at once or twice; 0 = any file, for good. `dir`: `Client::files_dir`. Needs no lock on the profile.
+pub fn pack(dir: &Path, name: String, data: &[u8], looks: u8) -> Result<Packed, String> {
+    let (name, pieces) = prepare(name, data)?;
+    let picture = [".jpg", ".jpeg", ".png", ".webp", ".gif"].iter().any(|e| name.to_lowercase().ends_with(e));
+    if looks > 0 && !picture && !crate::chat::is_video(&name) {
+        return Err("Only a photo or a video can be sent to view once".into());
+    }
+    let run = || -> std::io::Result<Vec<FileRef>> {
+        std::fs::create_dir_all(dir)?;
+        pieces.into_iter().map(|(f, ct)| store::write(&dir.join(format!("{}.part", f.id)), &ct).map(|()| f)).collect()
+    };
+    Ok(Packed { parts: run().map_err(|e| format!("Couldn't save: {e}"))?, name, looks })
+}
+
+/// Reads an attachment piece by piece, so a big video never sits in memory whole.
+pub struct Reader {
+    dir: PathBuf,
+    parts: Vec<FileRef>,
+    /// The piece read last.
+    at: Option<(usize, Vec<u8>)>,
+    /// All of it, when it is no longer on disk.
+    held: Option<zeroize::Zeroizing<Vec<u8>>>,
+}
+
+impl Reader {
+    pub fn size(&self) -> u64 {
+        if let Some(d) = &self.held {
+            return d.len() as u64;
+        }
+        self.parts.iter().map(|p| p.size).sum()
+    }
+
+    fn part(&mut self, i: usize) -> Option<&[u8]> {
+        if self.at.as_ref().is_none_or(|(n, _)| *n != i) {
+            self.at = None;
+            let data = read_part(&self.dir, self.parts.get(i)?)?;
+            self.at = Some((i, data));
+        }
+        self.at.as_ref().map(|(_, d)| d.as_slice())
+    }
+
+    /// Up to `len` bytes from `offset`; empty at the end. None = damaged or gone.
+    pub fn read(&mut self, offset: u64, len: usize) -> Option<Vec<u8>> {
+        if let Some(d) = &self.held {
+            let from = offset.min(d.len() as u64) as usize;
+            return Some(d[from..d.len().min(from.saturating_add(len))].to_vec());
+        }
+        let mut start = 0;
+        for i in 0..self.parts.len() {
+            let end = start + self.parts[i].size;
+            if offset < end {
+                let d = self.part(i)?;
+                let from = (offset - start) as usize;
+                return Some(d.get(from..d.len().min(from.saturating_add(len)))?.to_vec());
+            }
+            start = end;
+        }
+        Some(vec![])
+    }
+
+    pub fn write_to(&mut self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        for i in 0..self.parts.len() {
+            out.write_all(self.part(i).ok_or(std::io::ErrorKind::InvalidData)?)?;
+        }
+        out.flush()
+    }
+}
+
+fn read_part(dir: &Path, f: &FileRef) -> Option<Vec<u8>> {
+    // The id came from the other side; it becomes a path.
+    if !proto::valid_blob(&f.id) {
+        return None;
+    }
+    // The size is what the sender said; the pieces must really add up to it.
+    f.open(&std::fs::read(dir.join(&f.id)).ok()?).filter(|d| d.len() as u64 == f.size)
+}
+
+/// What the duress password reveals: enough to look like a normal, new profile.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Decoy {
+    server: String,
+    proxy: Option<String>,
+    name: String,
+}
+
+fn check(server: &str, proxy: Option<&str>) -> Result<(), String> {
+    if proxy.is_some_and(|p| !net::valid_proxy(p)) {
+        return Err(BAD_PROXY.into());
+    }
+    if !net::valid_server(server, proxy.is_some()) {
+        return Err(BAD_SERVER.into());
+    }
+    Ok(())
+}
+
+/// Delete a profile and its attachments.
+fn erase(path: &std::path::Path) {
+    // shortcut: plain delete; flash storage may keep old blocks, but they are AES-GCM ciphertext.
+    // The keys go first: without them the attachments are noise.
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(path.with_extension("tmp"));
+    let files = path.with_extension("files");
+    for f in std::fs::read_dir(&files).into_iter().flatten().flatten() {
+        if blob_name(&f).is_some() {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+    let _ = std::fs::remove_dir(files);
+}
+
+impl Client {
+    /// `link`: start as a device waiting to be linked instead of a new account.
+    pub fn create(path: PathBuf, pass: &str, server: String, device_name: String, link: bool, notify: Notify) -> Result<Self, String> {
+        Self::create_via(path, pass, server, None, device_name, link, notify)
+    }
+
+    /// `proxy`: SOCKS5 host:port, used from the very first connection.
+    pub fn create_via(path: PathBuf, pass: &str, server: String, proxy: Option<String>, device_name: String, link: bool, notify: Notify) -> Result<Self, String> {
+        if pass.chars().count() < MIN_PASSWORD {
+            return Err("Password is too short".into());
+        }
+        check(&server, proxy.as_deref())?;
+        let lock = lock(&path)?;
+        Self::fresh(path, lock, Vault::create(pass), server, proxy, device_name, link, notify)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fresh(path: PathBuf, lock: std::fs::File, vault: Vault, server: String, proxy: Option<String>, device_name: String, link: bool, notify: Notify) -> Result<Self, String> {
+        let mut core = if link { Core::new_unlinked(server, device_name) } else { Core::new_account(server, device_name) };
+        core.v2.proxy = proxy;
+        let mut c = Self::start(path, lock, vault, core, notify);
+        c.core.dirty = true;
+        c.save()?;
+        Ok(c)
+    }
+
+    pub fn unlock(path: PathBuf, pass: &str, notify: Notify) -> Result<Self, String> {
+        // One Argon2 run whatever the password is, so the time taken says nothing.
+        let Some(key) = store::password_key(&path, pass).map_err(|e| e.to_string())? else { return Err("Wrong password".into()) };
+        match store::duress(&path, &key).and_then(|(t, v)| Some((serde_json::from_str::<Decoy>(&t).ok()?, v))) {
+            Some((d, vault)) => {
+                let lock = lock(&path)?;
+                erase(&path);
+                let mut c = Self::fresh(path, lock, vault, d.server, d.proxy, d.name, false, notify)?;
+                c.wiped = true;
+                Ok(c)
+            }
+            None => Self::open(|p| Vault::unlock_with_key(p, key), path, notify),
+        }
+    }
+
+    /// Make a new profile from a backup file and the recovery phrase. This becomes the main device.
+    pub fn restore(path: PathBuf, backup: &[u8], phrase: &str, new_pass: &str, device_name: String, notify: Notify) -> Result<Self, String> {
+        if new_pass.chars().count() < MIN_PASSWORD {
+            return Err("Password is too short".into());
+        }
+        if path.exists() {
+            return Err("There is already a profile here".into());
+        }
+        let core = store::backup_key(phrase).and_then(|k| Core::from_backup(backup, k, device_name)).ok_or("That recovery phrase doesn't open this backup")?;
+        let lock = lock(&path)?;
+        let mut vault = Vault::create(new_pass);
+        vault.use_phrase(phrase);
+        let mut c = Self::start(path, lock, vault, core, notify);
+        c.save()?;
+        Ok(c)
+    }
+
+    /// See `Core::backup`.
+    pub fn backup(&self, messages: bool) -> Result<Vec<u8>, String> {
+        self.core.backup(messages)
+    }
+
+    /// Typed instead of the password, `duress` erases this profile and opens an empty one. Slow (Argon2id).
+    pub fn set_duress(&mut self, password: &str, duress: &str) -> Result<(), String> {
+        if duress.chars().count() < MIN_PASSWORD {
+            return Err("Password is too short".into());
+        }
+        if !self.vault.is_password(password) {
+            return Err("Wrong password".into());
+        }
+        if password == duress {
+            return Err("Choose a different password from your own".into());
+        }
+        // shortcut: the empty profile uses the server and proxy set at this moment; set it again after changing them.
+        let decoy = Decoy { server: self.core.server.clone(), proxy: self.core.v2.proxy.clone(), name: self.core.device_name.clone() };
+        self.vault.set_duress(duress, &serde_json::to_string(&decoy).expect("serialize"))?;
+        self.core.v2.has_duress = true;
+        self.save()
+    }
+
+    pub fn remove_duress(&mut self) -> Result<(), String> {
+        self.vault.remove_duress();
+        self.core.v2.has_duress = false;
+        self.save()
+    }
+
+    pub fn unlock_with_key(path: PathBuf, key: [u8; 32], notify: Notify) -> Result<Self, String> {
+        Self::open(|p| Vault::unlock_with_key(p, key), path, notify)
+    }
+
+    /// The storage key, only so the phone can wrap it in its secure hardware for quick unlock.
+    pub fn data_key(&self) -> [u8; 32] {
+        self.vault.key
+    }
+
+    /// The same, for turning the app lock off: only for someone who knows the password.
+    pub fn open_key(&self, password: &str) -> Result<[u8; 32], String> {
+        self.vault.is_password(password).then_some(self.vault.key).ok_or("Wrong password".into())
+    }
+
+    /// Forgot the password: open with the recovery phrase and set a new one. The phrase stays valid.
+    pub fn recover(path: PathBuf, phrase: &str, new_pass: &str, notify: Notify) -> Result<Self, String> {
+        if new_pass.chars().count() < MIN_PASSWORD {
+            return Err("Password is too short".into());
+        }
+        let lock = lock(&path)?;
+        match Vault::recover(&path, phrase, new_pass) {
+            Ok(Some((v, bytes))) => {
+                let mut c = Self::start(path, lock, v, Core::load(&zeroize::Zeroizing::new(bytes))?, notify);
+                c.core.set_backup_key(store::backup_key(phrase));
+                c.core.v2.has_duress = false; // it was tied to the forgotten password's salt
+                c.save()?;
+                Ok(c)
+            }
+            Ok(None) => Err("That recovery phrase doesn't open this profile".into()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    pub fn has_recovery(&self) -> bool {
+        self.vault.has_recovery()
+    }
+
+    /// Returns the new 12 words, to be shown once. Replaces any older phrase. Slow (Argon2id).
+    pub fn create_recovery(&mut self, password: &str) -> Result<String, String> {
+        let phrase = self.vault.create_recovery(password).ok_or("Wrong password")?;
+        self.core.set_backup_key(store::backup_key(&phrase));
+        self.save()?;
+        Ok(phrase)
+    }
+
+    pub fn remove_recovery(&mut self) -> Result<(), String> {
+        self.vault.remove_recovery();
+        self.core.set_backup_key(None);
+        self.save()
+    }
+
+    fn open(vault: impl FnOnce(&std::path::Path) -> std::io::Result<Option<(Vault, Vec<u8>)>>, path: PathBuf, notify: Notify) -> Result<Self, String> {
+        // Before reading, or the state could be one another copy is about to replace.
+        let lock = lock(&path)?;
+        match vault(&path) {
+            Ok(Some((v, bytes))) => Ok(Self::start(path, lock, v, Core::load(&zeroize::Zeroizing::new(bytes))?, notify)),
+            Ok(None) => Err("Wrong password".into()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn start(path: PathBuf, lock: std::fs::File, vault: Vault, core: Core, notify: Notify) -> Self {
+        let notify: Shared = notify.into();
+        let net = net::spawn(core.server.clone(), core.v2.proxy.clone(), notify.clone());
+        let now = Instant::now();
+        // Files that were being prepared when the app last stopped.
+        for f in std::fs::read_dir(path.with_extension("files")).into_iter().flatten().flatten() {
+            if blob_name(&f).is_some_and(|n| n.ends_with(".part")) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+        Client { core, vault, path, net, notify, wiped: false, online: false, retried: now, sending: None, getting: None, resume: now, asked: HashSet::new(), skip: HashSet::new(), _lock: lock }
+    }
+
+    /// Reconnects right away.
+    pub fn set_server(&mut self, url: &str) -> Result<(), String> {
+        self.set_network(url, self.core.v2.proxy.clone().as_deref())
+    }
+
+    /// SOCKS5 host:port for everything sent to the relay, or None. Reconnects right away.
+    pub fn set_proxy(&mut self, proxy: Option<&str>) -> Result<(), String> {
+        self.set_network(&self.core.server.clone(), proxy)
+    }
+
+    /// Server and proxy together; an empty proxy means none.
+    pub fn set_network(&mut self, server: &str, proxy: Option<&str>) -> Result<(), String> {
+        let server = server.trim().to_string();
+        let proxy = proxy.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+        check(&server, proxy.as_deref())?;
+        if server == self.core.server && proxy == self.core.v2.proxy {
+            return Ok(());
+        }
+        (self.core.server, self.core.v2.proxy) = (server, proxy);
+        self.core.dirty = true;
+        // Dropping the old one closes its connection; anything half sent goes again and is recognised there.
+        self.net = net::spawn(self.core.server.clone(), self.core.v2.proxy.clone(), self.notify.clone());
+        (self.online, self.sending, self.getting, self.resume) = (false, None, None, Instant::now());
+        self.asked.clear();
+        Ok(())
+    }
+
+    pub fn files_dir(&self) -> PathBuf {
+        self.path.with_extension("files")
+    }
+
+    /// The contents of an attachment, decrypted. None = not here (yet).
+    pub fn file(&self, f: &FileRef) -> Option<Vec<u8>> {
+        match self.core.files.get(&f.id) {
+            Some(ct) => f.open(ct),
+            None => read_part(&self.files_dir(), f),
+        }
+    }
+
+    fn body(&self, chat: &str, msg: &str) -> Option<&MsgBody> {
+        self.core.chats.get(chat)?.msgs.iter().find(|m| m.id == msg).map(|m| &m.body)
+    }
+
+    /// The whole attached file. Not a view-once photo: that is `open_once`.
+    pub fn content(&self, chat: &str, msg: &str) -> Option<Vec<u8>> {
+        let b = self.body(chat, msg).filter(|b| !b.is_once() && !b.parts().is_empty())?;
+        let parts: Option<Vec<_>> = b.parts().into_iter().map(|p| self.file(p)).collect();
+        parts.map(|p| p.concat())
+    }
+
+    /// How long a voice message is.
+    pub fn voice_length(&self, chat: &str, msg: &str) -> Option<Duration> {
+        crate::voice::length(&self.content(chat, msg)?)
+    }
+
+    /// The network changed or the phone woke up: a dead connection is noticed and replaced at once.
+    pub fn check_connection(&self) {
+        let _ = self.net.ws.send(net::Out::Check);
+    }
+
+    /// For a file that may be too big for `content`.
+    pub fn reader(&mut self, chat: &str, msg: &str) -> Option<Reader> {
+        let b = self.body(chat, msg).filter(|b| !b.is_once() && !b.parts().is_empty() && b.file_state() == FileState::Ready)?;
+        let parts: Vec<FileRef> = b.parts().into_iter().cloned().collect();
+        if parts.iter().any(|p| self.core.files.contains_key(&p.id)) {
+            self.save().ok()?;
+        }
+        Some(Reader { dir: self.files_dir(), parts, at: None, held: None })
+    }
+
+    /// A view-once photo or video, for one look at it. After the last one it is gone from the disk before this returns.
+    pub fn open_once(&mut self, chat: &str, msg: &str) -> Result<Vec<u8>, String> {
+        let gone = "No longer available";
+        let parts: Vec<FileRef> = self.body(chat, msg).filter(|b| b.is_once()).ok_or(gone)?.parts().into_iter().cloned().collect();
+        let data: Option<Vec<_>> = parts.iter().map(|p| self.file(p)).collect();
+        let data = data.ok_or(gone)?.concat();
+        self.core.opened(chat, msg);
+        self.save()?;
+        Ok(data)
+    }
+
+    /// The same, to be read bit by bit: a video would be too much at once for the phone's app.
+    pub fn watch_once(&mut self, chat: &str, msg: &str) -> Result<Reader, String> {
+        let data = self.open_once(chat, msg)?;
+        Ok(Reader { dir: PathBuf::new(), parts: vec![], at: None, held: Some(data.into()) })
+    }
+
+    /// The quick half of sending a file.
+    pub fn send_packed(&mut self, chat: &str, p: Packed) -> Result<(), String> {
+        let dir = self.files_dir();
+        for f in &p.parts {
+            std::fs::rename(dir.join(format!("{}.part", f.id)), dir.join(&f.id)).map_err(|e| format!("Couldn't save: {e}"))?;
+        }
+        self.core.send_parts(chat, p.name, p.parts, p.looks);
+        Ok(())
+    }
+
+    /// `history`: also send it what was said before, with the newest files.
+    pub fn link_device(&mut self, code: &str, history: bool) -> Result<(), String> {
+        let device = self.core.link_device(code)?;
+        if history {
+            self.send_history(&device)?;
+        }
+        Ok(())
+    }
+
+    fn send_history(&mut self, device: &str) -> Result<(), String> {
+        let mut files: Vec<(u64, &MsgBody)> =
+            self.core.chats.values().flat_map(|c| &c.msgs).filter(|m| !m.body.is_once() && !m.body.parts().is_empty() && m.body.file_state() == FileState::Ready).map(|m| (m.ts, &m.body)).collect();
+        files.sort_by_key(|(ts, _)| std::cmp::Reverse(*ts));
+        let (mut left, mut moved, mut cts) = (HISTORY_FILES, std::collections::HashMap::new(), vec![]);
+        for (_, b) in files {
+            let Some(rest) = left.checked_sub(b.size()) else { continue };
+            // Encrypted anew: the relay must not recognise a file it has carried before.
+            let parts: Option<Vec<_>> = b.parts().into_iter().map(|p| self.file(p).map(|d| FileRef::make(&d))).collect();
+            let Some(parts) = parts else { continue };
+            left = rest;
+            let mut refs = vec![];
+            for (mut f, ct) in parts {
+                cts.push((f.id.clone(), ct));
+                f.state = FileState::Waiting;
+                refs.push(f);
+            }
+            moved.insert(b.parts()[0].id.clone(), refs);
+        }
+        let json = zeroize::Zeroizing::new(self.core.pack_history(|b| moved.remove(&b.parts().first()?.id))?);
+        let ids = cts.iter().map(|(id, _)| id.clone()).collect();
+        self.core.files.extend(cts);
+        let (parts, cts): (Vec<_>, Vec<_>) = FileRef::cut(&json).into_iter().unzip();
+        self.core.files.extend(parts.iter().map(|p| p.id.clone()).zip(cts));
+        self.core.send_history(device, parts, ids);
+        self.save()
+    }
+
+    fn take_history(&mut self) {
+        let Some(parts) = self.core.history_ready() else { return };
+        let json: Option<Vec<_>> = parts.iter().map(|p| self.file(p)).collect();
+        let done = json.ok_or_else(|| "No longer available".to_string()).and_then(|j| self.core.merge_history(&zeroize::Zeroizing::new(j.concat())));
+        self.core.notice = Some(if done.is_ok() { "Chat history is here" } else { "The chat history couldn't be copied" }.into());
+    }
+
+    pub fn wallpaper(&self) -> Option<Vec<u8>> {
+        self.file(self.core.v2.wallpaper.as_ref()?)
+    }
+
+    /// Send a message on to other chats, as new messages of mine: they don't say where it came from.
+    pub fn forward(&mut self, chat: &str, msg: &str, to: &[String]) -> Result<(), String> {
+        let m = self.core.chats.get(chat).and_then(|c| c.msgs.iter().find(|m| m.id == msg)).ok_or("No longer available")?;
+        match m.body.clone() {
+            MsgBody::Text(t) => {
+                let (t, _) = self.core.text_of(&t, &m.mentions.clone());
+                to.iter().for_each(|c| self.core.send_text(c, t.clone()));
+            }
+            MsgBody::Poll(p) => {
+                for c in to {
+                    self.core.send_poll(c, &p.question, p.options.clone(), p.multi)?;
+                }
+            }
+            MsgBody::File { name, once: false, .. } => {
+                let data = self.content(chat, msg).ok_or("File not found")?;
+                for c in to {
+                    let p = pack(&self.files_dir(), name.clone(), &data, 0)?;
+                    self.send_packed(c, p)?;
+                }
+            }
+            _ => return Err("No longer available".into()),
+        }
+        Ok(())
+    }
+
+    fn save(&mut self) -> Result<(), String> {
+        let run = || -> std::io::Result<()> {
+            // Files first: the state must never point at one that isn't there.
+            if !self.core.files.is_empty() {
+                std::fs::create_dir_all(self.files_dir())?;
+            }
+            for (id, ct) in &self.core.files {
+                store::write(&self.files_dir().join(id), ct)?;
+            }
+            self.vault.save(&self.path, &zeroize::Zeroizing::new(self.core.to_disk()))
+        };
+        run().map_err(|e| format!("Couldn't save: {e}"))?;
+        self.core.files.clear();
+        self.core.dirty = false;
+        if std::mem::take(&mut self.core.tidy) {
+            self.delete_unused_files();
+        }
+        Ok(())
+    }
+
+    fn delete_unused_files(&self) {
+        let Ok(dir) = std::fs::read_dir(self.files_dir()) else { return };
+        let used = self.core.file_ids();
+        for f in dir.flatten() {
+            // A `.part` is still being prepared.
+            if blob_name(&f).is_some_and(|n| !n.ends_with(".part") && !used.contains(&n)) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+    }
+
+    /// Process network events, expire messages, persist, then send.
+    /// Returns false once this device was revoked and its data wiped.
+    pub fn pump(&mut self) -> bool {
+        while let Ok(ev) = self.net.events.try_recv() {
+            match ev {
+                Event::Server(m) => {
+                    if matches!(m, proto::S2C::Ready { .. }) {
+                        self.online = true;
+                        self.resume = Instant::now();
+                        self.asked.clear();
+                    }
+                    self.core.on_server(m);
+                }
+                Event::Disconnected => self.online = false,
+                Event::Keys(id, keys) => {
+                    self.asked.remove(&id);
+                    self.core.on_keys(id, keys);
+                }
+                Event::Devices(account, list) => {
+                    self.asked.remove(&account);
+                    self.core.on_devices(account, list);
+                }
+                Event::Item(n, r) => {
+                    self.sending = None;
+                    if r == Outcome::Offline || r == Outcome::Later {
+                        self.resume = Instant::now() + Duration::from_secs(if r == Outcome::Offline { 5 } else { 1 });
+                    }
+                    self.core.item_done(n, r);
+                }
+                Event::File(id, r) => {
+                    self.getting = None;
+                    match r {
+                        Ok(ct) => self.core.downloaded(&id, ct),
+                        Err(()) => {
+                            self.skip.insert(id);
+                        }
+                    }
+                }
+            }
+        }
+        if self.core.revoked {
+            self.wipe();
+            return false;
+        }
+        self.core.sweep();
+        self.take_history();
+        self.core.flush_receipts();
+        if self.online && self.retried.elapsed() >= Duration::from_secs(20) {
+            self.retried = Instant::now();
+            self.asked.clear();
+            self.skip.clear();
+            self.core.retry();
+        }
+        if self.core.dirty {
+            if let Err(e) = self.save() {
+                self.core.notice = Some(e);
+            }
+        }
+        // Acks and messages go out only after state is on disk, so a crash can neither lose a message
+        // nor encrypt two of them with the same key.
+        if !self.core.dirty {
+            self.send();
+        }
+        true
+    }
+
+    fn send(&mut self) {
+        for o in self.core.out.drain(..) {
+            let _ = self.net.ws.send(o);
+        }
+        let http = |r| {
+            let _ = self.net.http.send(r);
+        };
+        for id in std::mem::take(&mut self.core.want_keys) {
+            if self.asked.insert(id.clone()) {
+                http(Req::Keys(id));
+            }
+        }
+        for id in std::mem::take(&mut self.core.want_devices) {
+            if self.asked.insert(id.clone()) {
+                http(Req::Devices(id));
+            }
+        }
+        if self.sending.is_none() && Instant::now() >= self.resume {
+            if let Some(q) = self.core.next_item() {
+                let n = q.n;
+                http(match q.item.clone() {
+                    Item::Send { to, payload, quiet, live, .. } => Req::Send { n, body: serde_json::to_string(&proto::Send { to, payload, quiet, live }).expect("serialize") },
+                    Item::Upload { id, .. } => Req::Upload { n, path: self.path.with_extension("files").join(&id), id },
+                    Item::Reads { id, count } => Req::Reads { n, id, count },
+                    Item::Done { id } => Req::Done { n, id },
+                });
+                self.sending = Some(n);
+            }
+        }
+        if self.getting.is_none() && self.online {
+            if let Some(f) = self.core.next_download(&self.skip) {
+                http(Req::Get(f.id.clone()));
+                self.getting = Some(f.id.clone());
+            }
+        }
+    }
+
+    /// Delete this profile from disk (revoked, or the user asked).
+    pub fn wipe(&mut self) {
+        erase(&self.path);
+        self.core = Core::new_unlinked(self.core.server.clone(), String::new());
+    }
+}

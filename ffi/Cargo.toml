@@ -1,0 +1,21 @@
+[package]
+name = "ghosting-ffi"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "ghosting_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+
+[dependencies]
+engine = { workspace = true }
+uniffi = { version = "0.28", features = ["cli"] }
+thiserror = "1"
+# Same QR libraries as GhostNotes: pure Rust, no ML Kit / Play Services.
+rxing = { version = "0.9.4", default-features = false, features = ["decoders", "qrcode", "encoding_rs"] }
+qrcode = { version = "0.14", default-features = false }

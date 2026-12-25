@@ -1,0 +1,10 @@
+# /etc/ntfy/server.yml: carries only empty wake-up pings.
+base-url: "https://push.ghostrelay.link"
+listen-http: "127.0.0.1:2586"
+behind-proxy: true
+# Then allow anyone to post to the random "up..." addresses, and make a login for your own phone:
+#   ntfy access everyone 'up*' write-only
+#   ntfy user add <name>   and   ntfy access <name> 'up*' read-write
+auth-file: "/var/lib/ntfy/user.db"
+auth-default-access: "deny-all"
+log-level: warn
