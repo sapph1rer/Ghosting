@@ -103,6 +103,11 @@ def releases(lang, changes):
     return "\n\n".join(result)
 
 
+def picture(name):
+    path = here / "static/img" / name
+    return hashlib.sha256((path if path.exists() else root / "assets/logo" / name).read_bytes()).hexdigest()[:10]
+
+
 frame = (here / "page.html").read_text("utf-8")
 home = (here / "home.html").read_text("utf-8")
 for side, lang in enumerate(("en", "th")):
@@ -121,6 +126,8 @@ for side, lang in enumerate(("en", "th")):
             text = text.replace("{{" + key + "}}", value)
         text = re.sub(r"\[\[(.*?)\|\|(.*?)\]\]", lambda m: m[side + 1], text)
         text = re.sub(r"\{\{(\w+)\}\}", lambda m: values[m[1]], text)
+        # Browsers keep pictures for a day; a changed one gets a new address.
+        text = re.sub(r'src="/img/([^"]+)"', lambda m: f'src="/img/{m[1]}?{picture(m[1])}"', text)
         assert not re.search(r"\[\[|\]\]|\{\{|\|\|", text), f"something in {lang}/{path} wasn't filled in"
         (out / lang / path).mkdir(parents=True, exist_ok=True)
         (out / lang / path / "index.html").write_text(text, "utf-8", newline="\n")
