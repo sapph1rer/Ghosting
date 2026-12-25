@@ -71,7 +71,7 @@ New-Item -ItemType Directory -Force $kept | Out-Null
 Copy-Item "$dist\SHA256SUMS.txt", "$dist\build.json", "$dist\update.json" $kept -Force
 Remove-Item "$kept\SHA256SUMS.txt.sig" -ErrorAction SilentlyContinue # of an earlier try
 # Every version that has no signature yet, so this also covers the ones from before there were any.
-$unsigned = @(Get-ChildItem "$root\releases\*\SHA256SUMS.txt" | Where-Object { -not (Test-Path "$_.sig") } | ForEach-Object FullName)
+$unsigned = @(Get-ChildItem "$root\releases\*\SHA256SUMS.txt" | Where-Object { -not (Test-Path "$($_.FullName).sig") } | ForEach-Object FullName)
 Invoke-WithPassword { & $sign file "$keys\update.key" @unsigned }
 foreach ($f in $unsigned) {
     cmd /c "ssh-keygen -Y verify -f `"$root\releases\ghosting-signers.txt`" -I ghosting -n file -s `"$f.sig`" < `"$f`""
