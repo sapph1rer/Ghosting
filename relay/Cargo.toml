@@ -9,11 +9,12 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 vodozemac = { workspace = true }
 getrandom = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["fs"] }
 axum = { version = "0.8", features = ["ws"] }
-rusqlite = { version = "0.42", features = ["bundled"] } # as in Tor (engine): one workspace can hold only one SQLite
+rusqlite = { version = "0.42", features = ["bundled", "blob"] } # as in Tor (engine): one workspace can hold only one SQLite
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 aws-lc-rs = { version = "1", default-features = false }
 
 [dev-dependencies]

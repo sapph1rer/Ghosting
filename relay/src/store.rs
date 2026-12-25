@@ -1,7 +1,7 @@
 //! What the relay keeps: sealed envelopes and attachments until they are fetched, and public keys.
 //! No sender, no exact time, no IP address. Everything has an expiry.
 use proto::{DeviceList, PreKeys, SignedKey, SignedList, MAX_BLOB};
-use rusqlite::{params, Connection, OptionalExtension, Result};
+use rusqlite::{blob::ZeroBlob, params, Connection, OptionalExtension, Result, MAIN_DB};
 
 /// Undelivered envelopes and attachments are deleted after this many hours.
 const KEEP_HOURS: i64 = 14 * 24;
@@ -10,6 +10,15 @@ const FORGET_HOURS: i64 = 180 * 24;
 const MAX_QUEUE: i64 = 2000;
 const MAX_QUEUE_BYTES: i64 = 64 << 20;
 const MAX_OTKS: i64 = 100;
+/// Who fills the room for attachments must not stop messages, and who fills that must not stop keys: how much of the whole
+/// (in tenths) may be in use before each is refused.
+const BLOBS: i64 = 6;
+const MAIL: i64 = 9;
+const KEYS: i64 = 10;
+/// One reading of the mailbox: as many envelopes as fit in this, at least one.
+const BATCH_BYTES: usize = 256 << 10;
+/// Of an attachment at a time in memory.
+pub const PIECE: usize = 256 << 10;
 
 pub struct Store {
     db: Connection,
@@ -74,12 +83,19 @@ impl Store {
 
     /// A device proved its key. Returns how many one-time keys and post-quantum bundles it has left here.
     pub fn hello(&self, dev: &str) -> Result<(usize, usize)> {
+        if self.full(KEYS)? {
+            self.db.execute("UPDATE devs SET seen = ?2 WHERE id = ?1", params![dev, hour()])?;
+        } else {
         self.db.execute("INSERT INTO devs(id, seen) VALUES(?1, ?2) ON CONFLICT(id) DO UPDATE SET seen = ?2", params![dev, hour()])?;
+        }
         let count = |sql| self.db.query_row(sql, [dev], |r| r.get::<_, i64>(0)).map(|n| n as usize);
         Ok((count("SELECT count(*) FROM otks WHERE dev = ?1")?, count("SELECT count(*) FROM pqs WHERE dev = ?1")?))
     }
 
     pub fn publish_pq(&mut self, dev: &str, last: &SignedKey, one: &[SignedKey]) -> Result<()> {
+        if self.full(KEYS)? {
+            return Ok(());
+        }
         let t = self.db.transaction()?;
         t.execute("UPDATE devs SET pq = ?2 WHERE id = ?1", params![dev, json(last)])?;
         for k in one.iter().take(MAX_OTKS as usize) {
@@ -90,6 +106,9 @@ impl Store {
     }
 
     pub fn publish_keys(&mut self, dev: &str, identity: &SignedKey, seal: &SignedKey, fallback: &SignedKey, otks: &[SignedKey]) -> Result<()> {
+        if self.full(KEYS)? {
+            return Ok(());
+        }
         let t = self.db.transaction()?;
         t.execute("UPDATE devs SET identity = ?2, seal = ?3, fallback = ?4 WHERE id = ?1", params![dev, json(identity), json(seal), json(fallback)])?;
         for k in otks.iter().take(MAX_OTKS as usize) {
@@ -128,6 +147,10 @@ impl Store {
                 return Ok(if has(l, dev) { Published::Ok } else { Published::Removed(s.clone()) });
             }
         }
+        // One that replaces another stays possible: it may be there to remove a stolen device.
+        if old.is_none() && self.full(KEYS)? {
+            return Ok(Published::Ok);
+        }
         let t = self.db.transaction()?;
         t.execute("INSERT INTO lists VALUES(?1, ?2, ?3) ON CONFLICT(account) DO UPDATE SET version = ?2, list = ?3 WHERE version < ?2", params![new.account, new.version as i64, signed])?;
         // A device belongs to an account only after it says so itself, so nobody can "remove" someone else's.
@@ -147,9 +170,9 @@ impl Store {
         self.db.query_row("SELECT list FROM lists WHERE account = ?1", [account], |r| r.get(0)).optional()
     }
 
-    fn full(&self) -> Result<bool> {
+    fn full(&self, tenths: i64) -> Result<bool> {
         let n = |p: &str| self.db.pragma_query_value(None, p, |r| r.get::<_, i64>(0));
-        Ok((n("page_count")? - n("freelist_count")?) * n("page_size")? > self.max_bytes)
+        Ok((n("page_count")? - n("freelist_count")?) * n("page_size")? > self.max_bytes / 10 * tenths)
     }
 
     pub fn put(&self, dev: &str, payload: &str, quiet: bool) -> Result<Put> {
@@ -158,7 +181,7 @@ impl Store {
         }
         let (n, bytes): (i64, i64) =
             self.db.query_row("SELECT count(*), coalesce(sum(length(payload)), 0) FROM queue WHERE dev = ?1", [dev], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        if n >= MAX_QUEUE || bytes + payload.len() as i64 > MAX_QUEUE_BYTES || self.full()? {
+        if n >= MAX_QUEUE || bytes + payload.len() as i64 > MAX_QUEUE_BYTES || self.full(MAIL)? {
             return Ok(Put::Full);
         }
         self.db.execute("INSERT INTO queue(dev, at, payload, quiet) VALUES(?1, ?2, ?3, ?4)", params![dev, hour(), payload, quiet])?;
@@ -167,7 +190,18 @@ impl Store {
 
     /// Envelopes after `last`, oldest first, a few at a time.
     pub fn queued(&self, dev: &str, last: i64) -> Result<Vec<(i64, String)>> {
-        self.db.prepare_cached("SELECT id, payload FROM queue WHERE dev = ?1 AND id > ?2 ORDER BY id LIMIT 20")?.query_map(params![dev, last], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+        let mut s = self.db.prepare_cached("SELECT id, payload FROM queue WHERE dev = ?1 AND id > ?2 ORDER BY id LIMIT 20")?;
+        let (mut rows, mut found, mut bytes) = (s.query(params![dev, last])?, vec![], 0);
+        while let Some(r) = rows.next()? {
+            let m: (i64, String) = (r.get(0)?, r.get(1)?);
+            bytes += m.1.len();
+            // The one too many is read again next time.
+            if bytes > BATCH_BYTES && !found.is_empty() {
+                break;
+            }
+            found.push(m);
+        }
+        Ok(found)
     }
 
     /// Newest undelivered envelope.
@@ -194,17 +228,40 @@ impl Store {
         Ok(self.db.query_row("SELECT push FROM devs WHERE id = ?1", [dev], |r| r.get(0)).optional()?.flatten())
     }
 
-    pub fn put_blob(&self, id: &str, data: &[u8]) -> Result<Put> {
-        if data.len() > MAX_BLOB || self.full()? {
+    /// Before anything is taken in: is there room for it?
+    pub fn room(&self) -> Result<bool> {
+        Ok(!self.full(BLOBS)?)
+    }
+
+    pub fn put_blob(&mut self, id: &str, len: usize, data: impl std::io::Read) -> Result<Put> {
+        if len > MAX_BLOB || self.full(BLOBS)? {
             return Ok(Put::Full);
         }
+        let t = self.db.transaction()?;
         // Sent twice after a lost answer: the first one stays.
-        self.db.execute("INSERT OR IGNORE INTO blobs(id, at, data) VALUES(?1, ?2, ?3)", params![id, hour(), data])?;
+        if t.execute("INSERT OR IGNORE INTO blobs(id, at, data) VALUES(?1, ?2, ?3)", params![id, hour(), ZeroBlob(len as u64)])? > 0 {
+            let mut to = t.blob_open(MAIN_DB, "blobs", "data", t.last_insert_rowid(), false)?;
+            // Anything short of all of it leaves nothing behind.
+            if !std::io::copy(&mut data.take(len as u64), &mut to).is_ok_and(|n| n == len as u64) {
+                return Err(rusqlite::Error::BlobSizeError);
+            }
+        }
+        t.commit()?;
         Ok(Put::Ok)
     }
 
-    pub fn blob(&self, id: &str) -> Result<Option<Vec<u8>>> {
-        self.db.query_row("SELECT data FROM blobs WHERE id = ?1", [id], |r| r.get(0)).optional()
+    /// What to read an attachment by, and how long it is.
+    pub fn find_blob(&self, id: &str) -> Result<Option<(i64, usize)>> {
+        self.db.query_row("SELECT rowid, length(data) FROM blobs WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize))).optional()
+    }
+
+    /// `PIECE` bytes from `at`, fewer at the end. The id again, because a number can be given to another one after a deletion.
+    pub fn blob_piece(&self, row: i64, id: &str, at: usize) -> Result<Vec<u8>> {
+        self.db.query_row("SELECT 1 FROM blobs WHERE rowid = ?1 AND id = ?2", params![row, id], |_| Ok(()))?;
+        let b = self.db.blob_open(MAIN_DB, "blobs", "data", row, true)?;
+        let mut piece = vec![0; b.len().saturating_sub(at).min(PIECE)];
+        b.read_at_exact(&mut piece, at)?;
+        Ok(piece)
     }
 
     /// `reads`: the sender says how many devices will fetch it. None: one of them is done.
@@ -232,6 +289,10 @@ impl Store {
 
 #[cfg(test)]
 impl Store {
+    fn blob(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        self.find_blob(id)?.map(|(row, _)| self.blob_piece(row, id, 0)).transpose()
+    }
+
     pub fn count(&self, table: &str) -> i64 {
         self.db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap()
     }
@@ -257,7 +318,7 @@ mod tests {
 
     #[test]
     fn mailbox_and_blobs_are_emptied() {
-        let s = Store::open(":memory:", 1 << 30).unwrap();
+        let mut s = Store::open(":memory:", 1 << 30).unwrap();
         assert_eq!(s.put("bob", "x", false).unwrap(), Put::Unknown);
         s.hello("bob").unwrap();
         for p in ["1", "2", "3"] {
@@ -271,7 +332,7 @@ mod tests {
         assert_eq!(s.queued("bob", 0).unwrap().len(), 2);
 
         // done can come before the sender has said how many there are
-        s.put_blob("b", b"data").unwrap();
+        s.put_blob("b", 4, &b"data"[..]).unwrap();
         s.count_blob("b", None).unwrap();
         assert!(s.blob("b").unwrap().is_some());
         s.count_blob("b", Some(2)).unwrap();
@@ -279,7 +340,8 @@ mod tests {
         s.count_blob("b", None).unwrap();
         assert!(s.blob("b").unwrap().is_none());
 
-        s.put_blob("old", b"data").unwrap();
+        assert!(s.put_blob("half", 9, &b"data"[..]).is_err() && s.blob("half").unwrap().is_none(), "cut off: nothing stays");
+        s.put_blob("old", 4, &b"data"[..]).unwrap();
         s.expire_at(hour() + KEEP_HOURS + 1).unwrap();
         assert!(s.blob("old").unwrap().is_none() && s.queued("bob", 0).unwrap().is_empty());
         assert_eq!(s.put("bob", "still known", false).unwrap(), Put::Ok);
@@ -288,8 +350,24 @@ mod tests {
         s.put("bob", "receipt", true).unwrap();
         assert!(s.newest("bob").unwrap() == 0 && s.queued("bob", 0).unwrap().len() == 1, "delivered, but wakes nobody");
 
-        let tiny = Store::open(":memory:", 0).unwrap();
-        tiny.hello("bob").unwrap();
-        assert_eq!(tiny.put("bob", "x", false).unwrap(), Put::Full);
+        let mut s = Store::open(":memory:", 10 << 20).unwrap();
+        s.hello("bob").unwrap();
+        let mut n = 0;
+        while s.put_blob(&format!("{n}"), 1 << 20, std::io::repeat(7)).is_ok_and(|p| p == Put::Ok) {
+            n += 1;
+        }
+        assert!((5..=7).contains(&n) && !s.room().unwrap(), "{n}");
+        let big = "x".repeat(1 << 20);
+        while s.put("bob", &big, false).unwrap() == Put::Ok {
+            n += 1;
+        }
+        assert!((8..=10).contains(&n), "{n}: attachments leave room for messages");
+        assert_eq!(s.queued("bob", 0).unwrap().len(), 1, "big ones one by one");
+        s.hello("eve").unwrap();
+        assert_eq!(s.count("devs"), 2, "and those for keys");
+        s.max_bytes = 0;
+        s.hello("mallory").unwrap();
+        s.hello("bob").unwrap();
+        assert_eq!(s.count("devs"), 2, "full: nobody new, but whoever is here stays");
     }
 }

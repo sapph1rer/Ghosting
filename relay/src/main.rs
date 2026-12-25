@@ -4,17 +4,18 @@ mod store;
 
 use axum::{
     Extension,
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         ConnectInfo, DefaultBodyLimit, Request, State,
     },
-    http::{HeaderMap, StatusCode},
+    http::{header::CONTENT_LENGTH, HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
+use futures_util::StreamExt;
 use proto::{auth_message, valid_blob, Lookup, Reads, SignedList, BLOB_HEADER, C2S, MAX_BLOB, MAX_ENVELOPE, MAX_LIVE, S2C};
 use std::{
     collections::{HashMap, HashSet},
@@ -29,6 +30,16 @@ use vodozemac::{Ed25519PublicKey, Ed25519Signature};
 /// Requests one address may burst, and how many come back per second. Phones on one mobile network share an address.
 const BURST: f32 = 600.0;
 const REFILL: f32 = 20.0;
+/// The same for bytes to keep: anybody can send, so one address must not fill the disk for all others.
+const STORE_BURST: f32 = (1u32 << 30) as f32;
+const STORE_REFILL: f32 = 50_000.0;
+/// Keys and device lists stay for months, not until they are fetched, so they count this many times.
+const LASTING: usize = 10;
+/// Requests of one address at the same time, and connections that stay open. Each one costs memory for as long as it takes.
+const AT_ONCE: usize = 64;
+const OPEN: usize = 500;
+/// Room for more devices than anybody links.
+const MAX_LIST: usize = 32 << 10;
 /// Longer than the clients' 25 s ping.
 const SILENCE: Duration = Duration::from_secs(90);
 const WATCH_PING: Duration = Duration::from_secs(240);
@@ -38,13 +49,34 @@ enum Wake {
     Revoked(String),
 }
 
+/// What one address did lately.
+struct Limit {
+    left: f32,
+    room: f32,
+    at: Instant,
+    busy: usize,
+    open: usize,
+}
+
+/// Counts as one thing its address does at the same time, until it is dropped.
+struct Busy(Shared, IpAddr, bool);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        if let Some(l) = self.0.limits.lock().unwrap().get_mut(&self.1) {
+            let n = if self.2 { &mut l.open } else { &mut l.busy };
+            *n = n.saturating_sub(1);
+        }
+    }
+}
+
 struct Relay {
     store: Mutex<Store>,
     /// The last one takes envelopes that aren't stored. It is short: whatever doesn't fit is dropped.
     online: Mutex<HashMap<String, (u64, UnboundedSender<Wake>, Sender<String>)>>,
     next: std::sync::atomic::AtomicU64,
     /// In memory only.
-    limits: Mutex<HashMap<IpAddr, (f32, Instant)>>,
+    limits: Mutex<HashMap<IpAddr, Limit>>,
     /// Locked phones waiting to hear that something came, by the hash of their token.
     watchers: Mutex<HashMap<String, (u64, UnboundedSender<i64>)>>,
     /// Devices with a wake-up ping already scheduled.
@@ -83,24 +115,44 @@ impl Relay {
         r.ok().and_then(Result::ok).ok_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
 
-    fn allow(&self, ip: IpAddr, cost: f32) -> bool {
-        // One home or server gets a whole /64 of IPv6.
-        let ip = match ip {
-            IpAddr::V6(v) if v.to_ipv4_mapped().is_none() => IpAddr::V6((u128::from(v) >> 64 << 64).into()),
-            ip => ip,
-        };
+    fn limited<T>(&self, ip: IpAddr, f: impl FnOnce(&mut Limit) -> T) -> T {
         let mut m = self.limits.lock().unwrap();
         if m.len() > 10_000 {
             forget(&mut m);
         }
-        let (left, at) = m.entry(ip).or_insert((BURST, Instant::now()));
-        *left = (*left + at.elapsed().as_secs_f32() * REFILL).min(BURST);
-        *at = Instant::now();
-        let ok = *left >= cost;
-        if ok {
-            *left -= cost;
-        }
-        ok
+        let l = m.entry(whole(ip)).or_insert_with(|| Limit { left: BURST, room: STORE_BURST, at: Instant::now(), busy: 0, open: 0 });
+        l.refill();
+        f(l)
+    }
+
+    fn allow(&self, ip: IpAddr, cost: f32) -> bool {
+        self.limited(ip, |l| {
+            let ok = l.left >= cost;
+            if ok {
+                l.left -= cost;
+            }
+            ok
+        })
+    }
+
+    /// May this address leave something here? What it was is taken off afterwards, so the last one may go a little over.
+    fn may_store(&self, ip: IpAddr) -> bool {
+        self.limited(ip, |l| l.room > 0.0)
+    }
+
+    fn stored(&self, ip: IpAddr, bytes: usize) {
+        self.limited(ip, |l| l.room -= bytes as f32);
+    }
+
+    /// None: this address is doing too much at the same time. `open`: a connection that stays.
+    fn begin(self: &Arc<Self>, ip: IpAddr, open: bool) -> Option<Busy> {
+        self.limited(ip, |l| {
+            let (n, most) = if open { (&mut l.open, OPEN) } else { (&mut l.busy, AT_ONCE) };
+            let ok = *n < most;
+            *n += ok as usize;
+            ok
+        })
+        .then(|| Busy(self.clone(), whole(ip), open))
     }
 
     fn wake(&self, dev: &str, w: Wake) {
@@ -157,6 +209,23 @@ impl Relay {
     }
 }
 
+impl Limit {
+    fn refill(&mut self) {
+        let past = self.at.elapsed().as_secs_f32();
+        self.left = (self.left + past * REFILL).min(BURST);
+        self.room = (self.room + past * STORE_REFILL).min(STORE_BURST);
+        self.at = Instant::now();
+    }
+}
+
+/// One home or server gets a whole /64 of IPv6.
+fn whole(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v) if v.to_ipv4_mapped().is_none() => IpAddr::V6((u128::from(v) >> 64 << 64).into()),
+        ip => ip,
+    }
+}
+
 fn app(relay: Shared) -> Router {
     Router::new()
         .route("/ws", get(upgrade))
@@ -169,7 +238,7 @@ fn app(relay: Shared) -> Router {
         .route("/v2/blob/done", post(blob_done))
         .route("/v2/blob/get", post(blob_get))
         .layer(DefaultBodyLimit::max(MAX_ENVELOPE + 1024))
-        .route("/v2/blob/put", post(blob_put).layer(DefaultBodyLimit::max(MAX_BLOB)))
+        .route("/v2/blob/put", post(blob_put)) // counts for itself
         .layer(middleware::from_fn_with_state(relay.clone(), limit))
         .with_state(relay)
 }
@@ -201,9 +270,12 @@ async fn main() {
     axum::serve(listener, app(relay).into_make_service_with_connect_info::<SocketAddr>()).await.expect("serve");
 }
 
-/// Drops the addresses that have been quiet long enough to have their full allowance back.
-fn forget(limits: &mut HashMap<IpAddr, (f32, Instant)>) {
-    limits.retain(|_, (left, at)| *left + at.elapsed().as_secs_f32() * REFILL < BURST);
+/// Drops the addresses that have been quiet long enough to have their full allowance back: six hours at most.
+fn forget(limits: &mut HashMap<IpAddr, Limit>) {
+    limits.retain(|_, l| {
+        l.refill();
+        l.left < BURST || l.room < STORE_BURST || l.busy + l.open > 0
+    });
 }
 
 async fn limit(State(r): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut req: Request, next: Next) -> Response {
@@ -216,12 +288,12 @@ async fn limit(State(r): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAdd
         "/v2/keys" => 5.0, // uses up someone's one-time key
         _ => 1.0,
     };
-    if r.allow(ip, cost) {
-        req.extensions_mut().insert(ip);
-        next.run(req).await
-    } else {
-        StatusCode::TOO_MANY_REQUESTS.into_response()
-    }
+    let stays = matches!(req.uri().path(), "/ws" | "/wake");
+    let busy = if r.allow(ip, cost) { r.begin(ip, stays) } else { None };
+    let Some(busy) = busy.map(Arc::new) else { return StatusCode::TOO_MANY_REQUESTS.into_response() };
+    req.extensions_mut().insert(ip);
+    req.extensions_mut().insert(busy.clone());
+    next.run(req).await
 }
 
 // ---------- anonymous: sending and lookups ----------
@@ -242,7 +314,7 @@ fn status(p: Put) -> StatusCode {
     }
 }
 
-async fn send_envelope(State(r): State<Shared>, Json(m): Json<proto::Send>) -> Result<StatusCode, StatusCode> {
+async fn send_envelope(State(r): State<Shared>, Extension(ip): Extension<IpAddr>, Json(m): Json<proto::Send>) -> Result<StatusCode, StatusCode> {
     if m.payload.len() > MAX_ENVELOPE {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
@@ -256,9 +328,13 @@ async fn send_envelope(State(r): State<Shared>, Json(m): Json<proto::Send>) -> R
         // The same answer either way: whether someone is online is nobody's business.
         return Ok(StatusCode::OK);
     }
-    let dev = m.to.clone();
+    if !r.may_store(ip) {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    let (dev, size) = (m.to.clone(), m.payload.len());
     let put = r.db(move |s| s.put(&m.to, &m.payload, m.quiet)).await?;
     if put == Put::Ok {
+        r.stored(ip, size);
         r.wake(&dev, Wake::New);
         if !m.quiet {
             r.ping_later(dev);
@@ -290,14 +366,71 @@ fn blob_id(h: &HeaderMap) -> Result<String, StatusCode> {
     h.get(BLOB_HEADER).and_then(|v| v.to_str().ok()).filter(|v| valid_blob(v)).map(String::from).ok_or(StatusCode::BAD_REQUEST)
 }
 
-async fn blob_put(State(r): State<Shared>, h: HeaderMap, body: Bytes) -> Result<StatusCode, StatusCode> {
-    let id = blob_id(&h)?;
-    Ok(status(r.db(move |s| s.put_blob(&id, &body)).await?))
+/// A file that is gone as soon as nobody needs it.
+struct Temp(std::path::PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
-async fn blob_get(State(r): State<Shared>, h: HeaderMap) -> Result<Vec<u8>, StatusCode> {
+/// Onto the disk as it comes in and only then into the database, so that many slow senders don't fill the memory.
+async fn blob_put(State(r): State<Shared>, Extension(ip): Extension<IpAddr>, h: HeaderMap, body: Body) -> Result<StatusCode, StatusCode> {
+    use tokio::io::AsyncWriteExt;
     let id = blob_id(&h)?;
-    r.db(move |s| s.blob(&id)).await?.ok_or(StatusCode::NOT_FOUND)
+    // Said beforehand, it is refused beforehand.
+    if h.get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<usize>().ok()).is_some_and(|n| n > MAX_BLOB) {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    if !r.may_store(ip) {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    if !r.db(|s| s.room()).await? {
+        return Ok(status(Put::Full));
+    }
+    let mut name = [0u8; 16];
+    getrandom::fill(&mut name).map_err(broken)?;
+    let temp = Temp(std::env::temp_dir().join(format!("ghosting-{:032x}", u128::from_ne_bytes(name))));
+    let mut file = tokio::fs::File::create_new(&temp.0).await.map_err(broken)?;
+    let (mut parts, mut len) = (body.into_data_stream(), 0);
+    while let Some(part) = parts.next().await {
+        let part = part.map_err(|_| StatusCode::BAD_REQUEST)?;
+        len += part.len();
+        r.stored(ip, part.len());
+        if len > MAX_BLOB {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        file.write_all(&part).await.map_err(broken)?;
+    }
+    file.flush().await.map_err(broken)?;
+    drop(file);
+    let from = std::fs::File::open(&temp.0).map_err(broken)?;
+    let put = r.db(move |s| s.put_blob(&id, len, from)).await?;
+    drop(temp);
+    Ok(status(put))
+}
+
+fn broken<E>(_: E) -> StatusCode {
+    StatusCode::INTERNAL_SERVER_ERROR
+}
+
+/// Piece by piece, as fast as the other side takes it. It counts as busy until the last one is gone.
+async fn blob_get(State(r): State<Shared>, Extension(busy): Extension<Arc<Busy>>, h: HeaderMap) -> Result<Response, StatusCode> {
+    let id = blob_id(&h)?;
+    let find = id.clone();
+    let (row, len) = r.db(move |s| s.find_blob(&find)).await?.ok_or(StatusCode::NOT_FOUND)?;
+    let parts = futures_util::stream::try_unfold((r, busy, id, 0), move |(r, busy, id, at)| async move {
+        if at >= len {
+            return Ok(None);
+        }
+        let find = id.clone();
+        // Deleted meanwhile: the answer stays shorter than it said, which the other side notices.
+        let part = r.db(move |s| s.blob_piece(row, &find, at)).await.map_err(|_| std::io::Error::other("gone"))?;
+        let next = at + part.len();
+        Ok::<_, std::io::Error>(Some((Bytes::from(part), (r, busy, id, next))))
+    });
+    Ok(([(CONTENT_LENGTH, len)], Body::from_stream(parts)).into_response())
 }
 
 async fn blob_done(State(r): State<Shared>, h: HeaderMap) -> Result<StatusCode, StatusCode> {
@@ -311,8 +444,11 @@ async fn blob_reads(State(r): State<Shared>, Json(q): Json<Reads>) -> Result<Sta
 
 // ---------- identified: receiving ----------
 
-async fn upgrade(up: WebSocketUpgrade, State(r): State<Shared>, Extension(ip): Extension<IpAddr>) -> Response {
-    up.max_message_size(256 << 10).on_upgrade(move |ws| conn(ws, r, ip))
+async fn upgrade(up: WebSocketUpgrade, State(r): State<Shared>, Extension(ip): Extension<IpAddr>, Extension(busy): Extension<Arc<Busy>>) -> Response {
+    up.max_message_size(256 << 10).on_upgrade(move |ws| async move {
+        conn(ws, r, ip).await;
+        drop(busy);
+    })
 }
 
 fn verify(id: &str, msg: &str, sig: &str) -> bool {
@@ -362,8 +498,11 @@ async fn conn(mut ws: WebSocket, r: Shared, ip: IpAddr) {
     }
 }
 
-async fn upgrade_wake(up: WebSocketUpgrade, State(r): State<Shared>) -> Response {
-    up.max_message_size(1 << 10).on_upgrade(move |ws| watch(ws, r))
+async fn upgrade_wake(up: WebSocketUpgrade, State(r): State<Shared>, Extension(busy): Extension<Arc<Busy>>) -> Response {
+    up.max_message_size(1 << 10).on_upgrade(move |ws| async move {
+        watch(ws, r).await;
+        drop(busy);
+    })
 }
 
 /// A locked phone. It shows only a token its owner registered earlier and hears the number of the newest envelope
@@ -439,13 +578,26 @@ async fn session(ws: &mut WebSocket, r: &Shared, me: &str, ip: IpAddr, rx: &mut 
                 while !r.allow(ip, 0.2) {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
-                handle(ws, r, me.to_string(), m?).await?
+                handle(ws, r, me.to_string(), ip, m?).await?
             }
         }
     }
 }
 
-async fn handle(ws: &mut WebSocket, r: &Shared, me: String, m: C2S) -> Option<()> {
+async fn handle(ws: &mut WebSocket, r: &Shared, me: String, ip: IpAddr, m: C2S) -> Option<()> {
+    let size = match &m {
+        C2S::PublishKeys { otks, .. } => otks.iter().map(|k| k.key.len()).sum::<usize>() + 1000,
+        C2S::PublishPq { one, .. } => one.iter().map(|k| k.key.len()).sum::<usize>() + 4000,
+        C2S::PublishDevices { list } => list.len(),
+        _ => 0,
+    };
+    if size > 0 {
+        // The app says it all again the next time it connects.
+        if !r.may_store(ip) {
+            return None;
+        }
+        r.stored(ip, size * LASTING);
+    }
     match m {
         C2S::Hello { .. } => {}
         C2S::PublishKeys { identity, seal, fallback, otks } => {
@@ -460,6 +612,7 @@ async fn handle(ws: &mut WebSocket, r: &Shared, me: String, m: C2S) -> Option<()
                 r.db(move |s| s.publish_pq(&me, &last, &one)).await.ok()?;
             }
         }
+        C2S::PublishDevices { list } if list.len() > MAX_LIST => return None,
         C2S::PublishDevices { list } => {
             let new = serde_json::from_str::<SignedList>(&list).ok().and_then(|s| s.verify())?;
             match r.db(move |s| s.publish_list(&me, &new, &list)).await.ok()? {
@@ -1009,6 +1162,21 @@ mod tests {
         assert!(r.allow(one, BURST - 1.0) && !r.allow(one, 5.0) && r.allow(two, 5.0));
         let (x, y): (IpAddr, IpAddr) = ("2001:db8::1".parse().unwrap(), "2001:db8::2".parse().unwrap());
         assert!(r.allow(x, BURST - 1.0) && !r.allow(y, 5.0), "same /64");
+
+        let mut all: Vec<Busy> = (0..AT_ONCE).map(|_| r.begin(x, false).unwrap()).collect();
+        assert!(r.begin(y, false).is_none() && r.begin(y, true).is_some() && r.begin(two, false).is_some());
+        all.pop();
+        assert!(r.begin(y, false).is_some());
+        r.stored(one, STORE_BURST as usize + 1000);
+        assert!(!r.may_store(one) && r.may_store(two));
+        // Whoever is still busy isn't forgotten, or it could begin anew.
+        let three: IpAddr = "192.0.2.3".parse().unwrap();
+        let still = r.begin(three, true);
+        forget(&mut r.limits.lock().unwrap());
+        assert!(r.limits.lock().unwrap().contains_key(&three));
+        drop(still);
+        forget(&mut r.limits.lock().unwrap());
+        assert!(!r.limits.lock().unwrap().contains_key(&three));
     }
 
     /// Just enough WebSocket to say things our own client never would.
@@ -1091,7 +1259,10 @@ mod tests {
                 }
             }
         }
-        assert!(post(&http, &format!("{base}blob/put"), &"b".repeat(64), &vec![0; MAX_BLOB + 1]) == 413);
+        let big = vec![0; MAX_BLOB + 1];
+        let code = (0..5).map(|_| post(&http, &format!("{base}blob/put"), &"b".repeat(64), &big)).find(|c| *c != 0).unwrap_or(0);
+        assert!([0, 413].contains(&code) && relay.store.lock().unwrap().find_blob(&"b".repeat(64)).unwrap().is_none(), "{code}");
+        assert!(relay.limits.lock().unwrap().values().all(|l| l.busy == 0), "nobody is left counted as busy");
 
         // Logged in with a real key, then garbage: the connection goes, the relay stays.
         let id = vodozemac::Ed25519SecretKey::new();
