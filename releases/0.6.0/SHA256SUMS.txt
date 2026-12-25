@@ -1,0 +1,3 @@
+d91de67b4a15fdd2dc514324d2fa97e56f87126f18d7a00c77934b5c2a3b6f68  build.json
+0a8aab424b2640901913d6cb6ef45a531a5f07dc849dbfc9fde736ec8acd4fff  Ghosting-0.6.0-android.apk
+f2f9af3d6ad240725bb3a702d34e19a4b4791376b86523efee70d1bb62e189bd  Ghosting-0.6.0-windows-x64-setup.exe
