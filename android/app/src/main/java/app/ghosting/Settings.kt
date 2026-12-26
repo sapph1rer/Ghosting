@@ -346,7 +346,7 @@ fun PrivacyScreen(s: AppState, activity: MainActivity) {
     val lockReady = remember(s.inactive) { BiometricKey.available(activity) }
     var duress by remember { mutableStateOf(s.ghost?.hasDuress() == true) }
     var asking by remember { mutableStateOf(false) }
-    var unlocking by remember { mutableStateOf(false) }
+    var locking by remember { mutableStateOf<Boolean?>(null) }
     var auto by remember { mutableStateOf(false) }
     var clip by remember { mutableStateOf(false) }
     var hideProfile by remember { mutableStateOf(s.ghost?.hideProfile() == true) }
@@ -370,7 +370,7 @@ fun PrivacyScreen(s: AppState, activity: MainActivity) {
     fun minutes(m: Int) = if (m == 0) tr("Now") else tr("%d min", m)
     Page(tr("Privacy and security"), s) {
         Section(tr("App lock"), if (s.lockOff) tr("Anyone who can open this phone can read your chats.") else null) {
-            SwitchRow(Icons.Filled.Lock, tr("Lock the app"), !s.lockOff, Tile.red) { on -> if (on) s.turnLockOn() else unlocking = true }
+            SwitchRow(Icons.Filled.Lock, tr("Lock the app"), !s.lockOff, Tile.red) { locking = it }
             if (s.lockOff) return@Section
             SwitchRow(Icons.Filled.Fingerprint, tr("Quick unlock"), quick, Tile.green, sub = tr(if (lockReady || quick) "Fingerprint, face or PIN" else "Set up a screen lock first"), onChange = ::setQuick)
             SettingRow(Icons.Filled.Timer, tr("Auto-lock"), minutes(s.autoLockMinutes), Tile.blue) { auto = true }
@@ -403,22 +403,23 @@ fun PrivacyScreen(s: AppState, activity: MainActivity) {
         },
         confirmButton = { TextButton({ showBlocked = false }) { Text(tr("Close")) } },
     )
-    if (unlocking) LockOffDialog(s) { unlocking = false }
+    locking?.let { LockDialog(s, it) { locking = null } }
     if (asking) DuressDialog(s, duress, { asking = false }) { duress = it }
 }
 
+/** The password is asked for both ways: whoever turned the lock on without knowing it would be locked out for good. */
 @Composable
-private fun LockOffDialog(s: AppState, onClose: () -> Unit) {
+private fun LockDialog(s: AppState, on: Boolean, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var pass by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = { if (!busy) onClose() },
-        title = { Text(tr("Turn off the app lock?")) },
+        title = { Text(tr(if (on) "Turn on the app lock?" else "Turn off the app lock?")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(tr("Anyone who can open this phone can read your chats."))
+                Text(tr(if (on) "From then on, this password opens the app." else "Anyone who can open this phone can read your chats."))
                 PasswordField(pass, tr("Your password")) { pass = it }
                 error?.let { Text(rustText(it), color = MaterialTheme.colorScheme.error) }
             }
@@ -429,11 +430,11 @@ private fun LockOffDialog(s: AppState, onClose: () -> Unit) {
                 busy = true
                 error = null
                 scope.launch {
-                    bg { g.openKey(pass) }.mapCatching { s.turnLockOff(it) }.onSuccess { onClose() }.onFailure { error = it.message ?: it.javaClass.simpleName }
+                    bg { g.openKey(pass) }.mapCatching { if (on) s.turnLockOn() else s.turnLockOff(it) }.onSuccess { onClose() }.onFailure { error = it.message ?: it.javaClass.simpleName }
                     busy = false
                 }
             }, enabled = !busy && pass.isNotEmpty()) {
-                if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text(tr("Turn off"))
+                if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text(tr(if (on) "Turn on" else "Turn off"))
             }
         },
         dismissButton = { TextButton(onClose, enabled = !busy) { Text(tr("Cancel")) } },

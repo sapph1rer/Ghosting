@@ -225,15 +225,20 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
     val keyboard = LocalSoftwareKeyboardController.current
     fun send(f: PickedFile, looks: Int = 0) = s.work { it.sendFile(id, f.name, f.bytes, looks.toUByte()) }
     val app = ctx.applicationContext
-    fun load(uri: Uri?, photo: Boolean) {
-        if (uri != null) s.work { g ->
-            // Pictures are cleaned here; everything else goes to Rust without passing through Java.
-            if (photo && app.contentResolver.getType(uri)?.startsWith("video/") != true) cleanImage(readPicked(app, uri)).let { g.sendFile(id, it.name, it.bytes, 0u) }
-            else sendPicked(app, g, id, uri)
+    /** One after the other, so they arrive in the order they were picked. One that fails doesn't hold up the rest. */
+    fun load(uris: List<Uri>, photo: Boolean) {
+        if (uris.isNotEmpty()) s.work { g ->
+            uris.map { uri ->
+                runCatching {
+                    // Pictures are cleaned here; everything else goes to Rust without passing through Java.
+                    if (photo && app.contentResolver.getType(uri)?.startsWith("video/") != true) cleanImage(readPicked(app, uri)).let { g.sendFile(id, it.name, it.bytes, 0u) }
+                    else sendPicked(app, g, id, uri)
+                }
+            }.forEach { it.getOrThrow() }
         }
     }
-    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { load(it, false) }
-    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { load(it, true) }
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { load(listOfNotNull(it), false) }
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { load(it, true) }
     var saving by remember { mutableStateOf<MsgView?>(null) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val m = saving
@@ -498,7 +503,7 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
             AttachChoice(Icons.Filled.PhotoCamera, tr("Camera"), Tile.pink, 0) { attach = false; camera = true }
             AttachChoice(Icons.Filled.Image, tr("Gallery"), Tile.violet, 1) {
                 attach = false
-                pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo, isOrderedSelection = true))
             }
             AttachChoice(Icons.Filled.Description, tr("File"), Tile.blue, 2) { attach = false; pickFile.launch("*/*") }
             AttachChoice(Icons.Filled.Poll, tr("Poll"), Tile.green, 3) { attach = false; polling = true }

@@ -58,7 +58,7 @@ enum Notices {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { theme: egui::ThemePreference::System, lang: "system".into(), block_capture: true, lock_minutes: 5, lock_with_windows: true, clipboard_secs: 30, notify: Notices::Name, tray: false, wake: None, look: theme::Look::default(), text_size: theme::TEXT, corner: theme::CORNER }
+        Prefs { theme: egui::ThemePreference::System, lang: "system".into(), block_capture: true, lock_minutes: 5, lock_with_windows: true, clipboard_secs: 30, notify: Notices::Message, tray: false, wake: None, look: theme::Look::default(), text_size: theme::TEXT, corner: theme::CORNER }
     }
 }
 
@@ -539,10 +539,14 @@ impl eframe::App for App {
             u.toast(tr(if text.starts_with("ghosting-link:") { "Code copied" } else if text.starts_with("ghosting-join:") { "Link copied" } else { "ID copied" }).into());
             self.copied = Some((text, Instant::now()));
         }
-        if let Some(key) = u.open_key.take() {
-            if let Err(e) = platform::turn_lock_off(&self.path, key) {
-                u.toast(e);
+        match u.set_lock.take() {
+            Some(Some(key)) => {
+                if let Err(e) = platform::turn_lock_off(&self.path, key) {
+                    u.toast(e);
+                }
             }
+            Some(None) => platform::turn_lock_on(&self.path),
+            None => {}
         }
         if let Some(on) = out.set_hello {
             if on {
@@ -551,9 +555,6 @@ impl eframe::App for App {
             } else {
                 platform::forget_hello(&self.path);
             }
-        }
-        if out.lock_on {
-            platform::turn_lock_on(&self.path);
         }
         if self.prefs != before {
             self.prefs.apply(ui.ctx());
@@ -616,7 +617,7 @@ impl App {
                             theme::segmented(ui, &mut self.start.link, &[(false, tr("Create new account").into()), (true, tr("Link to existing account").into())]);
                         }
                         if !exists {
-                            let help = if self.start.link { tr("Set a password for this computer") } else { tr("Set a password to lock the app") };
+                            let help = tr("Choose a password. The app opens without it until you turn on the app lock in Settings.");
                             ui.label(RichText::new(help).small().color(p.muted));
                         }
                         ui.add_space(8.0);
@@ -747,6 +748,7 @@ impl App {
                 let data = self.start.backup.as_ref().map_or(&[][..], |b| &b.1);
                 match Client::restore(self.path.clone(), data, &self.start.phrase, &self.start.pass, device_name(), Self::notify(ui.ctx())) {
                     Ok(c) => {
+                        self.open_without_asking(&c);
                         self.u = Some(chat::Unlocked::new(c));
                         self.last_input = Instant::now();
                         self.start = Start::default();
@@ -762,6 +764,11 @@ impl App {
         if !self.start.err.is_empty() {
             ui.colored_label(p.error, &self.start.err);
         }
+    }
+
+    /// A profile that is new here opens by itself until the app lock is turned on. If that can't be set up, its password opens it.
+    fn open_without_asking(&self, c: &Client) {
+        let _ = platform::turn_lock_off(&self.path, c.data_key());
     }
 
     fn try_start(&mut self, ctx: &egui::Context, exists: bool) {
@@ -784,6 +791,9 @@ impl App {
                 if c.wiped || !exists {
                     platform::forget(&self.path); // that key belonged to what was erased
                     self.prefs.wake = None;
+                }
+                if !exists {
+                    self.open_without_asking(&c);
                 }
                 self.u = Some(chat::Unlocked::new(c));
                 self.last_input = Instant::now();
@@ -853,5 +863,6 @@ mod tests {
         assert!(Prefs::parse(&p.text()) == p);
         let junk = Prefs::parse("lock_minutes=999999\nblock_capture=maybe\nlang=xx\nlook=?\ntext_size=900\n");
         assert!(junk == Prefs::default());
+        assert!(Prefs::parse("notify=name").notify == Notices::Name, "a choice made earlier stays");
     }
 }

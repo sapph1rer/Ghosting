@@ -145,9 +145,9 @@ object BiometricKey {
 }
 
 /**
- * App lock turned off: the storage key is encrypted with an AES key in Android Keystore that needs no
+ * App lock off, as it is until the user turns it on: the storage key is encrypted with an AES key in Android Keystore that needs no
  * check, so the app opens by itself. The profile stays encrypted and is useless on another device, but
- * whoever can use this phone can read it. Off until the user asks for it with their password.
+ * whoever can use this phone can read it.
  */
 object OpenKey {
     private const val ALIAS = "ghosting_open_key"

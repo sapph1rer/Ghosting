@@ -25,7 +25,6 @@
 "New line" to arrayOf("ขึ้นบรรทัดใหม่", "Новая строка", "Nueva línea")
 "Entering it on the lock screen erases this computer's data." to arrayOf("ใส่รหัสนี้ที่หน้าปลดล็อก ข้อมูลในเครื่องจะถูกลบ", "Ввод на экране блокировки сотрёт данные на этом компьютере.", "Al escribirla en la pantalla de bloqueo se borran los datos de este equipo.")
 "Deleted from this computer only. Groups you delete, you also leave." to arrayOf("ลบเฉพาะในเครื่องนี้ ถ้าเป็นกลุ่ม คุณจะออกจากกลุ่มด้วย", "Удалится только на этом компьютере. Из удалённых групп вы выйдете.", "Solo se elimina en este equipo. También sales de los grupos que elimines.")
-"Set a password for this computer" to arrayOf("ตั้งรหัสผ่านสำหรับเครื่องนี้", "Задайте пароль для этого компьютера", "Crea una contraseña para este equipo")
 "Click to view" to arrayOf("คลิกเพื่อดู", "Нажмите, чтобы посмотреть", "Haz clic para ver")
 "Paste an ID or an invite link" to arrayOf("วาง ID หรือลิงก์เชิญ", "Вставьте ID или ссылку", "Pega un ID o un enlace de invitación")
 "Encrypting…" to arrayOf("กำลังเข้ารหัส…", "Шифрование…", "Cifrando…")

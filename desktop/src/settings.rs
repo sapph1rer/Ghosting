@@ -49,7 +49,6 @@ pub struct SettingsForm {
 pub struct Out {
     pub lock: bool,
     pub set_hello: Option<bool>,
-    pub lock_on: bool,
 }
 
 fn on_off(on: bool) -> &'static str {
@@ -451,11 +450,7 @@ impl Unlocked {
                 theme::row(ui, (icon::LOCK_KEY, tile::RED), tr("Lock the app"), "", 56.0, |ui| {
                     let mut on = !hello.lock_off;
                     if theme::switch(ui, &mut on, tr("Lock the app")).changed() {
-                        if on {
-                            out.lock_on = true;
-                        } else {
-                            self.dialog = Dialog::LockOff { pass: String::new(), err: String::new() };
-                        }
+                        self.dialog = Dialog::Lock { on, pass: String::new(), err: String::new() };
                     }
                 });
             }

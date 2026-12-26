@@ -91,9 +91,7 @@ fun StartScreen(s: AppState, activity: FragmentActivity) {
             pass = ""
             confirm = ""
             r.onSuccess {
-                // A key left from an older profile would not open this one.
-                if (!s.exists) s.forgetKeys()
-                s.opened(it)
+                if (s.exists) s.opened(it) else s.openedNew(it)
             }.onFailure { error = it.message }
         }
     }
@@ -158,7 +156,7 @@ fun StartScreen(s: AppState, activity: FragmentActivity) {
             return@Column
         }
         if (!s.exists) Text(
-            tr(if (step == Step.LINK) "Set a password for this phone" else "Set a password to lock the app"),
+            tr("Choose a password. The app opens without it until you turn on the app lock in Settings."),
             textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedTextField(
@@ -232,7 +230,7 @@ fun LinkWaitScreen(s: AppState) {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             Text(tr(if (s.online) "Waiting for the main device…" else "Connecting to the server…"), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        TextButton({ s.lock() }) { Text(tr("Lock")) }
+        if (!s.lockOff) TextButton({ s.lock() }) { Text(tr("Lock")) }
     }
     Toast(s)
 }

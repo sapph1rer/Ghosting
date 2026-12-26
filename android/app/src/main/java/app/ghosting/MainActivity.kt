@@ -162,6 +162,12 @@ class AppState(ctx: Context) {
     fun turnLockOn() { OpenKey.clear(app); lockOff = false }
     /** The keys kept on this phone belong to a profile or a password that is gone. */
     fun forgetKeys() { BiometricKey.clear(app); turnLockOn() }
+    /** A profile that is new on this phone opens by itself until the app lock is turned on. If that can't be set up, its password opens it. */
+    fun openedNew(g: Ghost) {
+        forgetKeys() // a key left from an older profile would not open this one
+        runCatching { turnLockOff(g.dataKey()) }
+        opened(g)
+    }
     fun autoLock() {
         if (calls.on) calls.owed = true // when it is over
         else if (!lockOff) lock()

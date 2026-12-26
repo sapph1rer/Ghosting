@@ -64,7 +64,7 @@ pub enum Dialog {
     Voters { question: String, options: Vec<(String, Vec<String>)> },
     Theme { chat: String, look: theme::Look },
     LinkDevice { history: bool },
-    LockOff { pass: String, err: String },
+    Lock { on: bool, pass: String, err: String },
     /// Whose keys, and what was pasted to compare them with.
     Safety(String, String),
     Backup { messages: bool },
@@ -133,8 +133,8 @@ pub struct Unlocked {
     pub update: crate::update::Updates,
     /// Set to put text on the clipboard; the app does it and clears it later.
     pub copy: Option<String>,
-    /// The lock was just turned off: the key to keep for opening without asking.
-    pub open_key: Option<[u8; 32]>,
+    /// The app lock was just turned on (None) or off (the key to keep for opening without asking).
+    pub set_lock: Option<Option<[u8; 32]>>,
     message: Option<(String, Instant)>,
     info_open: bool,
     picker: Option<Tab>,
@@ -425,7 +425,7 @@ impl Unlocked {
             form,
             update: Default::default(),
             copy: None,
-            open_key: None,
+            set_lock: None,
             message: moved.map(|e| (engine_text(&e), Instant::now())),
             info_open: false,
             picker: None,
@@ -459,9 +459,9 @@ impl Unlocked {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, prefs: &mut Prefs, hello: HelloState) -> Out {
-        let mut out = Out { lock: false, set_hello: None, lock_on: false };
+        let mut out = Out { lock: false, set_hello: None };
         if self.c.core.me.is_none() {
-            out.lock = self.waiting_for_link(ui);
+            out.lock = self.waiting_for_link(ui, hello.lock_off);
             self.toast_ui(ui.ctx());
             return out;
         }
@@ -2623,10 +2623,12 @@ impl Unlocked {
                 });
                 close |= r.should_close();
             }
-            Dialog::LockOff { pass, err } => {
-                let r = theme::modal(ctx, "lock_off", 400.0, |ui| {
-                    ui.label(strong(tr("Turn off the app lock?"), 20.0));
-                    ui.add(egui::Label::new(tr("Anyone who can use this Windows account can read your chats.")).wrap());
+            // The password is asked for both ways: whoever turned the lock on without knowing it would be locked out for good.
+            Dialog::Lock { on, pass, err } => {
+                let r = theme::modal(ctx, "app_lock", 400.0, |ui| {
+                    ui.label(strong(tr(if *on { "Turn on the app lock?" } else { "Turn off the app lock?" }), 20.0));
+                    let what = if *on { "From then on, this password opens the app." } else { "Anyone who can use this Windows account can read your chats." };
+                    ui.add(egui::Label::new(tr(what)).wrap());
                     ui.add_space(8.0);
                     let field = theme::field(ui, pass, tr("Your password"), true, f32::INFINITY);
                     let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -2635,9 +2637,9 @@ impl Unlocked {
                     }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if theme::primary_button(ui, tr("Turn off"), 130.0).clicked() || enter {
+                        if theme::primary_button(ui, tr(if *on { "Turn on" } else { "Turn off" }), 130.0).clicked() || enter {
                             match self.c.open_key(pass) {
-                                Ok(k) => (self.open_key, close) = (Some(k), true),
+                                Ok(k) => (self.set_lock, close) = (Some((!*on).then_some(k)), true),
                                 Err(e) => *err = engine_text(&e),
                             }
                         }
@@ -2970,7 +2972,7 @@ impl Unlocked {
     }
 
     /// Returns true when the user asked to lock.
-    fn waiting_for_link(&mut self, ui: &mut egui::Ui) -> bool {
+    fn waiting_for_link(&mut self, ui: &mut egui::Ui, lock_off: bool) -> bool {
         let p = theme::of(ui);
         let code = self.c.core.link_code();
         let mut lock = false;
@@ -2990,7 +2992,7 @@ impl Unlocked {
                 let (c, t) = if self.c.online { (theme::GREEN, tr("Waiting for the main device…")) } else { (p.muted, tr("Connecting to the server…")) };
                 ui.label(RichText::new(t).color(c));
                 ui.add_space(20.0);
-                lock = theme::pill_button(ui, tr("Lock"), false).clicked();
+                lock = !lock_off && theme::pill_button(ui, tr("Lock"), false).clicked();
             });
         });
         lock

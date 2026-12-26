@@ -34,7 +34,7 @@ object Notes {
 
     fun allowed(ctx: Context) = manager(ctx).areNotificationsEnabled()
 
-    fun reveal(ctx: Context) = settings(ctx).getString("notify_reveal", null)?.let { v -> Reveal.entries.find { it.name == v } } ?: Reveal.NAME
+    fun reveal(ctx: Context) = settings(ctx).getString("notify_reveal", null)?.let { v -> Reveal.entries.find { it.name == v } } ?: Reveal.MESSAGE
 
     /** `chats` empty: locked, so all we know is that something may be waiting. */
     fun show(ctx: Context, chats: List<ChatView> = emptyList(), photo: (ChatView) -> Bitmap? = { null }) {

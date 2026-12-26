@@ -199,6 +199,7 @@ fun RecoverDialog(s: AppState, activity: FragmentActivity, backup: ByteArray? = 
             }
             busy = false
             r.onSuccess {
+                if (backup != null) return@onSuccess s.openedNew(it)
                 s.forgetKeys() // the storage key changed
                 s.opened(it)
             }.onFailure { error = it.message }
