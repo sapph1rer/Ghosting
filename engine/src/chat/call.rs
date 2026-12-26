@@ -29,7 +29,8 @@ pub(super) enum Part {
     Failed,
     /// To my own devices: I took it, or refused it, here.
     Taken,
-    Camera { on: bool },
+    /// `screen`: it shows a screen, not a face. Older apps don't know that and show it like a camera.
+    Camera { on: bool, #[serde(default)] screen: bool },
     /// The connection broke. Whoever called makes the next one: number `n`, with a key of its own.
     Again { n: u32, sdp: String, key: String },
     /// The answer to it.
@@ -61,6 +62,8 @@ pub struct Call {
     pub step: Step,
     pub key: String,
     pub their_camera: bool,
+    /// What it shows is a screen.
+    pub their_screen: bool,
     /// What the other side said, for the app to hand to WebRTC once.
     pub theirs: Option<String>,
     /// Since when a call that was live is without a connection.
@@ -103,6 +106,7 @@ impl Core {
             step: Step::Calling(false),
             key: b64(random::<32>()),
             their_camera: false,
+            their_screen: false,
             theirs: None,
             lost: None,
             round: 0,
@@ -140,8 +144,9 @@ impl Core {
         }
     }
 
-    pub fn call_camera(&mut self, on: bool) {
-        self.tell_peer(Part::Camera { on });
+    /// `screen`: what they see from me now is a screen.
+    pub fn call_camera(&mut self, on: bool, screen: bool) {
+        self.tell_peer(Part::Camera { on, screen });
     }
 
     /// Hang up, or refuse.
@@ -217,7 +222,7 @@ impl Core {
                 }
                 None => {}
             }
-            self.call = Some(Call { id: id.clone(), peer: from.into(), out: false, video, step: Step::Ringing, key, their_camera: video, theirs: Some(sdp), lost: None, round: 0, again, since: now() });
+            self.call = Some(Call { id: id.clone(), peer: from.into(), out: false, video, step: Step::Ringing, key, their_camera: video, their_screen: false, theirs: Some(sdp), lost: None, round: 0, again, since: now() });
             return self.say(from, id, Part::Ringing);
         }
         let me = self.me().to_string();
@@ -239,7 +244,7 @@ impl Core {
                 self.renew();
             }
             Part::Busy if matches!(c.step, Step::Calling(_)) => self.close_call("Busy"),
-            Part::Camera { on } => c.their_camera = on,
+            Part::Camera { on, screen } => (c.their_camera, c.their_screen) = (on, on && screen),
             Part::Failed => self.close_call("The call didn't connect"),
             Part::End => {
                 let why = match c.step {

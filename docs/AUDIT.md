@@ -111,9 +111,14 @@ a hostile relay can withhold the post-quantum bundle and so force Olm for a firs
 - Opus runs at a constant bit rate, because packet sizes of a variable one can give away spoken words.
 - A call between two that drops is set up anew inside the same call (`Part::Again`/`Back`/`Lost`): only the caller offers, each time with a new
   random key and new WebRTC connection, over the same encrypted messages. After 60 s without a connection the call ends.
-- Groups, up to four people (`engine/src/chat/room.rs`): everyone has a connection of this kind with each of the others, each with a key of its own
+- Groups, up to eight people (`engine/src/chat/room.rs`): everyone has a connection of this kind with each of the others, each with a key of its own
   that only those two get. There is no key for the whole call, so none has to change when somebody leaves. "I'm in the call" goes to the
   group's members; offers only from people in the group, to someone who is in the call. Whoever is taken out of the group is cut off by each of the others.
+- A shared screen (`desktop/src/screen.rs`) takes the place of the camera's track on the same sender, so it goes through the same FrameCryptor
+  (tested in `rtc.rs`). `Part::Camera { screen }` only tells the other side how to show it. Capturing runs only between the user's choice in the
+  dialog and the end of sharing, of the camera's return or of the call; nothing is written to disk. Our own windows aren't offered. Notifications
+  are without names and content while it lasts. The small pictures in the dialog come from GDI and stay in memory until it closes.
+- The size of video packets isn't hidden: whoever watches the line can tell when much moves.
 - Calls are refused while Tor or a proxy is on, rather than going around it.
 
 ## 7. The relay

@@ -31,14 +31,14 @@
 | มือถือ | **Android เท่านั้น** | [Android, iPhone](https://signal.org/download/) | [Android, iPhone](https://telegram.org/faq) | [Android, iPhone](https://help.line.me/line/smartphone/sp?contentId=20001192&lang=en) |
 | คอม | **Windows เท่านั้น** | [Windows, Mac, Linux](https://signal.org/download/) | [Windows, Mac, Linux, เว็บ](https://telegram.org/faq) | [Windows, Mac](https://help.line.me/line/desktop/pc?lang=en&contentId=10002433) |
 | คนในกลุ่ม | 200 | [1,000](https://support.signal.org/hc/en-us/articles/360007319331-Group-chats) | [200,000](https://telegram.org/faq) | ไม่พบตัวเลขทางการ |
-| คนในสายโทรกลุ่ม | **4** | [75](https://support.signal.org/hc/en-us/articles/360052977792-Group-Calling-Voice-or-Video) | [200](https://telegram.org/faq) | ไม่พบตัวเลขทางการ |
+| คนในสายโทรกลุ่ม | **8** | [75](https://support.signal.org/hc/en-us/articles/360052977792-Group-Calling-Voice-or-Video) | [200](https://telegram.org/faq) | ไม่พบตัวเลขทางการ |
 
 ## ตรงไหนที่เราแพ้
 
 - **ยังไม่มีคนนอกมาตรวจ** โปรโตคอลของ Signal มีคนศึกษามาหลายปี เราใช้ไลบรารีที่ Signal เผยแพร่ แต่ตัวแอปรอบนอกเป็นของเราและยังใหม่
 - **คนใช้ยังน้อย** เพื่อนคุณน่าจะอยู่ในแอปอื่นแล้ว และต้องมาติดตั้งแอปนี้เพิ่ม
 - **ไม่มีบน iPhone, Mac และ Linux**
-- **โทรกลุ่มเล็ก** ไม่เกินสี่คน และโทรผ่าน Tor ไม่ได้
+- **โทรกลุ่มเล็ก** ไม่เกินแปดคน และโทรผ่าน Tor ไม่ได้
 - **ถ้าเครื่องหลักหายและไม่ได้สำรองไว้ บัญชีก็หายไปด้วย** Telegram คืนแชทให้จากคลาวด์ได้ ความสะดวกนั้นเองที่ทำให้เขาเปิดแชทได้
 - **ข้อความบน Android อาจมาช้า** เพราะเราไม่ใช้การแจ้งเตือนของ Google
 

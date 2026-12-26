@@ -21,7 +21,7 @@ mod keep;
 mod room;
 mod story;
 pub use call::{call_key, Call, Step};
-pub use room::{Going, Link, LinkStep, Room, MOST as MOST_IN_CALL};
+pub use room::{portion, Going, Link, LinkStep, Room, MOST as MOST_IN_CALL};
 pub use story::{paper, MAX_STORY_TEXT, PAPERS, STORIES};
 pub use extra::{can_pin, contact_in, Hit, Profile, MAX_PHOTO};
 pub use keep::{AutoBackup, Load, Remind};
@@ -2731,9 +2731,14 @@ mod tests {
         assert!(b.call.is_none() && a.call.as_ref().is_some_and(|c| c.step == Step::Connecting && c.theirs.as_deref() == Some("answer")));
         a.call_live();
         b2.call_live();
-        b2.call_camera(true);
-        r.pump(&mut [&mut a, &mut b, &mut b2]);
-        assert!(a.call.as_ref().unwrap().their_camera);
+        for (on, screen) in [(true, false), (true, true), (false, false)] {
+            b2.call_camera(on, screen);
+            r.pump(&mut [&mut a, &mut b, &mut b2]);
+            let c = a.call.as_ref().unwrap();
+            assert_eq!((c.their_camera, c.their_screen), (on, screen));
+        }
+        // From an app that knows no screens.
+        assert!(matches!(serde_json::from_str(r#"{"Camera":{"on":true}}"#), Ok(call::Part::Camera { on: true, screen: false })));
         a.end_call();
         r.pump(&mut [&mut a, &mut b, &mut b2]);
         assert!(a.call.is_none() && b2.call.is_none());
@@ -2826,6 +2831,25 @@ mod tests {
         assert!(!a.revoked && a.devices().len() == 1);
     }
 
+    /// What the apps do: every offer and answer that is wanted. Then everyone hears everyone.
+    fn meet(r: &mut Relay, all: &mut [&mut Core]) {
+        for _ in 0..4 {
+            r.pump(all);
+            for x in all.iter_mut() {
+                let todo: Vec<(String, bool)> = x.room.iter().flat_map(|r| r.links.values()).filter(|l| if l.out { l.step == room::LinkStep::Offering } else { l.theirs.is_some() }).map(|l| (l.id.clone(), l.out)).collect();
+                for (l, out) in todo {
+                    x.room.as_mut().unwrap().links.values_mut().filter(|k| k.id == l && !out).for_each(|k| assert_eq!(k.theirs.take().unwrap(), "offer"));
+                    x.room_sdp(&l, if out { "offer" } else { "answer" }.into());
+                }
+            }
+            r.pump(all);
+            for x in all.iter_mut() {
+                let up: Vec<String> = x.room.iter().flat_map(|r| r.links.values()).filter(|l| l.step == room::LinkStep::Connecting && (!l.out || l.theirs.as_deref() == Some("answer"))).map(|l| l.id.clone()).collect();
+                up.iter().for_each(|l| x.room_live(l));
+            }
+        }
+    }
+
     #[test]
     fn a_group_call_connects_everyone_with_everyone() {
         use room::LinkStep;
@@ -2848,24 +2872,6 @@ mod tests {
         }
         r.pump(&mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
 
-        // What the apps do: every offer and answer that is wanted. Then everyone hears everyone.
-        fn meet(r: &mut Relay, all: &mut [&mut Core]) {
-            for _ in 0..4 {
-                r.pump(all);
-                for x in all.iter_mut() {
-                    let todo: Vec<(String, bool)> = x.room.iter().flat_map(|r| r.links.values()).filter(|l| if l.out { l.step == LinkStep::Offering } else { l.theirs.is_some() }).map(|l| (l.id.clone(), l.out)).collect();
-                    for (l, out) in todo {
-                        x.room.as_mut().unwrap().links.values_mut().filter(|k| k.id == l && !out).for_each(|k| assert_eq!(k.theirs.take().unwrap(), "offer"));
-                        x.room_sdp(&l, if out { "offer" } else { "answer" }.into());
-                    }
-                }
-                r.pump(all);
-                for x in all.iter_mut() {
-                    let up: Vec<String> = x.room.iter().flat_map(|r| r.links.values()).filter(|l| l.step == LinkStep::Connecting && (!l.out || l.theirs.as_deref() == Some("answer"))).map(|l| l.id.clone()).collect();
-                    up.iter().for_each(|l| x.room_live(l));
-                }
-            }
-        }
         let live = |x: &Core| x.room.iter().flat_map(|r| &r.links).filter(|(_, l)| l.step == LinkStep::Live).map(|(a, _)| a.clone()).collect::<Vec<_>>();
         let key = |x: &Core, who: &str| x.room.as_ref().unwrap().links[who].key.clone();
 
@@ -2879,21 +2885,20 @@ mod tests {
         assert_eq!((live(&a).len(), live(&b).len(), live(&c).len()), (2, 2, 2));
         assert!(key(&a, &ids[1]) == key(&b, &ids[0]) && key(&a, &ids[1]) != key(&a, &ids[2]) && key(&b, &ids[2]) == key(&c, &ids[1]));
         assert!(c.room.as_ref().unwrap().links[&ids[0]].their_camera && !c.room.as_ref().unwrap().links[&ids[1]].their_camera);
-        b.room_camera(true);
+        b.room_camera(true, false);
         d.end_room();
         r.pump(&mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
         assert!(c.room.as_ref().unwrap().links[&ids[1]].their_camera && d.room.is_none() && d.room_in(&gid).unwrap().who.len() == 3);
 
-        // The fourth comes in later; there is no place for a fifth.
+        // The fourth comes in later. Whoever shows a screen says so, also to who has to connect again.
+        e.end_room();
         d.start_room(&gid, false).unwrap();
         meet(&mut r, &mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
-        assert!([&a, &b, &c, &d].iter().all(|x| live(x).len() == 3) && e.room.is_none(), "it doesn't ring on");
-        assert!(e.start_room(&gid, false).is_err());
-        // Not even if its app doesn't care; and nobody outside the group gets a word in.
-        let id = a.room.as_ref().unwrap().id.clone();
-        e.enter(&gid, id.clone(), false);
-        meet(&mut r, &mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
-        assert!(e.room.is_none() && e.notice.as_deref() == Some("The call is full") && live(&a).len() == 3);
+        assert!([&a, &b, &c, &d].iter().all(|x| live(x).len() == 3) && e.room.is_none());
+        let shows = |x: &Core, who: &str| { let l = &x.room.as_ref().unwrap().links[who]; (l.their_camera, l.their_screen) };
+        a.room_camera(true, true);
+        r.pump(&mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
+        assert!([&b, &c, &d].iter().all(|x| shows(x, &ids[0]) == (true, true)) && shows(&a, &ids[1]) == (true, false));
 
         // A connection that breaks is made again, once by one of the two.
         let (l, n) = (a.room.as_ref().unwrap().links[&ids[1]].id.clone(), b.room.as_ref().unwrap().links[&ids[0]].id.clone());
@@ -2901,6 +2906,7 @@ mod tests {
         b.room_failed(&n);
         meet(&mut r, &mut [&mut a, &mut b, &mut c, &mut d, &mut e]);
         assert!(live(&a).len() == 3 && live(&b).len() == 3 && a.room.as_ref().unwrap().links[&ids[1]].id != l);
+        assert_eq!(shows(&b, &ids[0]), (true, true));
 
         // Whoever goes is gone everywhere, and so is who is taken out of the group.
         b.end_room();
@@ -2936,6 +2942,57 @@ mod tests {
         b.end_room();
         r.pump(&mut [&mut a, &mut b, &mut d]);
         assert!(d.room.is_none() && matches!(last(&d), Some(MsgBody::System(t)) if t == "Missed call"));
+    }
+
+    #[test]
+    fn eight_can_talk_and_the_ninth_is_told_that_it_is_full() {
+        let mut r = Relay::default();
+        let mut all: Vec<Core> = (0..=MOST_IN_CALL).map(|i| person(&format!("p{i}"))).collect();
+        online(&mut r, &mut all.iter_mut().collect::<Vec<_>>());
+        let ids: Vec<String> = all.iter().map(acct).collect();
+        for id in &ids[1..] {
+            all[0].add_contact(id, "x").unwrap();
+        }
+        let gid = all[0].create_group("g".into(), ids[1..].to_vec());
+        r.pump(&mut all.iter_mut().collect::<Vec<_>>());
+        all.iter_mut().skip(1).for_each(|x| x.accept_chat(&gid));
+        all[0].start_room(&gid, false).unwrap();
+        // Two by two, at the same moment; then the last one alone.
+        for i in 1..MOST_IN_CALL {
+            all[i].start_room(&gid, false).unwrap();
+            if i % 2 == 0 || i == MOST_IN_CALL - 1 {
+                meet(&mut r, &mut all.iter_mut().collect::<Vec<_>>());
+            }
+        }
+        let live = |x: &Core| x.room.iter().flat_map(|r| r.links.values()).filter(|l| l.step == room::LinkStep::Live).count();
+        assert_eq!(all.iter().map(live).collect::<Vec<_>>(), [7, 7, 7, 7, 7, 7, 7, 7, 0]);
+        let mut keys: Vec<String> = all.iter().filter_map(|x| x.room.as_ref()).flat_map(|r| r.links.values().map(|l| l.key.clone())).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), 8 * 7 / 2, "a key for every two");
+        // It doesn't ring on, and there is no way in. Not even for an app that doesn't care.
+        assert!(all[8].room.is_none() && all[8].start_room(&gid, false).is_err());
+        let id = all[0].room.as_ref().unwrap().id.clone();
+        all[8].enter(&gid, id, false);
+        meet(&mut r, &mut all.iter_mut().collect::<Vec<_>>());
+        assert!(all[8].room.is_none() && all[8].notice.as_deref() == Some("The call is full") && live(&all[0]) == 7);
+        // A place gets free.
+        all[3].end_room();
+        r.pump(&mut all.iter_mut().collect::<Vec<_>>());
+        all[8].start_room(&gid, false).unwrap();
+        meet(&mut r, &mut all.iter_mut().collect::<Vec<_>>());
+        assert!(live(&all[8]) == 7 && live(&all[0]) == 7);
+    }
+
+    #[test]
+    fn everyone_together_gets_what_one_connection_can_send() {
+        for screen in [false, true] {
+            for n in 0..MOST_IN_CALL {
+                let ((bits, side, rate), next) = (portion(n, screen), portion(n + 1, screen));
+                assert!(bits as usize * n <= 4_000_000 && bits >= 250_000 && side >= 320 && rate >= 8);
+                assert!(next.0 <= bits && next.1 <= side);
+            }
+        }
     }
 
     #[test]

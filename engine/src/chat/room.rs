@@ -3,8 +3,23 @@
 //! that still works, and there is no key for all that would have to be changed.
 use super::*;
 
-/// Me included. Everyone sends to everyone else, so each one more costs all of them.
-pub const MOST: usize = 4;
+/// Me included. Everyone sends to everyone else, so each one more costs all of them. Apps before 0.9 are full at four.
+pub const MOST: usize = 8;
+
+/// What goes to each of `others` people: bits per second, the longest side of the picture, and pictures per second.
+/// Together about as much as a home connection can send, however many they are.
+pub fn portion(others: usize, screen: bool) -> (u32, u32, u32) {
+    let n = others.max(1) as u32;
+    match (screen, n) {
+        (true, 1) => (2_000_000, 1920, 15), // our server lets no more through
+        (true, 2..=3) => (4_000_000 / n, 1600, 15),
+        (true, _) => (4_000_000 / n, 1280, 8),
+        (false, 1..=3) => (600_000, 640, 24),
+        (false, 4..=5) => (1_800_000 / n, 480, 20),
+        (false, _) => (1_800_000 / n, 320, 15),
+    }
+}
+
 /// Ringing; and waiting for somebody while alone in the call.
 const RING: u64 = 45;
 const CONNECT: u64 = 30;
@@ -22,9 +37,9 @@ pub(super) enum Part {
     Here { seat: String, video: bool, camera: bool, live: bool },
     Full,
     /// For `to`, a seat. `key`: 32 random bytes (base64) for the two of us.
-    Offer { link: String, seat: String, to: String, sdp: String, key: String, camera: bool },
-    Answer { link: String, sdp: String, camera: bool },
-    Camera { seat: String, on: bool },
+    Offer { link: String, seat: String, to: String, sdp: String, key: String, camera: bool, #[serde(default)] screen: bool },
+    Answer { link: String, sdp: String, camera: bool, #[serde(default)] screen: bool },
+    Camera { seat: String, on: bool, #[serde(default)] screen: bool },
     /// `others`: who is still in it.
     Left { seat: String, others: Vec<String> },
     /// To my own devices: I refused it here.
@@ -62,6 +77,8 @@ pub struct Link {
     pub key: String,
     pub step: LinkStep,
     pub their_camera: bool,
+    /// What it shows is a screen.
+    pub their_screen: bool,
     /// What the other side said, for the app to hand to WebRTC once.
     pub theirs: Option<String>,
     since: u64,
@@ -81,15 +98,16 @@ pub struct Room {
     /// Since when I hear someone.
     pub live: Option<u64>,
     seat: String,
-    camera: bool,
+    /// What the others see from me: whether anything, and whether a screen.
+    camera: (bool, bool),
     since: u64,
 }
 
-fn new_link(out: bool, id: String, seat: String, key: String, camera: bool, tries: u8) -> Link {
-    Link { id, seat, out, key, step: if out { LinkStep::Offering } else { LinkStep::Connecting }, their_camera: camera, theirs: None, since: now(), tries }
+fn new_link(out: bool, id: String, seat: String, key: String, (camera, screen): (bool, bool), tries: u8) -> Link {
+    Link { id, seat, out, key, step: if out { LinkStep::Offering } else { LinkStep::Connecting }, their_camera: camera, their_screen: camera && screen, theirs: None, since: now(), tries }
 }
 
-fn offer_to(seat: String, camera: bool, tries: u8) -> Link {
+fn offer_to(seat: String, camera: (bool, bool), tries: u8) -> Link {
     new_link(true, b64(random::<16>()), seat, b64(random::<32>()), camera, tries)
 }
 
@@ -139,13 +157,13 @@ impl Core {
     pub(super) fn enter(&mut self, chat: &str, id: String, camera: bool) {
         let (me, seat) = (self.me().to_string(), b64(random::<16>()));
         self.know(chat, &id, camera, &me, &seat, now());
-        self.room = Some(Room { id, chat: chat.into(), from: me, video: camera, ringing: false, links: BTreeMap::new(), live: None, seat, camera, since: now() });
+        self.room = Some(Room { id, chat: chat.into(), from: me, video: camera, ringing: false, links: BTreeMap::new(), live: None, seat, camera: (camera, false), since: now() });
         self.here(None);
     }
 
     fn here(&mut self, only: Option<&str>) {
         let Some(r) = &self.room else { return };
-        let part = Part::Here { seat: r.seat.clone(), video: r.video, camera: r.camera, live: r.links.values().any(|l| l.step == LinkStep::Live) };
+        let part = Part::Here { seat: r.seat.clone(), video: r.video, camera: r.camera.0, live: r.links.values().any(|l| l.step == LinkStep::Live) };
         // Only the first one makes sleeping phones ring.
         let first = self.room_in(&r.chat).is_some_and(|k| k.who.len() == 1);
         match only {
@@ -233,7 +251,7 @@ impl Core {
                     if old || self.v2.proxy.is_some() || self.call.is_some() || self.room.is_some() {
                         return self.log_call(&group, from, "Missed call");
                     }
-                    self.room = Some(Room { id, chat: group, from: from.into(), video, ringing: true, links: BTreeMap::new(), live: None, seat: String::new(), camera: false, since: now() });
+                    self.room = Some(Room { id, chat: group, from: from.into(), video, ringing: true, links: BTreeMap::new(), live: None, seat: String::new(), camera: (false, false), since: now() });
                 }
             }
             Part::Left { seat, others } => {
@@ -274,7 +292,7 @@ impl Core {
     fn on_link(&mut self, from: &str, id: &str, part: Part) {
         let Some(r) = self.room.as_mut().filter(|r| !r.ringing && r.id == id) else { return };
         match part {
-            Part::Offer { link: n, seat, to, sdp, key, camera } => {
+            Part::Offer { link: n, seat, to, sdp, key, camera, screen } => {
                 let sound = n.len() <= MAX_ID && seat.len() <= MAX_ID && sdp.len() <= MAX_SDP && b64d(&key).is_ok_and(|k| k.len() == 32);
                 if !sound || to != r.seat {
                     return;
@@ -288,18 +306,18 @@ impl Core {
                     return self.tell_room(&[from.to_string()], true, Part::Full);
                 }
                 let tries = had.filter(|l| l.seat == seat).map_or(0, |l| l.tries);
-                r.links.insert(from.into(), Link { theirs: Some(sdp), ..new_link(false, n, seat.clone(), key, camera, tries) });
+                r.links.insert(from.into(), Link { theirs: Some(sdp), ..new_link(false, n, seat.clone(), key, (camera, screen), tries) });
                 let (chat, video) = (r.chat.clone(), r.video);
                 self.know(&chat, id, video, from, &seat, now());
             }
-            Part::Answer { link: n, sdp, camera } if sdp.len() <= MAX_SDP => {
+            Part::Answer { link: n, sdp, camera, screen } if sdp.len() <= MAX_SDP => {
                 if let Some(l) = r.links.get_mut(from).filter(|l| l.out && l.id == n && l.step == LinkStep::Calling) {
-                    (l.step, l.since, l.theirs, l.their_camera) = (LinkStep::Connecting, now(), Some(sdp), camera);
+                    (l.step, l.since, l.theirs, l.their_camera, l.their_screen) = (LinkStep::Connecting, now(), Some(sdp), camera, camera && screen);
                 }
             }
-            Part::Camera { seat, on } => {
+            Part::Camera { seat, on, screen } => {
                 if let Some(l) = r.links.get_mut(from).filter(|l| l.seat == seat) {
-                    l.their_camera = on;
+                    (l.their_camera, l.their_screen) = (on, on && screen);
                 }
             }
             // Too many came at once. Not once I'm talking to someone.
@@ -321,7 +339,7 @@ impl Core {
         if r.links.len() + 1 >= MOST {
             return self.tell_room(&[who.to_string()], true, Part::Full);
         }
-        r.links.insert(who.into(), offer_to(seat, camera, 0));
+        r.links.insert(who.into(), offer_to(seat, (camera, false), 0));
     }
 
     /// I went into this call on another device: it goes on there.
@@ -340,7 +358,7 @@ impl Core {
         }
         let talking = r.links.values().any(|l| l.step == LinkStep::Live);
         if !talking && (live || id < r.id.as_str()) {
-            let (chat, camera, seat, was, me) = (r.chat.clone(), r.camera, r.seat.clone(), r.id.clone(), self.me().to_string());
+            let (chat, camera, seat, was, me) = (r.chat.clone(), r.camera.0, r.seat.clone(), r.id.clone(), self.me().to_string());
             if id > was.as_str() {
                 // The others would stay with the old one.
                 self.tell_group(true, Part::Left { seat: seat.clone(), others: vec![] });
@@ -364,14 +382,14 @@ impl Core {
     /// WebRTC has my half ready.
     pub fn room_sdp(&mut self, link: &str, sdp: String) {
         let Some(r) = &self.room else { return };
-        let (seat, camera) = (r.seat.clone(), r.camera);
+        let (seat, (camera, screen)) = (r.seat.clone(), r.camera);
         let Some((who, l)) = self.link_mut(link) else { return };
         let (who, n) = (who.clone(), l.id.clone());
         let part = if l.out {
             (l.step, l.since) = (LinkStep::Calling, now());
-            Part::Offer { link: n, seat, to: l.seat.clone(), sdp, key: l.key.clone(), camera }
+            Part::Offer { link: n, seat, to: l.seat.clone(), sdp, key: l.key.clone(), camera, screen }
         } else {
-            Part::Answer { link: n, sdp, camera }
+            Part::Answer { link: n, sdp, camera, screen }
         };
         self.tell_room(&[who], true, part);
     }
@@ -393,10 +411,10 @@ impl Core {
         let Some(l) = r.links.remove(&who) else { return };
         if l.tries + 1 < TRIES {
             if r.seat < l.seat {
-                r.links.insert(who, offer_to(l.seat, l.their_camera, l.tries + 1));
+                r.links.insert(who, offer_to(l.seat, (l.their_camera, l.their_screen), l.tries + 1));
             } else {
                 // Theirs to make; `sweep` gives up on it.
-                r.links.insert(who, Link { step: LinkStep::Connecting, ..new_link(false, b64(random::<16>()), l.seat, l.key, l.their_camera, l.tries + 1) });
+                r.links.insert(who, Link { step: LinkStep::Connecting, ..new_link(false, b64(random::<16>()), l.seat, l.key, (l.their_camera, l.their_screen), l.tries + 1) });
             }
             return;
         }
@@ -404,11 +422,12 @@ impl Core {
         self.forget(&chat, &id, &who, &l.seat);
     }
 
-    pub fn room_camera(&mut self, on: bool) {
+    /// `screen`: what they see from me now is a screen.
+    pub fn room_camera(&mut self, on: bool, screen: bool) {
         let Some(r) = &mut self.room else { return };
-        r.camera = on;
+        r.camera = (on, on && screen);
         let (seat, to) = (r.seat.clone(), r.links.keys().cloned().collect::<Vec<_>>());
-        self.tell_room(&to, true, Part::Camera { seat, on });
+        self.tell_room(&to, true, Part::Camera { seat, on, screen });
     }
 
     /// Go, or refuse to come.

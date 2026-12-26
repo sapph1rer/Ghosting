@@ -1,22 +1,26 @@
 //! A call in a group: a connection with each of the others, and everyone side by side.
 use super::ring::{answer_ui, big_face, dock_top, dock_ui, knob, my_film, paint, pill_ui, DOCK, GLASS, GREEN, NIGHT};
 use super::*;
-use crate::rtc::{Rtc, Studio, AMONG};
+use crate::rtc::{Rtc, Studio};
 use crate::sound::Tone;
-use engine::chat::{LinkStep, Room};
+use engine::chat::{portion, LinkStep, Room};
 
 pub(super) struct Table {
     chat: String,
     /// By connection. Before the microphone, so they end first.
     links: HashMap<String, Rtc>,
-    studio: Option<Studio>,
-    camera: Option<Camera>,
+    pub(super) studio: Option<Studio>,
+    pub(super) camera: Option<Camera>,
+    /// When a picture from it was last sent.
+    sent: Instant,
+    /// What the others were last told about my picture: whether there is one, and whether it is a screen.
+    pub(super) told: (bool, bool),
     pub(super) muted: bool,
     pub(super) small: bool,
     tone: Option<Tone>,
     /// By account.
     films: HashMap<String, egui::TextureHandle>,
-    mine: Option<egui::TextureHandle>,
+    pub(super) mine: Option<egui::TextureHandle>,
 }
 
 impl Table {
@@ -27,9 +31,9 @@ impl Table {
         }
     }
 
-    /// The picture of one of the others.
-    pub(super) fn a_film(&self) -> Option<egui::TextureHandle> {
-        self.films.iter().min_by_key(|(who, _)| *who).map(|(_, t)| t.clone())
+    /// The picture of one of the others; a screen first.
+    pub(super) fn a_film(&self, r: &Room) -> Option<egui::TextureHandle> {
+        self.films.iter().min_by_key(|(who, _)| (r.links.get(*who).is_none_or(|l| !l.their_screen), *who)).map(|(_, t)| t.clone())
     }
 
     /// The loudest of the others right now.
@@ -37,9 +41,6 @@ impl Table {
         self.links.values().map(Rtc::loud).fold(0.0, f32::max)
     }
 }
-
-/// Wider than this isn't worth sending to several people at once.
-const WIDE: u32 = 640;
 
 pub(super) fn state_text(r: &Room) -> String {
     match r.live {
@@ -74,6 +75,26 @@ fn grid(area: Rect, n: usize) -> Vec<Rect> {
     }).collect()
 }
 
+/// The same with somebody's screen as large as possible, and everyone else beside it, or below in a narrow window.
+/// Returns that place first.
+fn stage(area: Rect, others: usize) -> (Rect, Vec<Rect>) {
+    const GAP: f32 = 12.0;
+    let wide = area.width() > area.height() * 1.25;
+    let room = if wide { area.height() } else { area.width() };
+    let cell = ((room - GAP * (others - 1) as f32) / others as f32).min(if wide { 150.0 } else { 120.0 });
+    let deep = if wide { (area.width() * 0.2).clamp(120.0, 210.0) } else { (area.height() * 0.2).clamp(80.0, 130.0) };
+    let long = cell * others as f32 + GAP * (others - 1) as f32;
+    if wide {
+        let big = Rect::from_min_max(area.min, egui::pos2(area.right() - deep - GAP, area.bottom()));
+        let y = area.center().y - long / 2.0;
+        (big, (0..others).map(|i| Rect::from_min_size(egui::pos2(area.right() - deep, y + i as f32 * (cell + GAP)), vec2(deep, cell))).collect())
+    } else {
+        let big = Rect::from_min_max(area.min, egui::pos2(area.right(), area.bottom() - deep - GAP));
+        let x = area.center().x - long / 2.0;
+        (big, (0..others).map(|i| Rect::from_min_size(egui::pos2(x + i as f32 * (cell + GAP), area.bottom() - deep), vec2(cell, deep))).collect())
+    }
+}
+
 /// The middle of a picture, in the shape of `at`.
 pub(super) fn middle(size: Vec2, at: Rect) -> Rect {
     let (a, b) = (size.x / size.y, at.width() / at.height());
@@ -98,7 +119,7 @@ impl Unlocked {
         };
         let mut new = None;
         if self.table.as_ref().is_none_or(|t| t.chat != r.chat) {
-            self.table = Some(Table { chat: r.chat.clone(), links: HashMap::new(), studio: None, camera: None, muted: false, small: false, tone: None, films: HashMap::new(), mine: None });
+            self.table = Some(Table { chat: r.chat.clone(), links: HashMap::new(), studio: None, camera: None, sent: Instant::now(), told: (r.video, false), muted: false, small: false, tone: None, films: HashMap::new(), mine: None });
             new = r.ringing.then(|| r.chat.clone());
         }
         let table = self.table.as_mut()?;
@@ -128,13 +149,16 @@ impl Unlocked {
         while let Some(s) = self.c.room_setup() {
             let (turn, studio) = (s.setup.turn, table.studio.as_ref().expect("open"));
             let server = libwebrtc::peer_connection_factory::IceServer { urls: turn.urls, username: turn.user, password: turn.pass };
-            match Rtc::new(studio, Some(server), &s.setup.key, s.setup.offer, AMONG) {
+            match Rtc::new(studio, Some(server), &s.setup.key, s.setup.offer, portion(r.links.len(), false).0) {
                 Ok(rtc) => drop(table.links.insert(s.link, rtc)),
                 Err(_) => self.c.core.room_failed(&s.link),
             }
         }
+        let screen = self.share.is_some();
+        let (bits, ..) = portion(r.links.len(), screen);
         for (who, l) in &r.links {
-            let Some(rtc) = table.links.get(&l.id) else { continue };
+            let Some(rtc) = table.links.get_mut(&l.id) else { continue };
+            rtc.send(table.studio.as_ref().expect("open"), screen, bits);
             let (sdp, up, failed, frame) = {
                 let mut s = rtc.state.lock().unwrap();
                 (s.sdp.take(), s.up, s.failed, s.frame.take())
@@ -164,33 +188,32 @@ impl Unlocked {
                 (s.frame.take(), s.error)
             };
             if let Some(mut f) = frame {
-                if f.width() > WIDE {
-                    f = image::imageops::thumbnail(&f, WIDE, WIDE * f.height() / f.width());
+                let (_, side, rate) = portion(r.links.len(), false);
+                if f.width() > side {
+                    f = image::imageops::thumbnail(&f, side, side * f.height() / f.width());
                 }
-                if let Some(s) = &table.studio {
+                if let Some(s) = table.studio.as_ref().filter(|_| table.sent.elapsed().as_millis() as u32 + 8 > 1000 / rate) {
+                    table.sent = Instant::now();
                     s.show(f.width(), f.height(), f.as_raw());
                 }
                 paint(&mut table.mine, ctx, "my_film", egui::ColorImage::from_rgb([f.width() as usize, f.height() as usize], f.as_raw()));
             }
             if error {
-                self.room_camera(ctx, false);
+                self.camera_off();
                 self.toast(tr("No camera found, or another app is using it").into());
             }
         }
         None
     }
 
-    pub(super) fn room_camera(&mut self, ctx: &egui::Context, on: bool) {
-        let Some(t) = self.table.as_mut().filter(|t| t.camera.is_some() != on) else { return };
-        (t.camera, t.mine) = (on.then(|| Camera::open(ctx.clone())), None);
-        self.c.core.room_camera(on);
-    }
-
     pub(super) fn room_ui(&mut self, ctx: &egui::Context) {
         let (Some(r), Some(table)) = (self.c.core.room.clone(), &mut self.table) else { return };
         let (name, state) = (title(&self.c.core, &r.chat), state_text(&r));
         let whole = ctx.content_rect();
-        let (mut end, mut take, mut camera) = (false, None, false);
+        let (mut end, mut take, mut camera, mut screen) = (false, None, false, false);
+        let share = self.share.as_ref();
+        // What the others see from me.
+        let mine = share.map_or(table.mine.clone(), |s| s.film.clone());
         if !(table.small && !r.ringing) {
             egui::Area::new(egui::Id::unique("room")).order(egui::Order::Foreground).fixed_pos(whole.min).show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(whole.size(), Sense::click_and_drag()); // nothing below gets the clicks
@@ -206,23 +229,39 @@ impl Unlocked {
                 if r.links.is_empty() {
                     let state = if r.live.is_some() { tr("Waiting for others…") } else { &state };
                     big_face(ui, &mut self.pictures, &self.c.core, &r.chat, rect, (&name, state), true);
-                    if let Some(t) = &table.mine {
-                        my_film(ui, rect, t);
+                    if let Some(t) = &mine {
+                        my_film(ui, rect, t, share.is_some());
                     }
                     pill_ui(ui, rect, None);
                 } else {
                     let area = Rect::from_min_max(rect.min + vec2(20.0, 76.0), egui::pos2(rect.right() - 20.0, dock_top(rect) - 16.0));
                     let me = self.c.core.me.clone().unwrap_or_default();
-                    let people: Vec<(&String, Option<&engine::chat::Link>)> = r.links.iter().map(|(a, l)| (a, Some(l))).chain([(&me, None)]).collect();
-                    for ((who, l), at) in people.iter().zip(grid(area, people.len())) {
+                    let mut people: Vec<(&String, Option<&engine::chat::Link>)> = r.links.iter().map(|(a, l)| (a, Some(l))).chain([(&me, None)]).collect();
+                    // Whoever shows a screen comes first, and large.
+                    let on_stage = people.iter().position(|(_, l)| l.is_some_and(|l| l.their_screen));
+                    let places = match on_stage {
+                        Some(i) => {
+                            people[..=i].rotate_right(1);
+                            let (big, small) = stage(area, people.len() - 1);
+                            [vec![big], small].concat()
+                        }
+                        None => grid(area, people.len()),
+                    };
+                    for ((who, l), at) in people.iter().zip(places) {
                         // To its new place when someone comes or goes.
                         let [x, y, w, h] = [at.left(), at.top(), at.width(), at.height()].map(f32::round);
                         let to = |n: usize, v: f32| theme::glide(ctx, egui::Id::unique(("tile", *who, n)), v, 0.25);
                         let at = Rect::from_min_size(egui::pos2(to(0, x), to(1, y)), vec2(to(2, w), to(3, h)));
                         let g = ui.painter().with_clip_rect(rect);
                         g.rect_filled(at, 22, DOCK);
-                        let film = if l.is_some() { table.films.get(*who) } else { table.mine.as_ref() };
-                        if let Some(t) = film {
+                        let film = if l.is_some() { table.films.get(*who) } else { mine.as_ref() };
+                        let whole = l.map_or(share.is_some(), |l| l.their_screen);
+                        if let Some(t) = film.filter(|_| whole) {
+                            // Nothing of a screen is cut off.
+                            let size = t.resolution_vec2();
+                            let size = size * (at.width() / size.x).min(at.height() / size.y);
+                            egui::Image::new(t).corner_radius(14).paint_at(ui, Rect::from_center_size(at.center(), size));
+                        } else if let Some(t) = film {
                             let mut uv = middle(t.resolution_vec2(), at);
                             if l.is_none() {
                                 (uv.min.x, uv.max.x) = (uv.max.x, uv.min.x);
@@ -248,7 +287,7 @@ impl Unlocked {
                     pill_ui(ui, rect, Some((&name, &state)));
                 }
                 let (mute, stop);
-                [mute, camera, stop] = dock_ui(ui, rect, table.muted, table.camera.is_some());
+                [mute, camera, screen, stop] = dock_ui(ui, rect, table.muted, table.camera.is_some(), share.is_some());
                 end = stop;
                 if mute {
                     table.mute(!table.muted);
@@ -260,8 +299,12 @@ impl Unlocked {
         let on = table.camera.is_some();
         if let Some(video) = take {
             self.c.core.take_room(video);
+        } else if camera && on {
+            self.camera_off();
         } else if camera {
-            self.room_camera(ctx, !on);
+            self.camera_on(ctx);
+        } else if screen {
+            self.share_button(ctx);
         } else if end {
             self.c.core.end_room();
         }
@@ -302,9 +345,15 @@ mod tests {
     fn everyone_gets_a_place_of_the_same_size() {
         for area in [vec2(1000.0, 560.0), vec2(420.0, 700.0)] {
             let area = Rect::from_min_size(egui::pos2(20.0, 76.0), area);
-            for n in 1..=4 {
+            for n in 1..=engine::chat::MOST_IN_CALL {
                 let v = grid(area, n);
-                assert!(v.len() == n && v.iter().all(|r| area.expand(0.5).contains_rect(*r) && (r.size() - v[0].size()).length() < 0.5 && r.width() > 180.0));
+                assert!(v.len() == n && v.iter().all(|r| area.expand(0.5).contains_rect(*r) && (r.size() - v[0].size()).length() < 0.5 && r.width() > 150.0));
+                if n > 1 {
+                    let (big, small) = stage(area, n - 1);
+                    assert!(small.len() == n - 1 && small.iter().chain([&big]).all(|r| area.expand(0.5).contains_rect(*r) && r.width() >= 40.0 && r.height() >= 40.0));
+                    assert!(small.iter().all(|r| !r.intersects(big)) && big.area() > area.area() * 0.6, "{n} {big:?}");
+                    assert!((1..small.len()).all(|i| !small[i].shrink(1.0).intersects(small[i - 1])));
+                }
                 assert!((0..n).all(|i| (0..i).all(|j| !v[i].shrink(1.0).intersects(v[j]))));
             }
         }

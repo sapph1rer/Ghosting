@@ -6,6 +6,7 @@ mod i18n;
 mod keep;
 mod media;
 mod platform;
+mod screen;
 mod settings;
 mod rtc;
 mod sound;
@@ -175,6 +176,7 @@ fn main() -> eframe::Result {
         }),
     );
     platform::clear_notifications(); // they may name who wrote
+    draw::done();
     end
 }
 
@@ -479,9 +481,12 @@ impl eframe::App for App {
             }
         }
         let focused = !self.away && ctx.input(|i| i.viewport().focused == Some(true));
+        u.tend_share(ctx);
+        // The others in the call would read along.
+        let notices = if u.sharing() && self.prefs.notify != Notices::Off { Notices::Hidden } else { self.prefs.notify };
         if let Some(who) = u.tend_call(ctx).or(u.tend_room(ctx)) {
-            if !focused && self.prefs.notify != Notices::Off {
-                let name = if self.prefs.notify == Notices::Hidden { "Ghosting".into() } else { chat::title(&u.c.core, &who) };
+            if !focused && notices != Notices::Off {
+                let name = if notices == Notices::Hidden { "Ghosting".into() } else { chat::title(&u.c.core, &who) };
                 let call = self.call.clone();
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
                 let _ = platform::notify(&name, tr("Incoming call"), None, move || call(tray::Call::Show(None)));
@@ -496,7 +501,7 @@ impl eframe::App for App {
                 continue;
             }
             let (who, new) = (chat::title(&u.c.core, &id), tr("New message").to_string());
-            let (title, body) = match self.prefs.notify {
+            let (title, body) = match notices {
                 Notices::Off => continue,
                 Notices::Hidden => ("Ghosting".into(), new),
                 Notices::Name => (who, new),
@@ -505,7 +510,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
             // Someone I haven't accepted doesn't get to put a picture on the screen either.
             let core = &u.c.core;
-            let named = matches!(self.prefs.notify, Notices::Name | Notices::Message);
+            let named = matches!(notices, Notices::Name | Notices::Message);
             let face = named.then(|| media::toast_face(&title, theme::face_color(&title), core.photo(&id).filter(|_| core.chats[&id].accepted).as_deref())).flatten();
             let call = self.call.clone();
             if let Err(e) = platform::notify(&title, &body, face, move || call(tray::Call::Show(Some(id.clone())))) {
@@ -513,10 +518,10 @@ impl eframe::App for App {
             }
         }
         for (title, body) in u.ticket_news() {
-            if self.prefs.notify == Notices::Off || focused && u.settings_open {
+            if notices == Notices::Off || focused && u.settings_open {
                 continue;
             }
-            let (call, shown) = (self.call.clone(), self.prefs.notify == Notices::Message);
+            let (call, shown) = (self.call.clone(), notices == Notices::Message);
             let _ = platform::notify(&title, if shown { &body } else { tr("New message") }, None, move || call(tray::Call::Show(None)));
         }
         let title = if unread == 0 { "Ghosting".to_string() } else { format!("({unread}) Ghosting") };
@@ -884,6 +889,7 @@ mod tests {
         };
         pump(&mut all, &|c| c.iter().all(|c| c.online));
         let ids: Vec<String> = all.iter().map(|c| c.core.me.clone().unwrap()).collect();
+        std::fs::write(dir.join("ids.txt"), ids.join("\n")).unwrap();
         for i in 1..5 {
             all[0].core.add_contact(&ids[i], "").unwrap();
             all[0].core.send_text(&ids[i], "Hello!".into());

@@ -2,6 +2,7 @@
 
 mod ring;
 mod room;
+mod share;
 mod story;
 
 use crate::editor::Shot;
@@ -125,6 +126,9 @@ pub struct Unlocked {
     ring: Option<ring::Ring>,
     /// The same for a call in a group.
     table: Option<room::Table>,
+    /// My screen, shown in the call; and the dialog that asks what of it.
+    share: Option<share::Shown>,
+    pick: Option<share::Picker>,
     /// First message that was new when this chat was opened.
     first_new: Option<String>,
     search: String,
@@ -429,6 +433,8 @@ impl Unlocked {
             story: None,
             ring: None,
             table: None,
+            share: None,
+            pick: None,
             first_new: None,
             search: String::new(),
             dialog: Dialog::None,
@@ -507,6 +513,7 @@ impl Unlocked {
         self.story_ui(ui.ctx());
         self.call_ui(ui.ctx());
         self.room_ui(ui.ctx());
+        self.share_ui(ui.ctx());
         theme::farewell(ui.ctx());
         self.toast_ui(ui.ctx());
         if self.sound.as_ref().is_some_and(|s| s.done()) {
@@ -581,10 +588,9 @@ impl Unlocked {
     pub fn put_away(&mut self) {
         (self.webcam, self.rec, self.video, self.sound, self.once, self.viewing) = (None, None, None, None, None, None);
         self.story = None;
-        // A call goes on, but unseen.
+        // A call goes on, but unseen. A screen that is shown to the others was meant to be, and Windows puts a frame around it.
+        self.pick = None;
         self.camera_off();
-        let ctx = self.ctx.clone();
-        self.room_camera(&ctx, false);
     }
 
     /// The chat whose conversation is on screen.

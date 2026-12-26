@@ -16,9 +16,7 @@ use std::time::{Duration, Instant};
 use tokio_stream::StreamExt;
 
 /// Enough for a clear picture at 720p; our server carries it twice.
-pub const ALONE: u64 = 1_500_000;
-/// In a group everyone sends to each of the others.
-pub const AMONG: u64 = 600_000;
+pub const ALONE: u32 = 1_500_000;
 
 #[derive(Default)]
 pub struct Shared {
@@ -44,6 +42,9 @@ pub struct Studio {
     mic: Option<RtcAudioTrack>,
     film: RtcVideoTrack,
     camera: NativeVideoSource,
+    /// A screen is a picture of another kind: sharpness counts more than motion.
+    screen_film: RtcVideoTrack,
+    pub screen: NativeVideoSource,
     platform: bool,
     ctx: Context,
     run: tokio::runtime::Runtime,
@@ -53,6 +54,10 @@ pub struct Studio {
 pub struct Rtc {
     pub state: Arc<Mutex<Shared>>,
     pc: PeerConnection,
+    /// The picture that goes there, and what sends it as soon as that is there.
+    film: Arc<Mutex<(RtcVideoTrack, Option<RtpSender>)>>,
+    /// What it was last told: a screen or not, and how much it may send.
+    told: (bool, u32),
     /// They encrypt for as long as they live.
     locks: Arc<Mutex<Vec<FrameCryptor>>>,
     ctx: Context,
@@ -123,8 +128,10 @@ impl Studio {
         };
         let camera = NativeVideoSource::new(VideoResolution { width: 1280, height: 720 }, false);
         let film = factory.create_video_track("camera", camera.clone());
+        let screen = NativeVideoSource::new(VideoResolution { width: 1920, height: 1080 }, true);
+        let screen_film = factory.create_video_track("screen", screen.clone());
         drop(_in);
-        Ok(Studio { factory, mic: Some(mic), film, camera, platform, ctx, run })
+        Ok(Studio { factory, mic: Some(mic), film, camera, screen_film, screen, platform, ctx, run })
     }
 
     pub fn mute(&self, on: bool) {
@@ -173,7 +180,7 @@ impl Drop for Studio {
 
 impl Rtc {
     /// `offer`: theirs, when answering. My half appears in `state`. `most`: bits per second.
-    pub fn new(studio: &Studio, server: Option<IceServer>, key: &[u8], offer: Option<String>, most: u64) -> Result<Rtc, String> {
+    pub fn new(studio: &Studio, server: Option<IceServer>, key: &[u8], offer: Option<String>, most: u32) -> Result<Rtc, String> {
         let (factory, ctx, run, platform) = (&studio.factory, studio.ctx.clone(), studio.run.handle().clone(), studio.platform);
         let _in = run.enter();
         let mut config = RtcConfiguration::default();
@@ -199,12 +206,18 @@ impl Rtc {
         let state: Arc<Mutex<Shared>> = Default::default();
 
         // Both are always agreed on, so the camera can go on and off without agreeing anew.
-        let tracks: [MediaStreamTrack; 2] = [studio.mic.clone().expect("open").into(), studio.film.clone().into()];
+        let mic = studio.mic.clone().expect("open");
+        let film = Arc::new(Mutex::new((studio.film.clone(), None)));
         let add = {
-            let (pc, factory, keys, locks) = (pc.clone(), factory.clone(), keys.clone(), locks.clone());
+            let (pc, factory, keys, locks, film) = (pc.clone(), factory.clone(), keys.clone(), locks.clone(), film.clone());
             move || -> Result<(), String> {
-                for t in tracks {
-                    let sender = pc.add_track(t, &["call"]).map_err(|e| e.message)?;
+                let mut film = film.lock().unwrap();
+                let senders = [pc.add_track(mic.into(), &["call"]), pc.add_track(film.0.clone().into(), &["call"])];
+                for (i, sender) in senders.into_iter().enumerate() {
+                    let sender = sender.map_err(|e| e.message)?;
+                    if i == 1 {
+                        film.1 = Some(sender.clone());
+                    }
                     let lock = FrameCryptor::new_for_rtp_sender(&factory, "call".into(), EncryptionAlgorithm::AesGcm, keys.clone(), sender);
                     lock.set_enabled(true);
                     locks.lock().unwrap().push(lock);
@@ -290,7 +303,22 @@ impl Rtc {
             c.request_repaint();
         });
         drop(_in);
-        Ok(Rtc { state, pc, locks, ctx, run: run.clone() })
+        Ok(Rtc { state, pc, film, told: (false, most), locks, ctx, run: run.clone() })
+    }
+
+    /// Sends the screen or the camera there, and at most so many bits per second. Nothing has to be agreed on anew.
+    pub fn send(&mut self, studio: &Studio, screen: bool, most: u32) {
+        let was = std::mem::replace(&mut self.told, (screen, most));
+        if was.1 != most {
+            let _ = self.pc.set_bitrate(BitrateSettings { max_bitrate_bps: Some(most as _), ..Default::default() });
+        }
+        if was.0 != screen {
+            let mut film = self.film.lock().unwrap();
+            film.0 = if screen { &studio.screen_film } else { &studio.film }.clone();
+            if let Some(s) = &film.1 {
+                let _ = s.set_track(Some(film.0.clone().into()));
+            }
+        }
     }
 
     /// How loud the other side was a moment ago, from 0 to 1. Asks for the next answer, so only who shows it pays for it.
@@ -412,7 +440,7 @@ mod tests {
         let mic = || NativeAudioSource::new(AudioSourceOptions::default(), 48000, 1, 100);
         let (tone, reply) = (mic(), mic());
         let [x, y] = [&tone, &reply].map(|m| Studio::new(Context::default(), Mic::Made(m.clone())).unwrap());
-        let a = Rtc::new(&x, server.clone(), keys[0], None, ALONE).unwrap();
+        let mut a = Rtc::new(&x, server.clone(), keys[0], None, ALONE).unwrap();
         let offer = until("offer", || a.state.lock().unwrap().sdp.take());
         let b = Rtc::new(&y, server, keys[1], Some(offer), ALONE).unwrap();
         let answer = until("answer", || b.state.lock().unwrap().sdp.take());
@@ -429,7 +457,29 @@ mod tests {
             let s = to.state.lock().unwrap();
             (s.frame.as_ref().map(|f| vec![f.pixels()[f.pixels().len() / 2]]).unwrap_or_default(), s.loud)
         };
+        if !back && keys[0] == keys[1] {
+            screen_and_back(&x, &mut a, &b);
+        }
         ([a, b], [x, y], seen, loud)
+    }
+
+    /// A blue screen in place of the orange camera, encrypted like it; and the camera again.
+    fn screen_and_back(x: &Studio, a: &mut Rtc, b: &Rtc) {
+        let shows = |want: fn(Color32) -> bool| b.state.lock().unwrap().frame.as_ref().is_some_and(|f| want(f.pixels()[f.pixels().len() / 2]));
+        a.send(x, true, 2_000_000);
+        until("the screen", || {
+            let mut blue = I420Buffer::new(640, 400);
+            let (y, u, v) = blue.data_mut();
+            (y.fill(60), u.fill(220), v.fill(110));
+            x.screen.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, blue));
+            shows(|c| c.b() > 150 && c.r() < 100).then_some(())
+        });
+        assert_eq!(b.state.lock().unwrap().frame.as_ref().unwrap().resolution(), [640, 400]);
+        a.send(x, false, ALONE);
+        until("the camera", || {
+            x.show(320, 240, &[255u8, 128, 0].repeat(320 * 240));
+            shows(|c| orange(&[c])).then_some(())
+        });
     }
 
     fn orange(seen: &[Color32]) -> bool {
@@ -515,9 +565,9 @@ mod tests {
         let s: Vec<Studio> = mics.iter().map(|m| Studio::new(Context::default(), Mic::Made(m.clone())).unwrap()).collect();
         let pair = |x: usize, y: usize| {
             let key = [(x * 3 + y) as u8; 32];
-            let a = Rtc::new(&s[x], None, &key, None, AMONG).unwrap();
+            let a = Rtc::new(&s[x], None, &key, None, 600_000).unwrap();
             let offer = until("offer", || a.state.lock().unwrap().sdp.take());
-            let b = Rtc::new(&s[y], None, &key, Some(offer), AMONG).unwrap();
+            let b = Rtc::new(&s[y], None, &key, Some(offer), 600_000).unwrap();
             a.answered(&until("answer", || b.state.lock().unwrap().sdp.take()));
             until("connection", || (a.state.lock().unwrap().up && b.state.lock().unwrap().up).then_some(()));
             (a, b)
@@ -535,6 +585,90 @@ mod tests {
         };
         assert!(got(&ab.1) && got(&ac.1), "both others");
         assert!(!got(&bc.0) && !got(&bc.1), "the third connection has nothing to say");
+    }
+
+    /// What a full call, or a shared screen, asks of this computer: one person with seven others, at the sizes the app uses.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "measures, for half a minute"]
+    fn a_full_call_is_not_too_much() {
+        use engine::chat::portion;
+        use libwebrtc::audio_source::{native::NativeAudioSource, AudioSourceOptions};
+        fn busy() -> f64 {
+            use windows::Win32::{Foundation::FILETIME, System::Threading::{GetCurrentProcess, GetProcessTimes}};
+            let mut t = [FILETIME::default(); 4];
+            let [a, b, c, d] = &mut t;
+            // SAFETY: four places for four times.
+            unsafe { GetProcessTimes(GetCurrentProcess(), a, b, c, d).unwrap() };
+            t[2..].iter().map(|t| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) as f64 / 1e7).sum()
+        }
+        let mics = [(); 8].map(|_| NativeAudioSource::new(AudioSourceOptions::default(), 48000, 1, 100));
+        let s: Vec<Studio> = mics.iter().map(|m| Studio::new(Context::default(), Mic::Made(m.clone())).unwrap()).collect();
+        let (bits, side, rate) = portion(7, false);
+        let began = Instant::now();
+        let mut links: Vec<(Rtc, Rtc)> = (1..8).map(|i| {
+            let a = Rtc::new(&s[0], None, &[i as u8; 32], None, bits).unwrap();
+            let b = Rtc::new(&s[i], None, &[i as u8; 32], Some(until("offer", || a.state.lock().unwrap().sdp.take())), bits).unwrap();
+            a.answered(&until("answer", || b.state.lock().unwrap().sdp.take()));
+            until("connection", || (a.state.lock().unwrap().up && b.state.lock().unwrap().up).then_some(()));
+            (a, b)
+        }).collect();
+        println!("connected after {:?}", began.elapsed());
+        for (x, m) in s.iter().zip(&mics) {
+            x.run.spawn(hum(m.clone()));
+        }
+        let film = |n: u32, w: u32, h: u32| -> Vec<u8> { (0..w * h).flat_map(|i| [(i % w + n * 5) as u8, (i / w) as u8, (i * 7 + n) as u8]).collect() };
+        let run = |what: &str, secs: u32, rate: u32, each: &dyn Fn(u32)| {
+            let (began, was) = (Instant::now(), busy());
+            for n in 0..secs * rate {
+                each(n);
+                std::thread::sleep((began + Duration::from_secs_f32((n + 1) as f32 / rate as f32)).saturating_duration_since(Instant::now()));
+            }
+            println!("{what}: {:.1} cores for both ends", (busy() - was) / began.elapsed().as_secs_f64());
+        };
+        run("eight cameras", 6, rate, &|n| {
+            let f = film(n, side, side * 3 / 4);
+            s.iter().for_each(|s| s.show(side, side * 3 / 4, &f));
+        });
+        for (a, b) in &links {
+            for r in [a, b] {
+                let s = r.state.lock().unwrap();
+                assert!(s.loud > 3000 && s.frame.as_ref().is_some_and(|f| f.width() >= 160), "{} {:?}", s.loud, s.frame.as_ref().map(ColorImage::resolution));
+            }
+        }
+        // The same page of text, scrolling, to seven, to three and to one.
+        for n in [7, 3, 1] {
+            let (bits, side, rate) = portion(n, true);
+            links.truncate(n);
+            for (a, b) in &mut links {
+                b.state.lock().unwrap().frame = None;
+                a.send(&s[0], true, bits);
+            }
+            let (w, h) = (side, side * 9 / 16);
+            let page: Vec<u8> = (0..w * (h + 400)).map(|i| {
+                let (x, y) = (i % w, i / w);
+                let ink = y % 22 < 12 && (80..w - 80).contains(&x) && (x / 7 * 7919 ^ y / 22 * 104729) % 6 > 0 && (x / 2 * 31 ^ y / 2 * 17 ^ x / 7 * 13) % 3 == 0;
+                if ink { 40 } else { 235 }
+            }).collect();
+            let first = Mutex::new(vec![None; n]);
+            let began = Instant::now();
+            run(&format!("a screen for {n}"), 8, rate, &|k| {
+                let mut b = I420Buffer::new(w, h);
+                let (y, u, v) = b.data_mut();
+                y.copy_from_slice(&page[(k * 2 * w) as usize..][..(w * h) as usize]);
+                (u.fill(128), v.fill(128));
+                s[0].screen.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, b));
+                for ((_, b), t) in links.iter().zip(first.lock().unwrap().iter_mut()) {
+                    // White paper, not the last picture of the camera, nor the black one a screen begins with.
+                    if t.is_none() && b.state.lock().unwrap().frame.as_ref().is_some_and(|f| f.pixels()[f.width() * 4 + 8].r() > 200) {
+                        *t = Some(began.elapsed().as_secs_f32());
+                    }
+                }
+            });
+            let sizes: Vec<_> = links.iter().map(|(_, b)| b.state.lock().unwrap().frame.as_ref().map(ColorImage::resolution)).collect();
+            println!("there after {:.1?} s, as {sizes:?}", first.lock().unwrap());
+            assert!(sizes.iter().all(|s| *s == Some([w as usize, h as usize])), "sharp, or not at all");
+        }
     }
 
     /// GHOSTING_TURN="address:port user password", as POST /v2/turn gives them.

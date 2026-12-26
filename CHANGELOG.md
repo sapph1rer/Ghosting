@@ -7,6 +7,7 @@ What changed in every public version. The newest is first.
 Fixed
 
 - Thai on the PC: the caret, selections and links were one letter off after every ำ, and the caret jumped back into a letter with a mark above it. Lines no longer break between a consonant and its vowel.
+- The PC app could crash in its last moment when you quit it. Nothing was lost, but Windows wrote it down as a crash.
 
 New
 
@@ -16,6 +17,8 @@ New
 - Pin up to five messages in a chat. Everyone in it sees them at the top.
 - Send a contact in a chat; whoever gets it can add them right there. An older app shows it as a line of text.
 - Choose when photos, videos and files download by themselves: always, only on Wi-Fi, or never.
+- Share your screen or a single window from the PC, in any call. On the phone, look closer with two fingers. While you share, notifications don't say who wrote or what.
+- Calls in groups for up to eight people instead of four. Everyone still has a key of their own with each of the others, and pictures get smaller as more people come in. Somebody with an older app in the call keeps it at four.
 
 ## 0.8.0 · 26 December 2026
 

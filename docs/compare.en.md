@@ -31,14 +31,14 @@ Checked on 26 December 2026. The link in each cell is where we read it. Apps cha
 | Phones | **Android only** | [Android, iPhone](https://signal.org/download/) | [Android, iPhone](https://telegram.org/faq) | [Android, iPhone](https://help.line.me/line/smartphone/sp?contentId=20001192&lang=en) |
 | Computers | **Windows only** | [Windows, Mac, Linux](https://signal.org/download/) | [Windows, Mac, Linux, web](https://telegram.org/faq) | [Windows, Mac](https://help.line.me/line/desktop/pc?lang=en&contentId=10002433) |
 | People in a group | 200 | [1,000](https://support.signal.org/hc/en-us/articles/360007319331-Group-chats) | [200,000](https://telegram.org/faq) | We found no official number |
-| People in a group call | **4** | [75](https://support.signal.org/hc/en-us/articles/360052977792-Group-Calling-Voice-or-Video) | [200](https://telegram.org/faq) | We found no official number |
+| People in a group call | **8** | [75](https://support.signal.org/hc/en-us/articles/360052977792-Group-Calling-Voice-or-Video) | [200](https://telegram.org/faq) | We found no official number |
 
 ## Where we lose
 
 - **Nobody from outside has reviewed us.** Signal's protocol has been studied for years. We use the library Signal publishes, but the app around it is ours and new.
 - **Few people use it.** Your friends are probably on another app already, and they have to install this one.
 - **No iPhone, no Mac, no Linux.**
-- **Small calls.** Four people at most, and none over Tor.
+- **Small calls.** Eight people at most, and none over Tor.
 - **Lose your main device without a backup, and the account is gone.** Telegram gives you your chats back from its cloud. That comfort is exactly what lets it open them.
 - **Android may delay messages**, because we don't use Google's notifications.
 

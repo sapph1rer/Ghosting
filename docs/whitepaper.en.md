@@ -105,11 +105,12 @@ Each file gets a random AES-256-GCM key. The encrypted file is padded (Padmé, a
 ### 4.4 Calls
 
 - WebRTC with DTLS-SRTP. Each frame of sound and picture is encrypted once more with AES-GCM under the call key.
-- In a group, up to four people, everyone has a separate connection with each of the others, with a key only those two have. Whoever leaves has no key that still opens anything.
+- In a group, up to eight people, everyone has a separate connection with each of the others, with a key only those two have. Whoever leaves has no key that still opens anything.
 - Offer and answer are ordinary encrypted messages, so nobody can put themselves in the middle of the call's own handshake.
 - When the connection of a call between two people drops, the caller makes a new offer with a new random key. It travels as an encrypted message too.
 - Sound and picture always go through our server, so neither side learns the other's IP address.
 - Sound has a constant bit rate, because the size of packets can otherwise give away words.
+- A shared screen travels like the camera's picture, in its place, under the same keys. The size of video packets isn't hidden: whoever watches the line can tell when much moves.
 - Calls are refused while Tor or a proxy is on, instead of going around it.
 
 ### 4.5 Connection

@@ -6475,6 +6475,10 @@ data class CallView (
     var `since`: kotlin.ULong, 
     var `theirCamera`: kotlin.Boolean, 
     /**
+     * What it shows is a screen.
+     */
+    var `theirScreen`: kotlin.Boolean, 
+    /**
      * Live, but the connection broke and a new one is being made.
      */
     var `lost`: kotlin.Boolean, 
@@ -6503,6 +6507,7 @@ public object FfiConverterTypeCallView: FfiConverterRustBuffer<CallView> {
             FfiConverterULong.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterUInt.read(buf),
         )
     }
@@ -6517,6 +6522,7 @@ public object FfiConverterTypeCallView: FfiConverterRustBuffer<CallView> {
             FfiConverterTypeCallStep.allocationSize(value.`step`) +
             FfiConverterULong.allocationSize(value.`since`) +
             FfiConverterBoolean.allocationSize(value.`theirCamera`) +
+            FfiConverterBoolean.allocationSize(value.`theirScreen`) +
             FfiConverterBoolean.allocationSize(value.`lost`) +
             FfiConverterUInt.allocationSize(value.`round`)
     )
@@ -6531,6 +6537,7 @@ public object FfiConverterTypeCallView: FfiConverterRustBuffer<CallView> {
             FfiConverterTypeCallStep.write(value.`step`, buf)
             FfiConverterULong.write(value.`since`, buf)
             FfiConverterBoolean.write(value.`theirCamera`, buf)
+            FfiConverterBoolean.write(value.`theirScreen`, buf)
             FfiConverterBoolean.write(value.`lost`, buf)
             FfiConverterUInt.write(value.`round`, buf)
     }
@@ -6603,6 +6610,10 @@ data class ChatView (
      * Names of those who are in this group's call right now.
      */
     var `inCall`: List<kotlin.String>, 
+    /**
+     * No place left in it.
+     */
+    var `callFull`: kotlin.Boolean, 
     var `videoCall`: kotlin.Boolean, 
     /**
      * IDs of the pinned messages, the oldest pin first.
@@ -6648,6 +6659,7 @@ public object FfiConverterTypeChatView: FfiConverterRustBuffer<ChatView> {
             FfiConverterString.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterSequenceString.read(buf),
         )
     }
@@ -6681,6 +6693,7 @@ public object FfiConverterTypeChatView: FfiConverterRustBuffer<ChatView> {
             FfiConverterBoolean.allocationSize(value.`mentioned`) +
             FfiConverterString.allocationSize(value.`theme`) +
             FfiConverterSequenceString.allocationSize(value.`inCall`) +
+            FfiConverterBoolean.allocationSize(value.`callFull`) +
             FfiConverterBoolean.allocationSize(value.`videoCall`) +
             FfiConverterSequenceString.allocationSize(value.`pins`)
     )
@@ -6714,6 +6727,7 @@ public object FfiConverterTypeChatView: FfiConverterRustBuffer<ChatView> {
             FfiConverterBoolean.write(value.`mentioned`, buf)
             FfiConverterString.write(value.`theme`, buf)
             FfiConverterSequenceString.write(value.`inCall`, buf)
+            FfiConverterBoolean.write(value.`callFull`, buf)
             FfiConverterBoolean.write(value.`videoCall`, buf)
             FfiConverterSequenceString.write(value.`pins`, buf)
     }
@@ -7630,7 +7644,11 @@ data class RoomPerson (
     var `photo`: kotlin.String?, 
     var `link`: kotlin.String, 
     var `live`: kotlin.Boolean, 
-    var `camera`: kotlin.Boolean
+    var `camera`: kotlin.Boolean, 
+    /**
+     * What it shows is a screen.
+     */
+    var `screen`: kotlin.Boolean
 ) {
     
     companion object
@@ -7648,6 +7666,7 @@ public object FfiConverterTypeRoomPerson: FfiConverterRustBuffer<RoomPerson> {
             FfiConverterString.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -7657,7 +7676,8 @@ public object FfiConverterTypeRoomPerson: FfiConverterRustBuffer<RoomPerson> {
             FfiConverterOptionalString.allocationSize(value.`photo`) +
             FfiConverterString.allocationSize(value.`link`) +
             FfiConverterBoolean.allocationSize(value.`live`) +
-            FfiConverterBoolean.allocationSize(value.`camera`)
+            FfiConverterBoolean.allocationSize(value.`camera`) +
+            FfiConverterBoolean.allocationSize(value.`screen`)
     )
 
     override fun write(value: RoomPerson, buf: ByteBuffer) {
@@ -7667,6 +7687,7 @@ public object FfiConverterTypeRoomPerson: FfiConverterRustBuffer<RoomPerson> {
             FfiConverterString.write(value.`link`, buf)
             FfiConverterBoolean.write(value.`live`, buf)
             FfiConverterBoolean.write(value.`camera`, buf)
+            FfiConverterBoolean.write(value.`screen`, buf)
     }
 }
 
@@ -7690,7 +7711,13 @@ data class RoomView (
      * When I first heard someone; none: not yet.
      */
     var `since`: kotlin.ULong?, 
-    var `people`: List<RoomPerson>
+    var `people`: List<RoomPerson>, 
+    /**
+     * For my picture to each of them: bits per second, the longest side, pictures per second.
+     */
+    var `bits`: kotlin.UInt, 
+    var `side`: kotlin.UInt, 
+    var `rate`: kotlin.UInt
 ) {
     
     companion object
@@ -7711,6 +7738,9 @@ public object FfiConverterTypeRoomView: FfiConverterRustBuffer<RoomView> {
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalULong.read(buf),
             FfiConverterSequenceTypeRoomPerson.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
         )
     }
 
@@ -7723,7 +7753,10 @@ public object FfiConverterTypeRoomView: FfiConverterRustBuffer<RoomView> {
             FfiConverterBoolean.allocationSize(value.`video`) +
             FfiConverterBoolean.allocationSize(value.`ringing`) +
             FfiConverterOptionalULong.allocationSize(value.`since`) +
-            FfiConverterSequenceTypeRoomPerson.allocationSize(value.`people`)
+            FfiConverterSequenceTypeRoomPerson.allocationSize(value.`people`) +
+            FfiConverterUInt.allocationSize(value.`bits`) +
+            FfiConverterUInt.allocationSize(value.`side`) +
+            FfiConverterUInt.allocationSize(value.`rate`)
     )
 
     override fun write(value: RoomView, buf: ByteBuffer) {
@@ -7736,6 +7769,9 @@ public object FfiConverterTypeRoomView: FfiConverterRustBuffer<RoomView> {
             FfiConverterBoolean.write(value.`ringing`, buf)
             FfiConverterOptionalULong.write(value.`since`, buf)
             FfiConverterSequenceTypeRoomPerson.write(value.`people`, buf)
+            FfiConverterUInt.write(value.`bits`, buf)
+            FfiConverterUInt.write(value.`side`, buf)
+            FfiConverterUInt.write(value.`rate`, buf)
     }
 }
 

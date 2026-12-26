@@ -227,6 +227,8 @@ pub fn letter(name: &str, color: Color32, side: u32) -> Option<Pixmap> {
     Some(map)
 }
 
+pub use words::done;
+
 /// Windows draws the letters: egui can't put them into a picture.
 #[cfg(windows)]
 mod words {
@@ -248,7 +250,12 @@ mod words {
         ours: IDWriteFontCollection1,
     }
 
-    thread_local!(static KIT: Option<Kit> = kit().ok());
+    thread_local!(static KIT: std::cell::RefCell<Option<Kit>> = std::cell::RefCell::new(kit().ok()));
+
+    /// Before the program ends: by the time Windows takes a thread's things away itself, Direct2D crashes over them.
+    pub fn done() {
+        KIT.set(None);
+    }
 
     fn kit() -> Result<Kit> {
         // SAFETY: plain COM calls; the font bytes are part of the program and never go away.
@@ -283,11 +290,11 @@ mod words {
         };
         let ink = if !w.filled { w.color } else if super::bright(w.color) { Color32::BLACK } else { Color32::WHITE };
         let plate = w.filled.then_some(w.color);
-        KIT.with(|k| paint(k.as_ref()?, &w.text, family, w.face == Face::Rounded, w.bold, w.size, ink, plate, !w.filled, scale).ok())
+        KIT.with_borrow(|k| paint(k.as_ref()?, &w.text, family, w.face == Face::Rounded, w.bold, w.size, ink, plate, !w.filled, scale).ok())
     }
 
     pub fn emoji(e: char, scale: f32) -> Option<(Vec2, Pixmap)> {
-        KIT.with(|k| paint(k.as_ref()?, &format!("{e}\u{FE0F}"), w!("Segoe UI Emoji"), false, false, 230.0, Color32::BLACK, None, false, scale).ok())
+        KIT.with_borrow(|k| paint(k.as_ref()?, &format!("{e}\u{FE0F}"), w!("Segoe UI Emoji"), false, false, 230.0, Color32::BLACK, None, false, scale).ok())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -344,6 +351,7 @@ mod words {
 #[cfg(not(windows))]
 mod words {
     use eframe::egui::Vec2;
+    pub fn done() {}
     pub fn draw(_: &super::Words, _: f32) -> Option<(Vec2, tiny_skia::Pixmap)> {
         None
     }

@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.Icon
 import android.media.AudioAttributes
@@ -54,6 +55,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -61,6 +65,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -72,8 +77,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Call
@@ -111,6 +118,7 @@ import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -122,6 +130,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -170,6 +179,7 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import uniffi.ghosting_ffi.CallSetupView
@@ -182,8 +192,6 @@ import uniffi.ghosting_ffi.RoomView
 
 private const val TAG = "Call"
 private const val ALONE = 1_500_000
-/** In a group everyone sends to each of the others. */
-private const val AMONG = 600_000
 private val RED = Color(0xFFE5484D)
 private val GREEN = Color(0xFF2FA85C)
 private val NIGHT = Color(0xFF17191C)
@@ -243,6 +251,9 @@ class Studio(private val ctx: Context, private val group: Boolean) {
         return camera != null
     }
 
+    /** The more people it goes to, the smaller. */
+    fun fit(side: Int, rate: Int) = source.adaptOutputFormat(side, side * 3 / 4, rate)
+
     fun turnCamera() = camera?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
         override fun onCameraSwitchDone(isFront: Boolean) { main.post { front = isFront } }
         override fun onCameraSwitchError(e: String?) {}
@@ -267,7 +278,7 @@ class Studio(private val ctx: Context, private val group: Boolean) {
  * The sound and picture between two people, the same way as desktop/src/rtc.rs: everything goes through our TURN server, so
  * the other side never learns this phone's address, and every frame is encrypted once more with a key from the chat.
  */
-class Rtc(studio: Studio, s: CallSetupView, most: Int, private val onSdp: (String) -> Unit, private val onUp: () -> Unit, private val onDown: () -> Unit = {}, private val onFail: () -> Unit) {
+class Rtc(studio: Studio, s: CallSetupView, private var most: Int, private val onSdp: (String) -> Unit, private val onUp: () -> Unit, private val onDown: () -> Unit = {}, private val onFail: () -> Unit) {
     private val main = Handler(Looper.getMainLooper())
     private val factory = studio.factory
     private val pc: PeerConnection
@@ -359,6 +370,12 @@ class Rtc(studio: Studio, s: CallSetupView, most: Int, private val onSdp: (Strin
             val loud = (sound?.members?.get("audioLevel") as? Double ?: 0.0).toFloat()
             later { got(loud) }
         }
+    }
+
+    fun allow(bits: Int) {
+        if (closed || bits == most) return
+        most = bits
+        pc.setBitrate(null, null, bits)
     }
 
     fun answered(sdp: String) = pc.setRemoteDescription(done {}, SessionDescription(SessionDescription.Type.ANSWER, sdp))
@@ -520,9 +537,12 @@ class Calls(private val s: AppState, private val app: Context) {
         val keep = r.people.map { it.link }.toSet()
         links.keys.filter { it !in keep }.forEach { links.remove(it)?.close() }
         val studio = studio ?: return
+        val bits = r.bits.toInt()
+        if (was?.side != r.side || links.isEmpty()) studio.fit(r.side.toInt(), r.rate.toInt())
+        links.values.forEach { it.allow(bits) }
         while (true) {
             val (link, setup) = g.roomSetup() ?: break
-            runCatching { Rtc(studio, setup, AMONG, { sdp -> s.act { it.roomSdp(link, sdp) } }, { s.act { it.roomLive(link) } }, onFail = { s.act { it.roomFailed(link) } }) }
+            runCatching { Rtc(studio, setup, bits, { sdp -> s.act { it.roomSdp(link, sdp) } }, { s.act { it.roomLive(link) } }, onFail = { s.act { it.roomFailed(link) } }) }
                 .onSuccess { links[link] = it }.onFailure { Log.w(TAG, "link", it); main.post { s.act { it.roomFailed(link) } } }
         }
         g.roomAnswers().forEach { links[it.link]?.answered(it.sdp) }
@@ -750,7 +770,8 @@ fun CallLayer(s: AppState, activity: MainActivity) {
     }
     // Swallows the touches meant for what is below.
     Box(Modifier.fillMaxSize().background(NIGHT).clickable(remember { MutableInteractionSource() }, null) { if (film != null) bare = !bare }) {
-        if (film != null && studio != null) Picture(film, studio.egl, s.blockScreenshots, Modifier.align(Alignment.Center))
+        if (film != null && studio != null && c.theirScreen) Screen(film, studio.egl, Modifier.fillMaxSize()) { bare = !bare }
+        else if (film != null && studio != null) Picture(film, studio.egl, s.blockScreenshots, Modifier.align(Alignment.Center))
         else if (photo != null && Build.VERSION.SDK_INT >= 31) {
             Image(photo, null, Modifier.fillMaxSize().blur(60.dp), contentScale = ContentScale.Crop)
             Box(Modifier.fillMaxSize().background(NIGHT.copy(alpha = 0.72f)))
@@ -992,8 +1013,8 @@ private fun Small(studio: Studio, bare: Boolean) = BoxWithConstraints(Modifier.f
     }
 }
 
-/** WebRTC's own view is a window of its own, which can't have round corners. */
-private class SmallFilm(ctx: Context, egl: EglBase, private val track: VideoTrack) : TextureView(ctx), TextureView.SurfaceTextureListener {
+/** WebRTC's own view is a window of its own, which can't have round corners. `sharp`: every dot of it, for looking closer. */
+private class SmallFilm(ctx: Context, egl: EglBase, private val track: VideoTrack, private val sharp: Boolean = false) : TextureView(ctx), TextureView.SurfaceTextureListener {
     private val drawer = EglRenderer("small").apply { init(egl.eglBaseContext, EglBase.CONFIG_PLAIN, GlRectDrawer()) }
 
     init {
@@ -1009,10 +1030,15 @@ private class SmallFilm(ctx: Context, egl: EglBase, private val track: VideoTrac
     }
 
     override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) {
-        drawer.setLayoutAspectRatio(w.toFloat() / h)
+        fit(t, w, h)
         drawer.createEglSurface(t)
     }
-    override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) = drawer.setLayoutAspectRatio(w.toFloat() / h)
+    override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) = fit(t, w, h)
+    private fun fit(t: SurfaceTexture, w: Int, h: Int) {
+        drawer.setLayoutAspectRatio(w.toFloat() / h)
+        // 1920 is the most that a computer sends.
+        if (sharp) (1920f / maxOf(w, h)).let { t.setDefaultBufferSize((w * it).roundToInt().coerceAtLeast(1), (h * it).roundToInt().coerceAtLeast(1)) }
+    }
     override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean {
         val gone = CountDownLatch(1)
         drawer.releaseEglSurface { gone.countDown() }
@@ -1020,6 +1046,53 @@ private class SmallFilm(ctx: Context, egl: EglBase, private val track: VideoTrac
         return true
     }
     override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
+}
+
+/** Somebody's screen: all of it, and closer with two fingers or two taps. */
+@Composable
+private fun Screen(track: VideoTrack, egl: EglBase, modifier: Modifier, tap: () -> Unit = {}) = BoxWithConstraints(modifier.clipToBounds(), Alignment.Center) {
+    var shape by remember(track) { mutableFloatStateOf(16f / 9) }
+    DisposableEffect(track) {
+        val main = Handler(Looper.getMainLooper())
+        var last = 0f
+        val sink = VideoSink { f ->
+            val now = f.rotatedWidth.toFloat() / f.rotatedHeight.coerceAtLeast(1)
+            if (now != last) { last = now; main.post { shape = now } }
+        }
+        track.addSink(sink)
+        // The connection may have let go of it already.
+        onDispose { runCatching { track.removeSink(sink) } }
+    }
+    var zoom by remember(track) { mutableFloatStateOf(1f) }
+    var off by remember(track) { mutableStateOf(Offset.Zero) }
+    val (w, h) = constraints.maxWidth.toFloat() to constraints.maxHeight.toFloat()
+    val tapped by rememberUpdatedState(tap)
+    fun go(z: Float, to: Offset) {
+        zoom = z.coerceIn(1f, 6f)
+        // As it lies in the middle: how much sticks out on each side.
+        val (pw, ph) = minOf(w, h * shape) to minOf(h, w / shape)
+        val (x, y) = ((pw * zoom - w) / 2).coerceAtLeast(0f) to ((ph * zoom - h) / 2).coerceAtLeast(0f)
+        off = Offset(to.x.coerceIn(-x, x), to.y.coerceIn(-y, y))
+    }
+    val move by rememberUpdatedState { at: Offset, by: Offset, z: Float ->
+        val now = (zoom * z).coerceIn(1f, 6f) / zoom
+        val mid = at - Offset(w, h) / 2f
+        go(zoom * now, mid - (mid - off) * now + by)
+    }
+    Box(
+        Modifier.fillMaxSize()
+            .pointerInput(track) { detectTransformGestures { at, by, z, _ -> move(at, by, z) } }
+            .pointerInput(track) { detectTapGestures(onDoubleTap = { if (zoom > 1f) go(1f, Offset.Zero) else move(it, Offset.Zero, 2.5f) }) { tapped() } },
+        Alignment.Center,
+    ) {
+        key(track, egl) {
+            AndroidView(
+                { SmallFilm(it, egl, track, sharp = true) },
+                Modifier.aspectRatio(shape, matchHeightConstraintsFirst = w / h > shape).graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = off.x; translationY = off.y },
+                onRelease = { it.release() },
+            )
+        }
+    }
 }
 
 /** Their picture: the whole screen when it has the screen's shape, otherwise as much of it as looks good. */
@@ -1047,10 +1120,15 @@ private fun RoomScreen(s: AppState, r: RoomView, locked: Boolean, take: (Boolean
     val calls = s.calls
     val state = stateText(r, s.tick)
     val photo = s.photo(r.chat, r.photo)
-    if (calls.small && !r.ringing && !locked) return Mini(calls, r.name, state, photo, true, r.people.any { it.live }, r.people.firstNotNullOfOrNull { p -> calls.links[p.link]?.theirs?.takeIf { p.camera && p.live } })
+    if (calls.small && !r.ringing && !locked) return Mini(calls, r.name, state, photo, true, r.people.any { it.live }, r.people.sortedBy { !it.screen }.firstNotNullOfOrNull { p -> calls.links[p.link]?.theirs?.takeIf { p.camera && p.live } })
     BackHandler { if (!r.ringing) calls.shrink() }
     val studio = calls.studio
-    Box(Modifier.fillMaxSize().background(NIGHT).clickable(remember { MutableInteractionSource() }, null) {}) {
+    val shown = r.people.firstOrNull { it.screen && it.live }
+    // Nothing but the screen that is shown: after a tap, and at once on a phone turned on its side.
+    val side = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    var alone by remember(shown?.id, side) { mutableStateOf(side) }
+    val bare = alone && shown != null
+    Box(Modifier.fillMaxSize().background(NIGHT).clickable(remember { MutableInteractionSource() }, null) { alone = !alone }) {
         if (r.people.isEmpty()) {
             Column(Modifier.align(BiasAlignment(0f, -0.38f)).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Rings(true) { Avatar(r.name, 136.dp, true, photo) }
@@ -1059,10 +1137,12 @@ private fun RoomScreen(s: AppState, r: RoomView, locked: Boolean, take: (Boolean
                 Text(say, Modifier.padding(top = 6.dp), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.titleMedium)
             }
             if (calls.camera && studio != null) Small(studio, false)
-        } else BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().padding(start = 10.dp, end = 10.dp, top = 68.dp, bottom = 116.dp)) {
+        } else BoxWithConstraints(if (bare) Modifier.fillMaxSize() else Modifier.fillMaxSize().systemBarsPadding().padding(start = 10.dp, end = 10.dp, top = 68.dp, bottom = 116.dp)) {
             val all = r.people + null
-            // Upright: two one above the other, more in twos. A phone on its side has room for one row only.
-            val rows = all.chunked(if (maxWidth > maxHeight * 2 || (maxWidth > maxHeight && all.size < 4)) all.size else if (all.size == 2) 1 else 2)
+            if (shown != null) return@BoxWithConstraints Stage(s, shown, if (bare) emptyList() else all - shown, side) { alone = !alone }
+            // Upright: two one above the other, more in twos. A phone on its side has room for two rows at most.
+            val n = all.size
+            val rows = all.chunked(if (maxWidth <= maxHeight) (if (n == 2) 1 else 2) else if (n < 4 || (n == 4 && maxWidth > maxHeight * 2)) n else (n + 1) / 2)
             Column(Modifier.fillMaxSize(), Arrangement.spacedBy(8.dp)) {
                 rows.forEach { row ->
                     Row(Modifier.weight(1f).fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
@@ -1071,7 +1151,7 @@ private fun RoomScreen(s: AppState, r: RoomView, locked: Boolean, take: (Boolean
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().systemBarsPadding().padding(16.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        if (!bare) Row(Modifier.fillMaxWidth().systemBarsPadding().padding(16.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             if (!r.ringing && !locked) Knob(Icons.Filled.KeyboardArrowDown, tr("Minimize"), GLASS, Color.White, 44.dp) { calls.shrink() } else Spacer(Modifier.size(44.dp))
             Row(Modifier.weight(1f, false).padding(horizontal = 10.dp).height(40.dp).background(GLASS, CircleShape).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                 Icon(Icons.Filled.Lock, tr("End-to-end encrypted"), Modifier.size(14.dp), tint = Color.White.copy(alpha = 0.7f))
@@ -1083,22 +1163,36 @@ private fun RoomScreen(s: AppState, r: RoomView, locked: Boolean, take: (Boolean
             }
             if (calls.camera && studio != null) Knob(Icons.Filled.Cameraswitch, tr("Switch camera"), GLASS, Color.White, 44.dp) { studio.turnCamera() } else Spacer(Modifier.size(44.dp))
         }
-        Box(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
+        if (!bare) Box(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
             if (r.ringing) AnswerButtons(Modifier.align(Alignment.BottomCenter), r.video, { calls.end() }, take)
             else Dock(s, Modifier.align(Alignment.BottomCenter)) {}
         }
     }
 }
 
+/** Somebody shows a screen: that large, and everyone else beside it or below. */
+@Composable
+private fun Stage(s: AppState, shown: RoomPerson, others: List<RoomPerson?>, wide: Boolean, tap: () -> Unit) {
+    val small: @Composable () -> Unit = { others.forEach { p -> key(p?.id) { Tile(s, p, Modifier.size(104.dp, 128.dp), 48.dp) } } }
+    if (wide) Row(Modifier.fillMaxSize(), Arrangement.spacedBy(8.dp)) {
+        Tile(s, shown, Modifier.weight(1f).fillMaxHeight(), tap = tap)
+        Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) { small() }
+    } else Column(Modifier.fillMaxSize(), Arrangement.spacedBy(8.dp)) {
+        Tile(s, shown, Modifier.weight(1f).fillMaxWidth(), tap = tap)
+        Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) { small() }
+    }
+}
+
 /** One person; `p` null: me. */
 @Composable
-private fun Tile(s: AppState, p: RoomPerson?, modifier: Modifier) = Box(modifier.clip(RoundedCornerShape(22.dp)).background(DOCK), Alignment.Center) {
+private fun Tile(s: AppState, p: RoomPerson?, modifier: Modifier, face: Dp = 84.dp, tap: () -> Unit = {}) = Box(modifier.clip(RoundedCornerShape(22.dp)).background(DOCK), Alignment.Center) {
     val calls = s.calls
     val studio = calls.studio
     val film = if (p == null) studio?.mine?.takeIf { calls.camera } else calls.links[p.link]?.theirs?.takeIf { p.camera && p.live }
     // Under the film too, which takes a moment to arrive.
-    if (p == null) MyAvatar(s, 84.dp) else Avatar(p.name, 84.dp, photo = s.photo(p.id, p.photo))
-    if (film != null && studio != null) key(film, studio) {
+    if (p == null) MyAvatar(s, face) else Avatar(p.name, face, photo = s.photo(p.id, p.photo))
+    if (film != null && studio != null && p?.screen == true) Screen(film, studio.egl, Modifier.fillMaxSize().background(DOCK), tap)
+    else if (film != null && studio != null) key(film, studio) {
         AndroidView({ SmallFilm(it, studio.egl, film) }, Modifier.fillMaxSize(), onRelease = { it.release() }) { it.mirror(p == null && studio.front) }
     }
     Row(
@@ -1120,7 +1214,7 @@ fun RoomBar(chat: ChatView, modifier: Modifier, join: () -> Unit) = Surface(modi
             Text(tr("Call"), style = MaterialTheme.typography.labelLarge)
             Text(chat.inCall.joinToString(transform = ::whoText), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        val full = chat.inCall.size >= 4
+        val full = chat.callFull
         Button(join, enabled = !full, colors = ButtonDefaults.buttonColors(GREEN, Color.White)) { Text(tr(if (full) "Full" else "Join")) }
     }
 }

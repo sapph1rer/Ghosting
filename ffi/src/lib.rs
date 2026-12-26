@@ -69,6 +69,8 @@ pub struct ChatView {
     pub theme: String,
     /// Names of those who are in this group's call right now.
     pub in_call: Vec<String>,
+    /// No place left in it.
+    pub call_full: bool,
     pub video_call: bool,
     /// IDs of the pinned messages, the oldest pin first.
     pub pins: Vec<String>,
@@ -203,6 +205,8 @@ pub struct CallView {
     /// When it became live.
     pub since: u64,
     pub their_camera: bool,
+    /// What it shows is a screen.
+    pub their_screen: bool,
     /// Live, but the connection broke and a new one is being made.
     pub lost: bool,
     /// With a new number the app lets go of the old connection.
@@ -233,6 +237,10 @@ pub struct RoomView {
     /// When I first heard someone; none: not yet.
     pub since: Option<u64>,
     pub people: Vec<RoomPerson>,
+    /// For my picture to each of them: bits per second, the longest side, pictures per second.
+    pub bits: u32,
+    pub side: u32,
+    pub rate: u32,
 }
 
 /// One of the others in it. `link`: the connection between us; a new one has a new name.
@@ -244,6 +252,8 @@ pub struct RoomPerson {
     pub link: String,
     pub live: bool,
     pub camera: bool,
+    /// What it shows is a screen.
+    pub screen: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -1182,6 +1192,7 @@ impl Ghost {
                     mentioned: ch.mentioned,
                     theme: ch.theme.clone(),
                     in_call: c.core.room_in(id).map(|k| k.who.keys().map(|a| c.core.name_of(a)).collect()).unwrap_or_default(),
+                    call_full: c.core.room_in(id).is_some_and(|k| k.who.len() >= engine::chat::MOST_IN_CALL),
                     video_call: c.core.room_in(id).is_some_and(|k| k.video),
                     pins: core.pins(id).into_iter().map(|m| m.id.clone()).collect(),
                 }
@@ -1362,7 +1373,7 @@ impl Ghost {
             Step::Live(t) => (CallStep::Live, t),
         };
         let p = person(&c.core, &k.peer);
-        Some(CallView { id: k.id.clone(), peer: p.id, name: p.name, photo: p.photo, out: k.out, video: k.video, step, since, their_camera: k.their_camera, lost: k.lost.is_some(), round: k.round })
+        Some(CallView { id: k.id.clone(), peer: p.id, name: p.name, photo: p.photo, out: k.out, video: k.video, step, since, their_camera: k.their_camera, their_screen: k.their_screen, lost: k.lost.is_some(), round: k.round })
     }
 
     pub fn start_call(&self, chat: String, video: bool) -> R<()> {
@@ -1406,7 +1417,7 @@ impl Ghost {
     }
 
     pub fn call_camera(&self, on: bool) {
-        self.c().core.call_camera(on);
+        self.c().core.call_camera(on, false);
     }
 
     /// The call in a group that I am in, or that rings.
@@ -1416,9 +1427,10 @@ impl Ghost {
         let g = person(&c.core, &r.chat);
         let people = r.links.iter().map(|(a, l)| {
             let p = person(&c.core, a);
-            RoomPerson { id: p.id, name: p.name, photo: p.photo, link: l.id.clone(), live: l.step == LinkStep::Live, camera: l.their_camera }
+            RoomPerson { id: p.id, name: p.name, photo: p.photo, link: l.id.clone(), live: l.step == LinkStep::Live, camera: l.their_camera, screen: l.their_screen }
         });
-        Some(RoomView { id: r.id.clone(), chat: g.id, name: g.name, photo: g.photo, from: c.core.name_of(&r.from), video: r.video, ringing: r.ringing, since: r.live, people: people.collect() })
+        let (bits, side, rate) = engine::chat::portion(r.links.len(), false);
+        Some(RoomView { id: r.id.clone(), chat: g.id, name: g.name, photo: g.photo, from: c.core.name_of(&r.from), video: r.video, ringing: r.ringing, since: r.live, people: people.collect(), bits, side, rate })
     }
 
     /// Begins a call, or goes into the one that is there.
@@ -1461,7 +1473,7 @@ impl Ghost {
     }
 
     pub fn room_camera(&self, on: bool) {
-        self.c().core.room_camera(on);
+        self.c().core.room_camera(on, false);
     }
 
     pub fn set_muted(&self, chat: String, on: bool) {
