@@ -192,6 +192,8 @@ fun listTime(ts: ULong): String = when {
     else -> local(ts).format(DateTimeFormatter.ofPattern("d MMM", Lang.locale))
 }
 
+fun dateTime(ts: ULong): String = local(ts).format(DateTimeFormatter.ofPattern("d MMM yyyy HH:mm", Lang.locale))
+
 fun nowSecs(): ULong = (System.currentTimeMillis() / 1000).toULong()
 
 /** Copies text flagged as sensitive (hidden from clipboard previews) and clears it after a delay. */

@@ -1,0 +1,23 @@
+# The apps' own envelope (proto/src/envelope.rs) for the dashboard in the browser. After a change to it: bash relay/box/build.sh
+[package]
+name = "box"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[workspace]
+
+[dependencies]
+vodozemac = "0.12"
+hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "mlkem", "chacha", "hkdfsha2", "x25519"] }
+getrandom = "0.4"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

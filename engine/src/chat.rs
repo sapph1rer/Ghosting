@@ -459,8 +459,10 @@ enum Body {
     DeviceNames(HashMap<String, String>),
     /// To my own devices: this one signs out. The main one takes it off the list.
     Bye,
-    /// To my own devices: they can answer reports too.
-    Desk(proto::desk::DeskKey),
+    /// From the owner to somebody on the team, who then answers reports; and on to all devices of theirs.
+    Desk(proto::desk::Signed),
+    /// To my own devices: we are the owner.
+    Owner(crate::client::Owned),
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -731,9 +733,18 @@ pub struct Saved {
     /// Reports of problems I made, newest first.
     #[serde(default)]
     pub tickets: Vec<crate::client::Report>,
-    /// I'm the support desk that answers them; and the newest ticket it knows of.
+    /// What the owner signed last: where reports go, who is on the team, what is announced.
     #[serde(default)]
-    pub desk: Option<proto::desk::DeskKey>,
+    pub board: proto::desk::Board,
+    /// Announcements not to show again.
+    #[serde(default)]
+    pub hushed: Vec<String>,
+    /// I'm on the team that answers reports; and the newest ticket this device knows of.
+    #[serde(default)]
+    pub pass: Option<(proto::desk::Signed, proto::desk::Pass)>,
+    /// I'm the owner.
+    #[serde(default)]
+    pub owned: Option<crate::client::Owned>,
     #[serde(default)]
     pub desk_seen: i64,
     /// Chat background, kept like an attachment.
@@ -782,6 +793,8 @@ pub struct Core {
     recent: VecDeque<String>,
     /// Devices with only an Olm session: when their keys were last asked for, to see if their app is newer now.
     asked: HashMap<String, u64>,
+    /// The board is older than what I just heard of.
+    pub want_board: bool,
     /// Chats that received something since the app last took this (for notifications).
     pub incoming: HashSet<String>,
     /// Chat -> who is writing there -> until when to show it.
@@ -940,6 +953,7 @@ impl Core {
             revoked: false,
             unreachable: HashSet::new(),
             asked: HashMap::new(),
+            want_board: false,
             recent: VecDeque::new(),
             incoming: HashSet::new(),
             typing: HashMap::new(),
@@ -1045,6 +1059,11 @@ impl Core {
 
     pub fn is_primary(&self) -> bool {
         self.account_key.is_some()
+    }
+
+    /// Marked as part of the Ghosting team, as its owner signed it.
+    pub fn on_team(&self, account: &str) -> bool {
+        !self.v2.board.team.is_empty() && self.v2.board.on_team(account)
     }
 
     pub fn name_of(&self, id: &str) -> String {
@@ -1467,13 +1486,34 @@ impl Core {
 
     // ---------- sending ----------
 
-    /// Run `job` for every device of every account (our own other devices included).
-    /// The desk's key goes to all my devices.
+    /// What makes this account part of the team, or its owner, goes to all my devices.
     pub(crate) fn share_desk(&mut self) {
-        if let (Some(k), Some(me)) = (self.v2.desk.clone(), self.me.clone()) {
-            self.deliver(&[me], control(Body::Desk(k)));
+        let Some(me) = self.me.clone() else { return };
+        if let Some(o) = self.v2.owned.clone() {
+            self.deliver(&[me.clone()], control(Body::Owner(o)));
+        }
+        if let Some((s, _)) = self.v2.pass.clone() {
+            self.deliver(&[me], control(Body::Desk(s)));
         }
     }
+
+    /// Somebody else is on the team now, or stays on it with new keys.
+    pub(crate) fn give_pass(&mut self, id: &str, pass: proto::desk::Signed) {
+        self.deliver(&[id.to_string()], control(Body::Desk(pass)));
+    }
+
+    /// Only what the owner signed for this account, and never an older one again.
+    pub(crate) fn take_pass(&mut self, s: proto::desk::Signed) {
+        let p = proto::desk::Owner::ours().and_then(|o| o.read::<proto::desk::Pass>(&s));
+        let Some(p) = p.filter(|p| self.me.as_ref().is_some_and(|me| p.is_for(me))) else { return };
+        if self.v2.pass.as_ref().is_none_or(|(_, old)| old.seq < p.seq) {
+            self.want_board |= p.seq > self.v2.board.seq;
+            self.v2.pass = Some((s, p));
+            self.dirty = true;
+        }
+    }
+
+    /// Run `job` for every device of every account (our own other devices included).
 
     fn deliver(&mut self, accounts: &[String], job: Job) {
         for a in accounts {
@@ -2259,9 +2299,14 @@ impl Core {
                 }
                 return Ok(());
             }
-            Body::Desk(k) => {
-                if mine && self.v2.desk.is_none() {
-                    self.v2.desk = Some(k);
+            Body::Desk(s) => {
+                self.take_pass(s);
+                return Ok(());
+            }
+            Body::Owner(o) => {
+                if mine && self.v2.owned.as_ref().is_none_or(|old| old.seq < o.seq) {
+                    self.want_board |= o.seq > self.v2.board.seq;
+                    self.v2.owned = Some(o);
                     self.dirty = true;
                 }
                 return Ok(());

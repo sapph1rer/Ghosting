@@ -1,9 +1,11 @@
-//! Reports of problems from inside the app, and the support desk that answers them. See `proto::desk`.
+//! Reports of problems from inside the app, and the support desk that answers them. See `proto::desk`, and `team` for who
+//! is at the desk.
+use super::team::{Live, Order};
 use super::Client;
 use crate::chat::now;
 use crate::envelope;
 use crate::net::{Outcome, Req};
-use proto::desk::{self, Add, Ask, Desk, DeskKey, Get, Head, Note, Thread, What, MAX_NOTE, MAX_PICTURE, MAX_PICTURES};
+use proto::desk::{self, Add, After, Ask, Dash, Desk, Get, Inbox, Knock, Note, Pass, Signed, Thread, What, MAX_NOTE, MAX_PICTURE, MAX_PICTURES};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -12,6 +14,8 @@ use std::time::{Duration, Instant};
 /// shortcut: asking instead of being told, fine for a few tickets a day; a phone that is locked hears of none until it is opened.
 const EVERY: Duration = Duration::from_secs(300);
 const DESK_EVERY: Duration = Duration::from_secs(120);
+/// While somebody sits at the dashboard.
+const DESK_LIVE: Duration = Duration::from_secs(10);
 const MAX_REPORTS: usize = 50;
 const MAX_INFO: usize = 4000;
 
@@ -20,6 +24,8 @@ const MAX_INFO: usize = 4000;
 pub struct Report {
     pub id: String,
     key: String,
+    /// Where it was sealed to: an answer has to come from there, or from who took over.
+    desk: Desk,
     pub kind: String,
     pub lines: Vec<Line>,
     /// The newest answer I have.
@@ -79,7 +85,7 @@ pub struct OpenCase {
     pub id: String,
     pub notes: Vec<CaseNote>,
     pub loaded: bool,
-    to: String,
+    pub(super) to: String,
 }
 
 /// Worth telling the user.
@@ -87,6 +93,10 @@ pub struct OpenCase {
 pub enum News {
     Answer(String),
     Ticket(String),
+    /// Somebody with the right password waits at the dashboard.
+    Login,
+    /// Something asked for there waits for a yes.
+    Order,
 }
 
 /// What an answer from the relay belongs to.
@@ -94,30 +104,55 @@ pub enum Asked {
     Sent(String),
     Look(String),
     Desk(What),
+    Board,
+    /// My own, with this number.
+    Publish(u64),
+    Dash(Knock),
 }
 
 pub struct Tickets {
-    jobs: VecDeque<Asked>,
+    pub(super) jobs: VecDeque<Asked>,
     busy: bool,
-    resume: Instant,
+    pub(super) resume: Instant,
     looked: Option<Instant>,
-    desk_looked: Option<Instant>,
+    pub(super) desk_looked: Option<Instant>,
+    pub(super) board_looked: Option<Instant>,
+    /// The number of the board that the relay has from me.
+    pub(super) published: u64,
     pub cases: Vec<Case>,
     pub case: Option<OpenCase>,
-    news: Vec<News>,
+    pub(super) news: Vec<News>,
+    /// Announcements already shown since the app was started.
+    pub(super) shown: Vec<String>,
+    // The owner's side of the dashboard.
+    pub(super) dash_looked: Option<Instant>,
+    /// Until when somebody watches the page with the logins.
+    pub(super) watched: Option<Instant>,
+    /// (session, the browser's key)
+    pub logins: Vec<(String, String)>,
+    /// Asked for in the browser, waiting for a yes here.
+    pub orders: Vec<Order>,
+    pub(super) live: Option<Live>,
+}
+
+impl Tickets {
+    /// Look at the inbox now, whenever that was last done.
+    pub fn desk_again(&mut self) {
+        self.desk_looked = None;
+    }
 }
 
 impl Default for Tickets {
     fn default() -> Self {
-        Tickets { jobs: VecDeque::new(), busy: false, resume: Instant::now(), looked: None, desk_looked: None, cases: vec![], case: None, news: vec![] }
+        Tickets { jobs: VecDeque::new(), busy: false, resume: Instant::now(), looked: None, desk_looked: None, board_looked: None, published: 0, cases: vec![], case: None, news: vec![], shown: vec![], dash_looked: None, watched: None, logins: vec![], orders: vec![], live: None }
     }
 }
 
-fn json(v: &impl Serialize) -> String {
+pub(super) fn json(v: &impl Serialize) -> String {
     serde_json::to_string(v).expect("serialize")
 }
 
-fn random_id() -> String {
+pub(super) fn random_id() -> String {
     crate::store::random::<16>().iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -126,7 +161,7 @@ fn ts(hour: i64) -> u64 {
 }
 
 /// `after` a moment ago, or never yet.
-fn due(last: Option<Instant>, every: Duration) -> bool {
+pub(super) fn due(last: Option<Instant>, every: Duration) -> bool {
     last.is_none_or(|t| t.elapsed() >= every)
 }
 
@@ -135,7 +170,10 @@ impl Client {
 
     /// A new report, or more about one there is. It is sent as soon as there is a connection.
     pub fn send_report(&mut self, to: Option<&str>, kind: &str, text: &str, info: &str, pictures: &[Vec<u8>]) -> Result<String, String> {
-        let d = Desk::ours().ok_or("This version can't send reports")?;
+        let Some(d) = self.core.v2.board.desks.first().cloned() else {
+            self.tickets.board_looked = None;
+            return Err("No connection to the support desk yet. Try again in a moment.".into());
+        };
         let text = text.trim();
         if text.is_empty() {
             return Err("Write what happened first".into());
@@ -152,7 +190,7 @@ impl Client {
             None if all.len() >= MAX_REPORTS => return Err("Delete an old report first".into()),
             None => {
                 let (key, public) = envelope::keypair();
-                all.insert(0, Report { id: desk::name(&public), key, kind: kind.into(), lines: vec![], last: 0, closed: false, unread: false, gone: false, out: vec![] });
+                all.insert(0, Report { id: desk::name(&public), key, desk: d.clone(), kind: kind.into(), lines: vec![], last: 0, closed: false, unread: false, gone: false, out: vec![] });
                 0
             }
         };
@@ -164,7 +202,7 @@ impl Client {
             r.out.push(Add { ticket: r.id.clone(), id: random_id(), sealed: d.seal(&r.id, &n)? });
         }
         r.lines.push(Line { ts: now(), desk: false, text: text.into(), pictures: pictures.len() as u8 });
-        (r.closed, r.gone) = (false, false);
+        (r.closed, r.gone, r.desk) = (false, false, d);
         let id = r.id.clone();
         self.core.dirty = true;
         self.tickets.resume = Instant::now();
@@ -197,14 +235,13 @@ impl Client {
 
     // ---------- the desk ----------
 
-    /// Makes this account the desk, once. Gives the public half, which has to be built into the apps and the relay.
-    pub fn found_desk(&mut self) -> Option<String> {
-        if self.core.v2.desk.is_none() {
-            self.core.v2.desk = Some(DeskKey::new());
-            self.core.share_desk();
-            self.core.dirty = true;
-        }
-        self.core.v2.desk.as_ref()?.public().map(|p| json(&p))
+    /// What lets this account answer reports, as long as the board says so.
+    fn pass(&self) -> Option<&Pass> {
+        self.core.v2.pass.as_ref().map(|(_, p)| p).filter(|p| self.core.v2.board.takes(p))
+    }
+
+    pub fn is_desk(&self) -> bool {
+        self.pass().is_some()
     }
 
     pub fn look_desk(&mut self) {
@@ -226,7 +263,7 @@ impl Client {
         if text.is_empty() || text.chars().count() > MAX_NOTE {
             return Err("the message is too long".into());
         }
-        let (mine, theirs) = self.core.v2.desk.as_ref().and_then(|d| d.answer(&c.id, &c.to, text)).ok_or("damaged")?;
+        let (mine, theirs) = self.pass().and_then(|p| p.answer(&c.id, &c.to, text)).ok_or("damaged")?;
         self.ask_desk(What::Answer { ticket: c.id.clone(), id: random_id(), mine, theirs });
         Ok(())
     }
@@ -239,8 +276,12 @@ impl Client {
         self.ask_desk(What::Delete { ticket: id.into() });
     }
 
-    fn ask_desk(&mut self, what: What) {
-        self.tickets.jobs.push_back(Asked::Desk(what));
+    pub(super) fn ask_desk(&mut self, what: What) {
+        self.ask(Asked::Desk(what));
+    }
+
+    pub(super) fn ask(&mut self, what: Asked) {
+        self.tickets.jobs.push_back(what);
         self.tickets.resume = Instant::now();
     }
 
@@ -248,16 +289,25 @@ impl Client {
 
     /// One thing at a time, after the state is on disk.
     pub(super) fn tend_tickets(&mut self) {
-        let t = &mut self.tickets;
-        if !self.online || t.busy || Instant::now() < t.resume {
+        if !self.online || self.tickets.busy || Instant::now() < self.tickets.resume {
             return;
+        }
+        self.tend_team();
+        let is_desk = self.is_desk();
+        let t = &mut self.tickets;
+        if std::mem::take(&mut self.core.want_board) {
+            t.board_looked = None;
+        }
+        if due(t.board_looked, EVERY) {
+            t.board_looked = Some(Instant::now());
+            t.jobs.push_front(Asked::Board);
         }
         let all = &self.core.v2.tickets;
         if due(t.looked, EVERY) {
             t.looked = Some(Instant::now());
             t.jobs.extend(all.iter().filter(|r| !r.gone && !r.closed && !r.waiting()).map(|r| Asked::Look(r.id.clone())));
         }
-        if self.core.v2.desk.is_some() && due(t.desk_looked, DESK_EVERY) {
+        if is_desk && due(t.desk_looked, if t.live.is_some() { DESK_LIVE } else { DESK_EVERY }) {
             t.desk_looked = Some(Instant::now());
             t.jobs.push_back(Asked::Desk(What::List));
         }
@@ -270,8 +320,18 @@ impl Client {
                     (Asked::Look(id.clone()), "ticket/get", json(&Get { ticket: id, after }))
                 }
                 Some(Asked::Desk(what)) => {
-                    let Some(k) = &self.core.v2.desk else { return };
-                    (Asked::Desk(what.clone()), "desk", json(&Ask { door: k.door().into(), what }))
+                    let Some((_, p)) = &self.core.v2.pass else { return };
+                    (Asked::Desk(what.clone()), "desk", json(&Ask { door: p.door().into(), what }))
+                }
+                Some(Asked::Board) => (Asked::Board, "board", json(&After { seq: self.core.v2.board.seq })),
+                Some(Asked::Publish(_)) => {
+                    let b = &self.core.v2.board;
+                    let Some(s) = self.core.v2.owned.as_ref().and_then(|o| o.key.say(b)) else { return };
+                    (Asked::Publish(b.seq), "board/put", json(&s))
+                }
+                Some(Asked::Dash(what)) => {
+                    let Some(o) = &self.core.v2.owned else { return };
+                    (Asked::Dash(what.clone()), "dash", json(&Dash { door: o.key.door().into(), what }))
                 }
                 _ => return,
             }
@@ -302,13 +362,15 @@ impl Client {
                 self.core.dirty = true;
             }
             Asked::Look(id) => {
+                let newer = &self.core.v2.board.desks;
                 let Some(r) = self.core.v2.tickets.iter_mut().find(|r| r.id == id) else { return };
                 match got.map(|b| serde_json::from_str::<Thread>(&b)) {
                     Ok(Ok(t)) => {
                         let before = r.lines.len();
                         for k in &t.notes {
                             r.last = r.last.max(k.n);
-                            if let Some(n) = Desk::ours().and_then(|d| d.open(&r.key, &k.sealed)) {
+                            let desks = std::iter::once(&r.desk).chain(newer.iter().take_while(|d| **d != r.desk));
+                            if let Some(n) = desk::answer_from(desks, &r.key, &k.sealed) {
                                 r.lines.push(Line { ts: ts(k.hour), desk: true, text: n.text, pictures: 0 });
                             }
                         }
@@ -326,24 +388,46 @@ impl Client {
                     _ => {}
                 }
             }
-            Asked::Desk(what) => self.desk_answer(what, got),
+            Asked::Desk(what) => {
+                self.desk_answer(what, got);
+                self.dash_stale();
+            }
+            Asked::Board => {
+                if let Some(s) = got.ok().and_then(|b| serde_json::from_str::<Signed>(&b).ok()) {
+                    self.take_board(&s);
+                }
+            }
+            Asked::Publish(seq) => match got {
+                Ok(_) => self.tickets.published = seq,
+                // The relay has one just as new or newer: maybe from another device of mine.
+                Err(Outcome::Never) => {
+                    self.tickets.published = seq;
+                    self.tickets.board_looked = None;
+                }
+                Err(_) => self.tickets.resume = Instant::now() + Duration::from_secs(15),
+            },
+            Asked::Dash(what) => self.dash_answer(what, got),
         }
     }
 
     fn desk_answer(&mut self, what: What, got: Result<String, Outcome>) {
-        let Some(k) = self.core.v2.desk.clone() else { return };
+        let Some(k) = self.pass().cloned() else { return };
         let body = match got {
             Ok(b) => b,
             // Nobody asked for the list just now.
-            Err(_) if matches!(what, What::List) => return,
+            Err(e) if matches!(what, What::List) => {
+                // The door is shut: the board I have is out of date.
+                self.core.want_board |= e == Outcome::Never;
+                return;
+            }
             Err(e) => {
-                self.core.notice = Some(if e == Outcome::Later { "No longer available" } else { "That didn't work. Try again." }.into());
+                self.tell(if e == Outcome::Later { "No longer available" } else { "That didn't work. Try again." });
                 return;
             }
         };
         match what {
             What::List => {
-                let Ok(heads) = serde_json::from_str::<Vec<Head>>(&body) else { return };
+                let Ok(Inbox { seq, heads }) = serde_json::from_str::<Inbox>(&body) else { return };
                 let mut junk = vec![];
                 self.tickets.cases = heads.into_iter().filter_map(|h| {
                     let Some(n) = k.open(&h.ticket, &h.first) else {
@@ -352,8 +436,10 @@ impl Client {
                     };
                     Some(Case { id: h.ticket, kind: n.kind, text: n.text, web: h.web, closed: h.closed, answered: h.answered, ts: ts(h.hour), n: h.n })
                 }).collect();
-                // Nobody can read these, and enough of them would push the real ones out of the list.
-                junk.iter().for_each(|t| self.delete_case(t));
+                // Nobody can read these, and enough of them would push the real ones out of the list. Only when I have all
+                // keys there are, or a report sealed to one that is on its way to me would be lost.
+                let sure = seq == self.core.v2.board.seq && k.has_all(&self.core.v2.board);
+                junk.iter().filter(|_| sure).for_each(|t| self.delete_case(t));
                 let seen = self.core.v2.desk_seen;
                 let new: Vec<_> = self.tickets.cases.iter().filter(|c| c.n > seen && !c.answered).map(|c| News::Ticket(c.text.clone())).collect();
                 self.tickets.news.extend(new);

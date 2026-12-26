@@ -9,6 +9,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 vodozemac = { workspace = true }
 getrandom = { workspace = true }
+argon2 = "0.5"
+sha2 = "0.10"
 tokio = { workspace = true, features = ["fs"] }
 axum = { version = "0.8", features = ["ws"] }
 rusqlite = { version = "0.42", features = ["bundled", "blob"] } # as in Tor (engine): one workspace can hold only one SQLite

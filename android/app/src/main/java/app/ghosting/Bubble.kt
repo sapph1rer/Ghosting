@@ -296,10 +296,12 @@ private fun Bubble(
     ) {
         Stack(
             head = {
-                if (c.group && !m.mine && first && !bare) Text(
-                    whoText(m.senderName), Modifier.padding(start = if (once) 14.dp else if (visual) 9.dp else 0.dp, top = if (once) 6.dp else if (visual) 3.dp else 0.dp, bottom = if (once) 0.dp else 2.dp),
-                    style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = nameColor(m.senderName), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+                if (c.group && !m.mine && first && !bare) Row(
+                    Modifier.padding(start = if (once) 14.dp else if (visual) 9.dp else 0.dp, top = if (once) 6.dp else if (visual) 3.dp else 0.dp, bottom = if (once) 0.dp else 2.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(whoText(m.senderName), Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = nameColor(m.senderName), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (m.senderDev) DevTag(Modifier.padding(start = 4.dp))
+                }
                 if (m.reply != null) Quote(quoted, if (m.mine) Color.White else MaterialTheme.colorScheme.primary, fg, Modifier.tap { quoted?.let { onJump(it.id) } })
             },
         ) {

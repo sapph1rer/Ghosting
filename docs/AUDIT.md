@@ -18,7 +18,8 @@ The shorter version for everybody is the [whitepaper](whitepaper.en.md).
 | 4 | `engine/src/store.rs` | 300 | Password, recovery phrase, emergency password, file format |
 | 5 | `engine/src/chat/call.rs`, `desktop/src/rtc.rs`, `android/.../Call.kt` | 1200 | Calls: signalling, keys, WebRTC settings |
 | 6 | `relay/src/` | 1400 | What the server stores; anonymous endpoints; rate limits |
-| 7 | `proto/src/desk.rs`, `relay/src/ticket.rs`, `engine/src/client/desk.rs` | 800 | Reports of problems: a key per report, sealed to a key built into the app, answers signed; the only pages our server makes itself |
+| 7 | `proto/src/desk.rs`, `relay/src/ticket.rs`, `engine/src/client/desk.rs` | 1000 | Reports of problems: a key per report, sealed to a key on the owner's signed board, answers signed |
+| 7b | `relay/src/dash.rs`, `relay/src/dash/dash.js`, `relay/box/`, `engine/src/client/team.rs` | 1200 | The owner's dashboard: the only login and the only script we serve. Password, then a yes in the app; `box.wasm` is `proto/src/envelope.rs` for the browser (`relay/box/build.sh`) |
 | 8 | `engine/src/clean.rs`, `engine/src/update.rs`, `engine/src/tor.rs` | 1070 | Parsers of untrusted files; signed updates; built-in Tor |
 
 ## 2. What is protected, and from whom
@@ -49,7 +50,9 @@ other end, global traffic correlation, and floods larger than the server's line.
 | Call key | 32 random bytes | Inside the call's offer | Encrypts every frame of sound and picture |
 | Data key | AES-256-GCM | In memory while unlocked | The local profile; wrapped by password, phrase, Windows Hello / DPAPI, Android Keystore |
 | Report key | X-Wing | Reporter's device, or the address of a page on the website | One per report; its hash is the report's name at the relay |
-| Desk keys | X-Wing + Ed25519 + 32 random bytes | The operator's Ghosting account, on all its devices and in its backup | Open reports, sign answers, and get the list from the relay, which knows only the hash of the third |
+| Owner key | Ed25519 + 32 random bytes | The owner's Ghosting account, on all its devices and in its backup; the public half in `proto/desk.json` | Signs the board (desk keys, team, announcements; numbered, no going back) and the team's passes. The relay knows the hash of the random part |
+| Desk key | X-Wing + Ed25519 | Everybody on the team, on all their devices and in their backups; sent in end-to-end encrypted messages | Opens reports, signs answers. A new one whenever somebody leaves the team |
+| Dashboard session | X-Wing, one pair on each side | Memory of the browser's page and of the owner's app | Reports to the browser, wishes to the app. The browser's is compared by six digits (20 bits, one try per yes) |
 | Update key | Ed25519, password-encrypted | Developer's computer only | Signs `update.json` |
 
 ## 4. A message, step by step
@@ -142,7 +145,9 @@ systemd unit gives the program no home, no capabilities, no core dumps and no sw
     message begin differently, so one can't pass for the other. Builds are not reproducible yet.
 12. **Reports written on the website reach the server as text** and are sealed there. Their page's address holds the key, so the server
     sees it again whenever the page is opened. Reports from the app are sealed on the device.
-13. **Identity is checked by people** (`safety_number`, `same_identity` in `engine/src/chat.rs`): 60 digits from SHA-512 over both account keys.
+13. **The dashboard's script comes from the server.** Who takes the server over can change it, read what the owner opens in it from then on, and
+    ask the app for things in the owner's name. Answers, closing and deleting need no further yes; the dev role and announcements do.
+14. **Identity is checked by people** (`safety_number`, `same_identity` in `engine/src/chat.rs`): 60 digits from SHA-512 over both account keys.
     Until they do, whoever swapped an ID on its way to the user stays unnoticed.
 
 ## 9. Dependencies

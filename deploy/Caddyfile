@@ -45,6 +45,19 @@ ghostrelay.link {
 		reverse_proxy 127.0.0.1:8080
 	}
 
+	# The dashboard. The relay sends its own, stricter headers: only this page has a script.
+	@desk path /desk /desk/*
+	handle @desk {
+		header {
+			Strict-Transport-Security "max-age=31536000"
+			-Server
+		}
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy 127.0.0.1:8080
+	}
+
 	# The website: plain files. No program, no database, no script, so nothing to inject into.
 	handle {
 		root * /var/www/ghosting

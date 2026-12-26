@@ -168,10 +168,10 @@ private fun AddStory(s: AppState, onClose: () -> Unit) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 32.dp), Arrangement.spacedBy(12.dp)) {
                 Text(tr("New story"), Modifier.padding(start = 8.dp), style = MaterialTheme.typography.titleLarge)
                 Section(note = tr("Gone after 24 hours. End-to-end encrypted.")) {
-                    SettingRow(Icons.Filled.PhotoCamera, tr("Photo or video"), tile = Tile.pink) { how = "camera" }
-                    SettingRow(Icons.Filled.TextFields, tr("Text"), tile = Tile.violet) { how = "text" }
+                    SettingRow(Icons.Filled.PhotoCamera, tr("Photo or video")) { how = "camera" }
+                    SettingRow(Icons.Filled.TextFields, tr("Text")) { how = "text" }
                 }
-                Section { SettingRow(Icons.Filled.Group, tr("Who can see it"), if (seeing == people.size) tr("All contacts") else "$seeing / ${people.size}", Tile.green) { how = "people" } }
+                Section { SettingRow(Icons.Filled.Group, tr("Who can see it"), if (seeing == people.size) tr("All contacts") else "$seeing / ${people.size}") { how = "people" } }
             }
         }
         "camera" -> CameraDialog(onClose, { f, _ -> onClose(); s.work({ s.toast = tr("Story shared") }) { it.storyFile(f.name, f.bytes) } }, onClip = { fd, _ ->

@@ -125,7 +125,11 @@ The app reads a small note from our website about the newest version. It install
 
 ### 4.8 Reports of problems
 
-Every report has an X-Wing key pair of its own, made on the reporter's device. Its name at the relay is the SHA-256 of the public half, so nobody can start a report under somebody else's name without that key. What you write is sealed with HPKE to the support desk's key, which is built into the app; answers are sealed to the report's key and signed by the desk with Ed25519, so our server can neither read a report from the app nor invent an answer. The desk's private keys are in the operator's own Ghosting account and not on the server.
+Every report has an X-Wing key pair of its own, made on the reporter's device. Its name at the relay is the SHA-256 of the public half, so nobody can start a report under somebody else's name without that key. What you write is sealed with HPKE to the support desk's key; answers are sealed to the report's key and signed by the desk with Ed25519, so our server can neither read a report from the app nor invent an answer.
+
+One public key is built into the app: the owner's (Ed25519). It signs the *board*, a numbered list with the desk's public keys, the fingerprints of the accounts on the team, and the announcements. Apps never go back to a board with a lower number. The desk's private keys reach the team inside ordinary end-to-end encrypted messages. When somebody leaves the team, the owner's app makes a new desk key and gives it to the others, so what is written from then on can't be opened by the person who left, not even together with our server.
+
+The owner can also answer in a browser, on the [dashboard](/en/dashboard/). The server knows the password's hash, and nothing else: the owner's app opens the reports and passes them to the browser in the same HPKE envelopes, sealed to a key the browser made for this login. Six digits (from the SHA-256 of that key) on both screens show that no other key was put in between. The dev role and announcements are signed only after a yes in the app.
 
 A report written on the website is different: the server gets it as text and seals it. A server that somebody has taken over could read such reports from then on.
 

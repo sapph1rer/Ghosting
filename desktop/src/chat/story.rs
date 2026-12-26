@@ -287,7 +287,7 @@ impl Unlocked {
             ui.add_space(8.0);
             theme::section(ui, None, None, |ui| {
                 let count = if seeing == all.len() { tr("All contacts").to_string() } else { format!("{seeing} / {}", all.len()) };
-                if theme::nav_row(ui, (icon::USERS, theme::tile::GREEN), tr("Who can see it"), &count, false, false).clicked() {
+                if theme::nav_row(ui, icon::USERS, tr("Who can see it"), &count, false, false).clicked() {
                     next = Some(Dialog::StoryPeople { picks: self.c.core.audience().into_iter().collect(), text: std::mem::take(text), on: *on });
                 }
             });

@@ -166,7 +166,7 @@ fun UpdateRow(s: AppState) {
     val st = s.updates.state
     val title = when (st) { is Updates.State.Found -> "Update"; is Updates.State.Ready -> "Install"; else -> "Check for updates" }
     val value = when (st) {
-        Updates.State.Idle -> BuildConfig.VERSION_NAME
+        Updates.State.Idle -> null
         Updates.State.Checking -> tr("Checking…")
         Updates.State.Latest -> tr("Up to date")
         is Updates.State.Found -> st.new.version
@@ -174,5 +174,5 @@ fun UpdateRow(s: AppState) {
         is Updates.State.Loading -> "${(st.part * 100).toInt()}%"
         is Updates.State.Failed -> tr("Try again")
     }
-    SettingRow(Icons.Filled.SystemUpdate, tr(title), value, Tile.green, sub = (st as? Updates.State.Failed)?.text) { s.updates.go(s.proxy()) }
+    SettingRow(Icons.Filled.SystemUpdate, tr(title), value, sub = (st as? Updates.State.Failed)?.text) { s.updates.go(s.proxy()) }
 }

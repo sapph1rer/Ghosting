@@ -8,7 +8,7 @@ use axum::{
     Extension, Form, Json, Router,
 };
 use proto::{
-    desk::{self, Add, Ask, Desk, Get, Note, What, KINDS, MAX_NOTE},
+    desk::{self, Add, After, Ask, Board, Desk, Get, Inbox, Note, Owner, Signed, What, KINDS, MAX_NOTE},
     envelope, valid_blob, MAX_ENVELOPE,
 };
 use std::net::IpAddr;
@@ -22,8 +22,39 @@ pub fn routes() -> Router<Shared> {
         .route("/v2/ticket/add", post(add))
         .route("/v2/ticket/get", post(read))
         .route("/v2/desk", post(at_desk))
+        .route("/v2/board", post(board))
+        .route("/v2/board/put", post(put_board))
         .route("/ticket", post(web_new))
         .route("/ticket/{key}", get(web_read).post(web_more))
+}
+
+/// Where reports go now. None: the owner hasn't set up a desk.
+fn desk_of(r: &Shared) -> Option<Desk> {
+    r.board.lock().unwrap().0.desks.first().cloned()
+}
+
+/// The board, if there is a newer one than the app has.
+async fn board(State(r): State<Shared>, Json(a): Json<After>) -> Response {
+    let b = r.board.lock().unwrap();
+    match &b.1 {
+        Some(s) if b.0.seq > a.seq => Json(s).into_response(),
+        _ => StatusCode::OK.into_response(),
+    }
+}
+
+async fn put_board(State(r): State<Shared>, Json(s): Json<Signed>) -> Result<StatusCode, StatusCode> {
+    let new: Board = Owner::ours().and_then(|o| o.read(&s)).filter(Board::sane).ok_or(StatusCode::FORBIDDEN)?;
+    // Under the database's lock, so of two at the same time the newer one stays.
+    let me = r.clone();
+    r.db(move |db| {
+        let newer = new.seq > me.board.lock().unwrap().0.seq;
+        if newer {
+            db.put_board(&s)?;
+            *me.board.lock().unwrap() = (new, Some(s));
+        }
+        Ok(if newer { StatusCode::OK } else { StatusCode::CONFLICT })
+    })
+    .await
 }
 
 fn valid(a: &Add) -> bool {
@@ -31,7 +62,7 @@ fn valid(a: &Add) -> bool {
 }
 
 async fn add(State(r): State<Shared>, Extension(ip): Extension<IpAddr>, Json(a): Json<Add>) -> Result<StatusCode, StatusCode> {
-    Desk::ours().ok_or(StatusCode::NOT_FOUND)?;
+    desk_of(&r).ok_or(StatusCode::NOT_FOUND)?;
     if !valid(&a) {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -52,12 +83,16 @@ async fn read(State(r): State<Shared>, Json(g): Json<Get>) -> Result<Response, S
 }
 
 async fn at_desk(State(r): State<Shared>, Json(a): Json<Ask>) -> Result<Response, StatusCode> {
-    if !Desk::ours().is_some_and(|d| d.lets_in(&a.door)) {
-        return Err(StatusCode::FORBIDDEN);
-    }
+    let seq = {
+        let b = r.board.lock().unwrap();
+        if !b.0.lets_in(&a.door) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        b.0.seq
+    };
     let done = |()| StatusCode::OK.into_response();
     match a.what {
-        What::List => r.db(|s| s.tickets()).await.map(|l| Json(l).into_response()),
+        What::List => r.db(|s| s.tickets()).await.map(|heads| Json(Inbox { seq, heads }).into_response()),
         What::Get { ticket } => Ok(Json(r.db(move |s| s.thread(&ticket, 0, true)).await?.ok_or(StatusCode::NOT_FOUND)?).into_response()),
         What::Answer { ticket, id, mine, theirs } => {
             let a = Add { ticket, id, sealed: theirs };
@@ -136,7 +171,7 @@ async fn write(r: &Shared, ip: IpAddr, h: &HeaderMap, key: &str, f: &Filled) -> 
     if elsewhere || !f.website.is_empty() || text.is_empty() || text.chars().count() > MAX_NOTE {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let d = Desk::ours().ok_or(StatusCode::NOT_FOUND)?;
+    let d = desk_of(r).ok_or(StatusCode::NOT_FOUND)?;
     let public = envelope::public(key).ok_or(StatusCode::NOT_FOUND)?;
     let ticket = desk::name(&public);
     let kind = KINDS.into_iter().find(|k| *k == f.kind).unwrap_or("other").to_string();
@@ -188,9 +223,10 @@ async fn web_read(State(r): State<Shared>, Path(part): Path<String>, uri: axum::
         let t = ticket.clone();
         Some((r.db(move |s| s.thread(&t, 0, false)).await.ok()??, key, ticket))
     };
-    let (Some((thread, key, ticket)), Some(d)) = (found.await, Desk::ours()) else { return sorry(l, StatusCode::NOT_FOUND) };
+    let desks = r.board.lock().unwrap().0.desks.clone();
+    let Some((thread, key, ticket)) = found.await else { return sorry(l, StatusCode::NOT_FOUND) };
     let notes: String = thread.notes.iter().filter_map(|k| {
-        let n: Note = if k.desk { d.open(&key, &k.sealed)? } else { serde_json::from_slice(&envelope::open(&key, &ticket, &k.sealed)?).ok()? };
+        let n: Note = if k.desk { desk::answer_from(&desks, &key, &k.sealed)? } else { serde_json::from_slice(&envelope::open(&key, &ticket, &k.sealed)?).ok()? };
         let (class, who) = if k.desk { ("desk", "Ghosting") } else { ("me", l.say("You", "คุณ")) };
         Some(format!("<li class=\"{class}\"><b>{who}</b><p>{}</p></li>\n", escape(&n.text).replace('\n', "<br>")))
     }).collect();

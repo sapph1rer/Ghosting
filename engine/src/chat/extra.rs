@@ -63,7 +63,9 @@ struct Backup {
     #[serde(default)]
     folders: Vec<Folder>,
     #[serde(default)]
-    desk: Option<proto::desk::DeskKey>,
+    pass: Option<(proto::desk::Signed, proto::desk::Pass)>,
+    #[serde(default)]
+    owned: Option<crate::client::Owned>,
     server: String,
     proxy: Option<String>,
 }
@@ -1121,7 +1123,8 @@ impl Core {
             default_ttl: self.v2.default_ttl,
             invites: self.v2.invites.clone(),
             folders: self.v2.folders.clone(),
-            desk: self.v2.desk.clone(),
+            pass: self.v2.pass.clone(),
+            owned: self.v2.owned.clone(),
             server: self.server.clone(),
             proxy: self.v2.proxy.clone(),
         };
@@ -1138,7 +1141,7 @@ impl Core {
         d.account_key = Some(b.account_key);
         d.me = Some(me);
         d.chats = b.chats;
-        d.saved = Saved { restore: Some(b.restore), names: b.names, profile: b.profile, profiles: b.profiles, gone: b.gone, blocked: b.blocked, hide_profile: b.hide_profile, default_ttl: b.default_ttl, invites: b.invites, folders: b.folders, desk: b.desk, proxy: b.proxy, backup_key: Some(b64(key)), ..Default::default() };
+        d.saved = Saved { restore: Some(b.restore), names: b.names, profile: b.profile, profiles: b.profiles, gone: b.gone, blocked: b.blocked, hide_profile: b.hide_profile, default_ttl: b.default_ttl, invites: b.invites, folders: b.folders, pass: b.pass, owned: b.owned, proxy: b.proxy, backup_key: Some(b64(key)), ..Default::default() };
         let mut c = Self::from_disk(d);
         c.v2.names.insert(c.device.clone(), c.device_name.clone());
         c.dirty = true;

@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Cyclone
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Dns
@@ -135,17 +136,17 @@ fun Section(title: String? = null, note: String? = null, content: @Composable Co
     note?.let { Text(it, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
 }
 
-/** One line of settings: a coloured icon, the name, and on the right what it is set to. */
+/** One line of settings: an icon, the name, and on the right what it is set to. */
 @Composable
 fun SettingRow(
-    icon: ImageVector?, title: String, value: String? = null, tile: Color = Tile.blue, color: Color? = null, sub: String? = null,
+    icon: ImageVector?, title: String, value: String? = null, color: Color? = null, sub: String? = null,
     trailing: @Composable (() -> Unit)? = null, onClick: (() -> Unit)? = null,
 ) = Row(
     Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).heightIn(min = 58.dp).padding(horizontal = 16.dp, vertical = 8.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
     if (icon != null) {
-        IconTile(icon, tile)
+        RowIcon(icon, color)
         Spacer(Modifier.width(16.dp))
     }
     Column(Modifier.weight(1f)) {
@@ -156,13 +157,17 @@ fun SettingRow(
     if (trailing != null) trailing()
 }
 
+/** Quiet on purpose: in a list only what is out of the ordinary has a colour. */
 @Composable
-fun SwitchRow(icon: ImageVector?, title: String, on: Boolean, tile: Color = Tile.blue, enabled: Boolean = true, sub: String? = null, onChange: (Boolean) -> Unit) = Row(
+private fun RowIcon(icon: ImageVector, color: Color? = null) = Icon(icon, null, Modifier.size(24.dp), tint = color ?: MaterialTheme.colorScheme.onSurfaceVariant)
+
+@Composable
+fun SwitchRow(icon: ImageVector?, title: String, on: Boolean, enabled: Boolean = true, sub: String? = null, onChange: (Boolean) -> Unit) = Row(
     Modifier.fillMaxWidth().toggleable(on, enabled, role = Role.Switch, onValueChange = onChange).heightIn(min = 58.dp).padding(horizontal = 16.dp, vertical = 8.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
     if (icon != null) {
-        IconTile(icon, tile)
+        RowIcon(icon)
         Spacer(Modifier.width(16.dp))
     }
     Column(Modifier.weight(1f).padding(end = 12.dp)) {
@@ -203,26 +208,28 @@ fun SettingsScreen(s: AppState) {
                 FilledTonalIconButton({ qr = true }) { Icon(Icons.Outlined.QrCode2, tr("My QR code")) }
             }
         }
+        // On the right only what is out of the ordinary.
         Section {
-            SettingRow(Icons.Filled.Devices, tr("Linked devices"), (s.ghost?.devices()?.size ?: 0).toString(), Tile.orange) { s.screen = Screen.Devices }
+            SettingRow(Icons.Filled.Notifications, tr("Notifications"), if (s.notifications) null else tr("Off")) { s.screen = Screen.Notifications }
+            SettingRow(Icons.Filled.Lock, tr("Privacy")) { s.screen = Screen.Privacy }
+            SettingRow(Icons.Filled.Palette, tr("Appearance")) { s.screen = Screen.Appearance }
         }
         Section {
-            SettingRow(Icons.Filled.Notifications, tr("Notifications"), onOff(s.notifications), Tile.red) { s.screen = Screen.Notifications }
-            SettingRow(Icons.Filled.Lock, tr("Privacy and security"), tile = Tile.green) { s.screen = Screen.Privacy }
-            SettingRow(Icons.Filled.Key, tr("Backup and recovery"), tile = Tile.teal) { s.screen = Screen.Backup }
+            SettingRow(Icons.Filled.Devices, tr("Linked devices"), s.ghost?.devices()?.size?.takeIf { it > 1 }?.toString()) { s.screen = Screen.Devices }
+            SettingRow(Icons.Filled.Key, tr("Backup and recovery")) { s.screen = Screen.Backup }
+            SettingRow(Icons.Filled.Dns, tr("Connection"), if (s.online) null else tr("Connecting…")) { s.screen = Screen.Network }
+        }
+        val cases = remember(s.tick) { s.ghost?.takeIf { it.isDesk() }?.cases()?.count { it.fresh } }
+        val dash = remember(s.tick) { s.ghost?.takeIf { it.isOwner() }?.let { if (it.logins().size + it.orders().size > 0) "Waiting for you" else if (it.dashLive()) "On" else "" } }
+        if (cases != null || dash != null) Section {
+            if (cases != null) SettingRow(Icons.Filled.Inbox, tr("Support inbox"), cases.takeIf { it > 0 }?.toString()) { s.screen = Screen.Desk() }
+            if (dash != null) SettingRow(Icons.Filled.Dashboard, tr("Dashboard"), dash.takeIf { it.isNotEmpty() }?.let { tr(it) }) { s.screen = Screen.Dash }
         }
         Section {
-            SettingRow(Icons.Filled.Palette, tr("Appearance"), tr(s.theme.label), Tile.violet) { s.screen = Screen.Appearance }
-            SettingRow(Icons.Filled.Dns, tr("Connection"), tr(if (s.online) "Connected" else "Connecting…"), Tile.grey) { s.screen = Screen.Network }
-        }
-        Section {
+            val answers = remember(s.tick) { s.ghost?.reports()?.count { it.fresh } ?: 0 }
+            SettingRow(Icons.Filled.BugReport, tr("Report a problem"), if (answers > 0) tr("New answer") else null) { s.screen = Screen.Report() }
             UpdateRow(s)
-            val (answers, cases) = remember(s.tick) { (s.ghost?.reports()?.count { it.fresh } ?: 0) to s.ghost?.takeIf { it.isDesk() }?.cases()?.count { it.fresh } }
-            SettingRow(Icons.Filled.BugReport, tr("Report a problem"), if (answers > 0) tr("New answer") else null, Tile.orange) { s.screen = Screen.Report() }
-            if (cases != null) SettingRow(Icons.Filled.Inbox, tr("Support inbox"), cases.takeIf { it > 0 }?.toString(), Tile.teal) { s.screen = Screen.Desk() }
-        }
-        Section {
-            SettingRow(Icons.AutoMirrored.Filled.Logout, tr("Sign out"), tile = Tile.red, color = MaterialTheme.colorScheme.error) { leaving = true }
+            SettingRow(Icons.AutoMirrored.Filled.Logout, tr("Sign out"), color = MaterialTheme.colorScheme.error) { leaving = true }
         }
         Text("Ghosting ${BuildConfig.VERSION_NAME}", Modifier.fillMaxWidth().padding(vertical = 8.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -318,7 +325,7 @@ fun ProfileScreen(s: AppState) {
             SettingRow(null, saved.ifBlank { tr("Add your name") }, sub = tr("Your name")) { naming = true }
             SettingRow(null, shortId(me), sub = tr("My ID"), trailing = { Icon(Icons.Outlined.ContentCopy, tr("Copy ID"), tint = MaterialTheme.colorScheme.primary) }) { s.copy(me); s.toast = tr("ID copied") }
         }
-        if (tag != null) Section { SettingRow(Icons.Filled.Delete, tr("Remove picture"), tile = Tile.red, color = MaterialTheme.colorScheme.error) { save(saved, null) } }
+        if (tag != null) Section { SettingRow(Icons.Filled.Delete, tr("Remove picture"), color = MaterialTheme.colorScheme.error) { save(saved, null) } }
     }
     if (naming) {
         var name by remember { mutableStateOf(saved) }
@@ -348,9 +355,9 @@ fun NotificationsScreen(s: AppState, activity: MainActivity) {
     if (picking) Choice(tr("What to show"), Reveal.entries, s.reveal, { tr(it.label) }, { picking = false }, s::changeReveal)
     Page(tr("Notifications"), s) {
         Section(note = if (s.reveal == Reveal.MESSAGE) tr("Android and apps that read notifications can see them.") else null) {
-            SwitchRow(Icons.Filled.Notifications, tr("Show notifications"), on, Tile.red, onChange = ::change)
-            if (on) SettingRow(Icons.Filled.Visibility, tr("What to show"), tr(s.reveal.label), Tile.blue) { picking = true }
-            SwitchRow(Icons.Filled.PhonelinkLock, tr("Hide on the lock screen"), s.hideOnLockScreen, Tile.violet, enabled = on, onChange = s::changeHideOnLockScreen)
+            SwitchRow(Icons.Filled.Notifications, tr("Show notifications"), on, onChange = ::change)
+            if (on) SettingRow(Icons.Filled.Visibility, tr("What to show"), tr(s.reveal.label)) { picking = true }
+            SwitchRow(Icons.Filled.PhonelinkLock, tr("Hide on the lock screen"), s.hideOnLockScreen, enabled = on, onChange = s::changeHideOnLockScreen)
         }
         val host = s.pushEndpoint?.let { android.net.Uri.parse(it).host }
         // Asked again on coming back from the system's question about the battery.
@@ -361,13 +368,13 @@ fun NotificationsScreen(s: AppState, activity: MainActivity) {
             activity.startActivity(ask)
         }
         Section(tr("When the app is asleep"), tr("Neither uses Google. While locked, you only hear that something may be waiting.")) {
-            SwitchRow(Icons.Filled.Sync, tr("Stay connected"), s.background, Tile.blue, sub = tr("Uses more battery")) {
+            SwitchRow(Icons.Filled.Sync, tr("Stay connected"), s.background, sub = tr("Uses more battery")) {
                 s.changeBackground(it)
                 if (it && limited) unlimited()
             }
-            if (s.background && limited) SettingRow(Icons.Filled.BatteryAlert, tr("Android may stop it to save battery"), tr("Allow"), Tile.orange) { unlimited() }
+            if (s.background && limited) SettingRow(Icons.Filled.BatteryAlert, tr("Android may stop it to save battery"), tr("Allow")) { unlimited() }
             SwitchRow(
-                Icons.Filled.Sensors, tr("Use a push app"), s.push, Tile.green,
+                Icons.Filled.Sensors, tr("Use a push app"), s.push,
                 sub = if (!s.push) "UnifiedPush" else host ?: tr("Waiting for the push app…"),
             ) { s.changePush(activity, it) }
         }
@@ -404,23 +411,23 @@ fun PrivacyScreen(s: AppState, activity: MainActivity) {
     fun minutes(m: Int) = if (m == 0) tr("Now") else tr("%d min", m)
     Page(tr("Privacy and security"), s) {
         Section(tr("App lock"), if (s.lockOff) tr("Anyone who can open this phone can read your chats.") else null) {
-            SwitchRow(Icons.Filled.Lock, tr("Lock the app"), !s.lockOff, Tile.red) { locking = it }
+            SwitchRow(Icons.Filled.Lock, tr("Lock the app"), !s.lockOff) { locking = it }
             if (s.lockOff) return@Section
-            SwitchRow(Icons.Filled.Fingerprint, tr("Quick unlock"), quick, Tile.green, sub = tr(if (lockReady || quick) "Fingerprint, face or PIN" else "Set up a screen lock first"), onChange = ::setQuick)
-            SettingRow(Icons.Filled.Timer, tr("Auto-lock"), minutes(s.autoLockMinutes), Tile.blue) { auto = true }
-            SwitchRow(Icons.Filled.PhonelinkLock, tr("Lock when the screen turns off"), s.lockOnScreenOff, Tile.violet, onChange = s::changeLockOnScreenOff)
+            SwitchRow(Icons.Filled.Fingerprint, tr("Quick unlock"), quick, sub = tr(if (lockReady || quick) "Fingerprint, face or PIN" else "Set up a screen lock first"), onChange = ::setQuick)
+            SettingRow(Icons.Filled.Timer, tr("Auto-lock"), minutes(s.autoLockMinutes)) { auto = true }
+            SwitchRow(Icons.Filled.PhonelinkLock, tr("Lock when the screen turns off"), s.lockOnScreenOff, onChange = s::changeLockOnScreenOff)
         }
         if (!s.lockOff) Section(note = tr("Entering it on the lock screen erases this phone's data.")) {
-            SettingRow(Icons.Filled.Emergency, tr("Emergency password"), onOff(duress), Tile.red) { asking = true }
+            SettingRow(Icons.Filled.Emergency, tr("Emergency password"), onOff(duress)) { asking = true }
         }
         Section(tr("Who sees what"), tr("Anyone who has your ID sees your name and picture when they add you.")) {
-            SwitchRow(Icons.Filled.AccountCircle, tr("Show my profile when added"), !hideProfile, Tile.green) { on -> hideProfile = !on; s.act { it.setHideProfile(!on) } }
+            SwitchRow(Icons.Filled.AccountCircle, tr("Show my profile when added"), !hideProfile) { on -> hideProfile = !on; s.act { it.setHideProfile(!on) } }
         }
         Section(tr("Messages")) {
-            SettingRow(Icons.Filled.Timer, tr("Timer for new chats"), ttlText(ttl), Tile.pink) { timer = true }
-            SettingRow(Icons.Filled.Block, tr("Blocked people"), "${blocked.size}", Tile.red) { showBlocked = true }
-            SwitchRow(Icons.Filled.ScreenshotMonitor, tr("Block screenshots"), s.blockScreenshots, Tile.orange) { s.changeBlockScreenshots(activity, it) }
-            SettingRow(Icons.Filled.ContentPaste, tr("Clear clipboard"), tr("%d sec", s.clipboardSeconds), Tile.teal) { clip = true }
+            SettingRow(Icons.Filled.Timer, tr("Timer for new chats"), ttlText(ttl)) { timer = true }
+            SettingRow(Icons.Filled.Block, tr("Blocked people"), "${blocked.size}") { showBlocked = true }
+            SwitchRow(Icons.Filled.ScreenshotMonitor, tr("Block screenshots"), s.blockScreenshots) { s.changeBlockScreenshots(activity, it) }
+            SettingRow(Icons.Filled.ContentPaste, tr("Clear clipboard"), tr("%d sec", s.clipboardSeconds)) { clip = true }
         }
     }
     if (timer) Choice(tr("Timer for new chats"), TTL_CHOICES, ttl, { ttlText(it) }, { timer = false }) { t -> s.act { it.setDefaultTtl(t) } }
@@ -536,10 +543,10 @@ fun BackupScreen(s: AppState, activity: MainActivity) {
     }
     Page(tr("Backup and recovery"), s) {
         Section(note = tr("12 words that open your data if you forget the password.")) {
-            SettingRow(Icons.Filled.Key, tr("Recovery phrase"), onOff(recovery), Tile.teal) { making = true }
+            SettingRow(Icons.Filled.Key, tr("Recovery phrase"), onOff(recovery)) { making = true }
         }
         if (s.primary) Section(tr("Account backup"), if (ready) tr("Restoring needs your 12 words. Files are not included.") else tr("Create a new recovery phrase first.")) {
-            SwitchRow(Icons.Filled.Forum, tr("Include my messages"), messages, Tile.blue, enabled = ready) { messages = it }
+            SwitchRow(Icons.Filled.Forum, tr("Include my messages"), messages, enabled = ready) { messages = it }
             Box(Modifier.padding(16.dp)) { BigButton(tr("Save backup…"), ready) { file.launch("ghosting-${java.time.LocalDate.now()}.backup") } }
         }
     }
@@ -556,8 +563,8 @@ fun AppearanceScreen(s: AppState) {
             }
         }
         Section {
-            SettingRow(Icons.Filled.Wallpaper, tr("Chat theme"), tr(s.look.preset.label), Tile.pink) { s.screen = Screen.Theme(null) }
-            SettingRow(Icons.Filled.Language, tr("Language"), Lang.name(Lang.pref), Tile.violet) { languages = true }
+            SettingRow(Icons.Filled.Wallpaper, tr("Chat theme"), tr(s.look.preset.label)) { s.screen = Screen.Theme(null) }
+            SettingRow(Icons.Filled.Language, tr("Language"), Lang.name(Lang.pref)) { languages = true }
         }
     }
     if (languages) Choice(tr("Language"), Lang.options, Lang.pref, { Lang.name(it) }, { languages = false }, s::changeLanguage)
@@ -607,11 +614,11 @@ fun NetworkScreen(s: AppState) {
     if (tor && !s.online) LaunchedEffect(Unit) { while (true) { ready = torProgress()?.toInt() ?: 0; delay(400) } }
     Page(tr("Connection"), s) {
         Section {
-            SettingRow(if (s.online) Icons.Filled.CloudDone else Icons.Filled.CloudSync, tr(if (s.online) "Connected" else "Connecting…"), tile = if (s.online) Tile.green else Tile.orange)
+            SettingRow(if (s.online) Icons.Filled.CloudDone else Icons.Filled.CloudSync, tr(if (s.online) "Connected" else "Connecting…"), color = if (s.online) Brand.green else null)
         }
         Section(note = tr("Hides your IP address from everyone, us included. Messages take a little longer.")) {
             val state = if (!tor) null else if (s.online) tr("Connected through Tor") else "${tr("Connecting to Tor…")} $ready%"
-            SwitchRow(Icons.Filled.Cyclone, tr("Use Tor"), tor, Tile.violet, sub = state) { on -> s.act { it.setNetwork(SERVER, if (on) TOR else "") } }
+            SwitchRow(Icons.Filled.Cyclone, tr("Use Tor"), tor, sub = state) { on -> s.act { it.setNetwork(SERVER, if (on) TOR else "") } }
         }
         AnimatedVisibility(!tor) {
             Column {
@@ -637,7 +644,7 @@ fun DevicesScreen(s: AppState) {
             devices.forEach { d ->
                 val phone = d.name.startsWith("Android")
                 SettingRow(
-                    if (phone) Icons.Filled.Smartphone else Icons.Filled.Computer, d.name, tile = if (phone) Tile.green else Tile.blue,
+                    if (phone) Icons.Filled.Smartphone else Icons.Filled.Computer, d.name,
                     sub = if (d.`this`) tr("This device") else shortId(d.id),
                     trailing = if (s.primary && !d.`this`) ({ TextButton({ revoke = d.id }) { Text(tr("Revoke"), color = MaterialTheme.colorScheme.error) } }) else null,
                 )

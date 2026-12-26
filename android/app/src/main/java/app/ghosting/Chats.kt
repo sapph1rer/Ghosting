@@ -466,6 +466,7 @@ private fun ChatRow(s: AppState, c: ChatView, picked: Boolean, onLongClick: () -
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                 Text(c.title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (c.verified) Icon(Icons.Filled.Verified, tr("Verified"), Modifier.padding(start = 4.dp).size(16.dp), tint = Brand.green)
+                if (c.dev) DevTag(Modifier.padding(start = 4.dp))
                 if (c.muted) Icon(Icons.AutoMirrored.Outlined.VolumeOff, tr("Muted"), Modifier.padding(start = 4.dp).size(15.dp), tint = quiet)
             }
             c.previewState?.let { StateIcon(it, MaterialTheme.colorScheme.primary, Modifier.padding(horizontal = 4.dp).size(16.dp)) }

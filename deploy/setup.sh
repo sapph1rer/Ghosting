@@ -59,6 +59,7 @@ if [ "$turn" != "$(cat /etc/turnserver.conf 2>/dev/null)" ] || ! cmp -s coturn.c
     systemctl restart coturn || echo "The server for calls didn't start; everything else works." >&2
 fi
 
+[ -e /etc/ghosting-dashboard.hash ] || install -m 600 /dev/null /etc/ghosting-dashboard.hash # filled by dashboard.sh
 unit=$(sed "s/ghostrelay\.link/$domain/g" ghosting-relay.service)
 [ -n "$ntfy" ] || unit=$(sed '/GHOSTING_PUSH/d' <<<"$unit")
 # An update of the website alone doesn't disconnect anybody.

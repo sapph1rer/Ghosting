@@ -8,6 +8,13 @@ New
 
 - Report a problem without leaving the app: write, add pictures and send, all on one page. The answer comes back to the same place. Everything is encrypted on your device, and your ID isn't in it.
 - The website has a form for it too. No account is needed; you get a secret page where the answer appears.
+- People on the Ghosting team have a dev tag beside their name. It is signed, so nobody can copy it.
+- Urgent announcements from us appear when you open the app. You can turn off each one for good, and nobody learns whether you have read it.
+- We answer reports on a dashboard. [What it can and can't do](https://ghostrelay.link/en/dashboard/) is public.
+
+Changed
+
+- Settings are tidier: fewer rows in clear groups, calm icons, and a word on the right only when something needs you. On the PC the keyboard shortcuts moved into General.
 
 ## 0.7.1 · 26 December 2026
 

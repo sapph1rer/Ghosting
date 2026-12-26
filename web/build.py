@@ -114,7 +114,7 @@ for side, lang in enumerate(("en", "th")):
     pages = {"": ("[[Ghosting: a private messenger for Windows and Android||Ghosting: แอปแชทส่วนตัวสำหรับ Windows และ Android]]", "[[End-to-end encrypted chats, groups and files. No phone number, no e-mail, no ads.||แชท กลุ่ม และไฟล์ที่เข้ารหัสจากต้นทางถึงปลายทาง ไม่ใช้เบอร์โทร ไม่ใช้อีเมล ไม่มีโฆษณา]]", home)}
     pages["support/"] = ("[[Support||แจ้งปัญหา]] · Ghosting", "[[Report a problem or ask a question. No account and no e-mail address needed.||แจ้งปัญหาหรือถามคำถามได้ ไม่ต้องมีบัญชี ไม่ต้องใส่อีเมล]]", (here / "support.html").read_text("utf-8"))
     changes = (root / ("CHANGELOG.md" if lang == "en" else "docs/changelog.th.md")).read_text("utf-8").replace("\r\n", "\n")
-    texts = {n: (root / f"docs/{n}.{lang}.md").read_text("utf-8").replace("\r\n", "\n") for n in ("whitepaper", "privacy", "terms", "verify")}
+    texts = {n: (root / f"docs/{n}.{lang}.md").read_text("utf-8").replace("\r\n", "\n") for n in ("whitepaper", "privacy", "terms", "verify", "dashboard")}
     for name, text in (texts | {"releases": releases(lang, changes)}).items():
         body, listed = markdown(text)
         title, first = re.match(r"# (.+)\n\n(.+)", text).groups()

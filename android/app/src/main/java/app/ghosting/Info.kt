@@ -83,6 +83,7 @@ fun ChatInfoScreen(s: AppState, id: String) {
             Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(chat.title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (chat.verified) Icon(Icons.Filled.Verified, tr("Verified"), Modifier.padding(start = 6.dp), tint = Brand.green)
+                if (chat.dev) DevTag(Modifier.padding(start = 6.dp))
             }
             Text(
                 if (chat.group) tr("%d members", chat.members.size) else if (chat.notes) tr("Only on your devices") else if (chat.selfNamed) tr("Name they chose themselves") else shortId(id),
@@ -96,21 +97,21 @@ fun ChatInfoScreen(s: AppState, id: String) {
             }
         }
         Section {
-            SettingRow(Icons.Filled.Timer, tr("Disappearing messages"), ttlText(chat.ttl), Tile.violet) { timer = true }
-            SettingRow(Icons.Filled.Wallpaper, tr("Chat theme"), Look.parse(chat.theme)?.let { tr(it.preset.label) } ?: tr("Same as others"), Tile.pink) { s.screen = Screen.Theme(id) }
-            if (!chat.group && !chat.notes) SettingRow(Icons.Filled.VerifiedUser, tr("Verify identity"), tr(if (chat.verified) "Verified" else "Not verified"), Tile.green) { s.screen = Screen.Safety(id) }
-            if (!chat.group && !chat.notes) SettingRow(Icons.Filled.ContentCopy, tr("Copy ID"), tile = Tile.blue) { s.copy(id); s.toast = tr("ID copied") }
+            SettingRow(Icons.Filled.Timer, tr("Disappearing messages"), ttlText(chat.ttl)) { timer = true }
+            SettingRow(Icons.Filled.Wallpaper, tr("Chat theme"), Look.parse(chat.theme)?.let { tr(it.preset.label) } ?: tr("Same as others")) { s.screen = Screen.Theme(id) }
+            if (!chat.group && !chat.notes) SettingRow(Icons.Filled.VerifiedUser, tr("Verify identity"), tr(if (chat.verified) "Verified" else "Not verified")) { s.screen = Screen.Safety(id) }
+            if (!chat.group && !chat.notes) SettingRow(Icons.Filled.ContentCopy, tr("Copy ID")) { s.copy(id); s.toast = tr("ID copied") }
         }
         val edit = remember(s.tick) { s.ghost?.canEditGroup(id) == true }
         val owner = remember(s.tick) { s.ghost?.isGroupOwner(id) == true }
         if (edit) InviteSection(s, id)
         if (chat.group) Section(tr("Members (%d)", chat.members.size)) {
             val people = remember(chat.members, s.tick) { chat.members.mapNotNull { m -> s.ghost?.person(m) } }
-            if (edit) SettingRow(Icons.Filled.PersonAdd, tr("Add people"), tile = Tile.green) { adding = true }
+            if (edit) SettingRow(Icons.Filled.PersonAdd, tr("Add people")) { adding = true }
             people.forEach { p ->
                 val known = p.id != me && s.chats.any { it.id == p.id }
                 PersonRow(
-                    p.name, s.photo(p.id, p.photo), sub = if (p.id == chat.admin) tr("Owner") else if (p.id in chat.admins) tr("Admin") else null,
+                    p.name, s.photo(p.id, p.photo), dev = p.dev, sub = if (p.id == chat.admin) tr("Owner") else if (p.id in chat.admins) tr("Admin") else null,
                     trailing = {
                         if (edit && p.id != me && p.id != chat.admin) Box {
                             var open by remember { mutableStateOf(false) }
@@ -129,9 +130,9 @@ fun ChatInfoScreen(s: AppState, id: String) {
         }
         Section {
             val red = MaterialTheme.colorScheme.error
-            if (chat.group && !chat.left) SettingRow(Icons.AutoMirrored.Filled.Logout, tr("Leave group"), tile = Tile.red, color = red) { leaving = true }
-            if (!chat.group && !chat.notes) SettingRow(Icons.Filled.Block, tr(if (chat.blocked) "Unblock" else "Block"), tile = Tile.red, color = red) { if (chat.blocked) s.act { it.setBlocked(id, false) } else blocking = true }
-            SettingRow(Icons.Filled.Delete, tr("Delete chat"), tile = Tile.red, color = red) { deleting = true }
+            if (chat.group && !chat.left) SettingRow(Icons.AutoMirrored.Filled.Logout, tr("Leave group"), color = red) { leaving = true }
+            if (!chat.group && !chat.notes) SettingRow(Icons.Filled.Block, tr(if (chat.blocked) "Unblock" else "Block"), color = red) { if (chat.blocked) s.act { it.setBlocked(id, false) } else blocking = true }
+            SettingRow(Icons.Filled.Delete, tr("Delete chat"), color = red) { deleting = true }
         }
     }
     if (timer) Choice(tr("Disappearing messages"), TTL_CHOICES, chat.ttl, { ttlText(it) }, { timer = false }) { t -> if (t != chat.ttl) s.act { it.setTtl(id, t) } }
@@ -159,14 +160,14 @@ private fun InviteSection(s: AppState, id: String) {
     val ctx = LocalContext.current
     var showing by remember { mutableStateOf(false) }
     Section(tr("Invite link"), tr("Anyone with the link can join while one of your devices is online.")) {
-        SwitchRow(Icons.Filled.Link, tr("Allow joining by link"), link != null, Tile.blue) { on -> s.act { it.setInvite(id, on) } }
+        SwitchRow(Icons.Filled.Link, tr("Allow joining by link"), link != null) { on -> s.act { it.setInvite(id, on) } }
         if (link != null) {
-            SettingRow(Icons.Filled.QrCode2, tr("Show QR code"), tile = Tile.violet) { showing = true }
-            SettingRow(Icons.Filled.ContentCopy, tr("Copy link"), tile = Tile.teal) { s.copy(link); s.toast = tr("Link copied") }
-            SettingRow(Icons.Filled.Share, tr("Share"), tile = Tile.green) {
+            SettingRow(Icons.Filled.QrCode2, tr("Show QR code")) { showing = true }
+            SettingRow(Icons.Filled.ContentCopy, tr("Copy link")) { s.copy(link); s.toast = tr("Link copied") }
+            SettingRow(Icons.Filled.Share, tr("Share")) {
                 ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link), null))
             }
-            SettingRow(Icons.Filled.Refresh, tr("Make a new link"), tile = Tile.orange, sub = tr("The old one stops working")) { s.act { it.setInvite(id, true) }; s.toast = tr("New link made") }
+            SettingRow(Icons.Filled.Refresh, tr("Make a new link"), sub = tr("The old one stops working")) { s.act { it.setInvite(id, true) }; s.toast = tr("New link made") }
         }
     }
     if (showing && link != null) AlertDialog(

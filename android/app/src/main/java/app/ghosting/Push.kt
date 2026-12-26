@@ -52,14 +52,14 @@ object Notes {
         }
     }
 
-    /** An answer to a report of mine, or new ones for the desk. */
-    fun report(ctx: Context, answers: UInt, cases: UInt) {
+    /** Somebody at the dashboard, an answer to a report of mine, or new ones for the desk. */
+    fun report(ctx: Context, answers: UInt, cases: UInt, dash: UInt) {
         val prefs = settings(ctx)
         if (!prefs.getBoolean("notifications", true) || !allowed(ctx)) return
         Lang.pref = prefs.getString("lang", "system")!!
         manager(ctx).createNotificationChannel(NotificationChannel(CHANNEL, tr("Messages"), NotificationManager.IMPORTANCE_HIGH))
         if (reveal(ctx) == Reveal.NOTHING) return post(ctx, null, "Ghosting", tr("New message"))
-        post(ctx, "report", "Ghosting", if (answers > 0u) tr("Your report has an answer") else tr("%d new reports", cases.toInt()))
+        post(ctx, "report", if (dash > 0u) tr("Dashboard") else "Ghosting", if (dash > 0u) tr("Waiting for you") else if (answers > 0u) tr("Your report has an answer") else tr("%d new reports", cases.toInt()))
     }
 
     /** The newest message. People I haven't accepted don't get to put words on the screen, and what is meant to disappear stays inside. */

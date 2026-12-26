@@ -1,6 +1,6 @@
 //! What the relay keeps: sealed envelopes and attachments until they are fetched, and public keys.
 //! No sender, no exact time, no IP address. Everything has an expiry.
-use proto::desk::{Add, Head, Kept, Thread};
+use proto::desk::{Add, Head, Kept, Signed, Thread};
 use proto::{DeviceList, PreKeys, SignedKey, SignedList, MAX_BLOB};
 use rusqlite::{blob::ZeroBlob, params, Connection, OptionalExtension, Result, MAIN_DB};
 
@@ -79,6 +79,7 @@ impl Store {
              CREATE INDEX IF NOT EXISTS queue_dev ON queue(dev, id);
              CREATE TABLE IF NOT EXISTS tickets(id TEXT PRIMARY KEY, web INT, closed INT DEFAULT 0, at INT);
              CREATE TABLE IF NOT EXISTS notes(n INTEGER PRIMARY KEY AUTOINCREMENT, ticket TEXT, id TEXT, at INT, desk INT, size INT, mine TEXT, theirs TEXT, UNIQUE(ticket, id));
+             CREATE TABLE IF NOT EXISTS board(id INTEGER PRIMARY KEY CHECK(id = 1), signed TEXT);
              CREATE TABLE IF NOT EXISTS blobs(id TEXT PRIMARY KEY, at INT, reads INT, done INT DEFAULT 0, data BLOB);",
         )?;
         // Databases from before receipts were marked.
@@ -348,6 +349,16 @@ impl Store {
         )?;
         let r = s.query_map([], |r| Ok(Head { ticket: r.get(0)?, closed: r.get(1)?, web: r.get(2)?, n: r.get(3)?, hour: r.get(4)?, answered: r.get(5)?, first: r.get(6)? }))?.collect();
         r
+    }
+
+    /// The owner's board, as signed.
+    pub fn board(&self) -> Result<Option<Signed>> {
+        let s: Option<String> = self.db.query_row("SELECT signed FROM board", [], |r| r.get(0)).optional()?;
+        Ok(s.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    pub fn put_board(&self, s: &Signed) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO board(id, signed) VALUES(1, ?1)", [json(s)]).map(|_| ())
     }
 
     pub fn close(&self, ticket: &str, closed: bool) -> Result<()> {

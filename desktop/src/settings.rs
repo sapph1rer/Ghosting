@@ -2,7 +2,7 @@
 
 use crate::chat::{Dialog, Unlocked};
 use crate::i18n::{self, engine_text, tr, trf};
-use crate::theme::{self, strong, tile, Look};
+use crate::theme::{self, strong, Look};
 use crate::{Prefs, AUTO_LOCK, CLIPBOARD};
 use eframe::egui::{self, vec2, Align, Frame, Layout, Margin, RichText};
 use egui_phosphor::regular as icon;
@@ -27,10 +27,11 @@ pub enum Page {
     Backup,
     Appearance,
     Network,
-    Shortcuts,
     Report,
-    /// Only for whoever has the support desk's key.
+    /// Only for the team that answers reports.
     Desk,
+    /// Only for the owner.
+    Dash,
 }
 
 #[derive(Default)]
@@ -124,9 +125,9 @@ impl Unlocked {
             Page::Backup => tr("Backup and recovery"),
             Page::Appearance => tr("Appearance"),
             Page::Network => tr("Connection"),
-            Page::Shortcuts => tr("Keyboard shortcuts"),
             Page::Report => tr("Report a problem"),
             Page::Desk => tr("Support inbox"),
+            Page::Dash => tr("Dashboard"),
         }
     }
 
@@ -138,64 +139,91 @@ impl Unlocked {
             let (t, from) = (theme::appear(ui.ctx(), egui::Id::unique("settings_nav"), 0.24), theme::mark(ui));
             ui.multiply_opacity(t);
             let me = self.c.core.me.clone().unwrap_or_default();
-            let top = ui.cursor().min;
-            let corner = egui::Rect::from_min_size(egui::pos2(ui.max_rect().right() - 40.0, top.y), vec2(40.0, 40.0));
-            let mut side = ui.new_child(egui::UiBuilder::new().max_rect(corner));
-            if theme::icon_button(&mut side, icon::QR_CODE, tr("My QR code")).clicked() {
-                self.dialog = Dialog::MyQr;
-            }
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(10.0);
-                    if crate::chat::avatar(ui, &mut self.pictures, &self.c.core, &me, 84.0).clicked() {
-                        self.form.page = Page::Profile;
-                    }
-                    let name = &self.c.core.profile().name;
-                    ui.add(egui::Label::new(strong(if name.is_empty() { tr("Add your name") } else { name }, 19.0)).truncate());
-                    ui.label(RichText::new(short_id(&me)).small().color(p.muted));
-                });
-                ui.add_space(12.0);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let devices = self.c.core.devices().len().to_string();
+                self.me_card(ui, &me);
+                let devices = self.c.core.devices().len();
+                let devices = if devices > 1 { devices.to_string() } else { String::new() };
                 let (waiting, answers) = (self.desk_waiting(), self.c.core.v2.tickets.iter().filter(|r| r.unread).count());
-                use egui::ThemePreference as T;
-                let look = tr(match prefs.theme {
-                    T::System => "System",
-                    T::Light => "Light",
-                    T::Dark => "Dark",
+                // On the right only what is out of the ordinary.
+                let quiet = if prefs.notify == crate::Notices::Off { tr("Off") } else { "" };
+                let network = if self.c.online { "" } else { tr("Connecting…") };
+                let dash = if self.dash_waits() { tr("Waiting for you") } else if self.c.dash_live() { tr("On") } else { "" };
+                let (desk, owner) = (self.desk_row(), self.c.is_owner());
+                theme::section(ui, None, None, |ui| {
+                    self.nav(ui, Page::Notifications, icon::BELL, quiet);
+                    self.nav(ui, Page::Privacy, icon::LOCK_KEY, "");
+                    self.nav(ui, Page::Appearance, icon::PALETTE, "");
+                    self.nav(ui, Page::General, icon::DESKTOP, "");
                 });
-                for (page, glyph, color, value) in [
-                    (Page::Profile, icon::USER, tile::PINK, ""),
-                    (Page::Devices, icon::DEVICES, tile::ORANGE, devices.as_str()),
-                    (Page::General, icon::DESKTOP, tile::BLUE, ""),
-                    (Page::Notifications, icon::BELL, tile::RED, on_off(prefs.notify != crate::Notices::Off)),
-                    (Page::Privacy, icon::LOCK_SIMPLE, tile::GREEN, ""),
-                    (Page::Backup, icon::KEY, tile::TEAL, ""),
-                    (Page::Appearance, icon::PALETTE, tile::VIOLET, look),
-                    (Page::Network, icon::HARD_DRIVES, tile::GREY, if self.c.online { tr("Connected") } else { tr("Connecting…") }),
-                    (Page::Shortcuts, icon::KEYBOARD, tile::BLUE, ""),
-                    (Page::Report, icon::BUG, tile::ORANGE, if answers > 0 { tr("New answer") } else { "" }),
-                    (Page::Desk, icon::TRAY, tile::TEAL, waiting.as_str()),
-                ] {
-                    if page == Page::General && !crate::tray::HERE || page == Page::Desk && !self.desk_row() {
-                        continue;
-                    }
-                    if theme::nav_row(ui, (glyph, color), self.page_title(page), value, self.form.page == page, false).clicked() {
-                        self.form.page = page;
-                        self.form.err.clear();
-                        self.form.tickets = Default::default();
-                        self.c.open_case(None);
-                    }
+                theme::section(ui, None, None, |ui| {
+                    self.nav(ui, Page::Devices, icon::DEVICES, &devices);
+                    self.nav(ui, Page::Backup, icon::KEY, "");
+                    self.nav(ui, Page::Network, icon::HARD_DRIVES, network);
+                });
+                if desk || owner {
+                    theme::section(ui, None, None, |ui| {
+                        if desk {
+                            self.nav(ui, Page::Desk, icon::TRAY, &waiting);
+                        }
+                        if owner {
+                            self.nav(ui, Page::Dash, icon::GAUGE, dash);
+                        }
+                    });
                 }
-                self.update.row(ui, self.c.core.v2.proxy.clone());
-                if theme::nav_row(ui, (icon::SIGN_OUT, tile::RED), tr("Sign out"), "", false, false).clicked() {
-                    self.dialog = Dialog::SignOut { sure: false };
-                }
-                ui.add_space(10.0);
+                theme::section(ui, None, None, |ui| {
+                    self.nav(ui, Page::Report, icon::BUG, if answers > 0 { tr("New answer") } else { "" });
+                    self.update.row(ui, self.c.core.v2.proxy.clone());
+                    if theme::nav_row(ui, icon::SIGN_OUT, tr("Sign out"), "", false, true).clicked() {
+                        self.dialog = Dialog::SignOut { sure: false };
+                    }
+                });
+                ui.add_space(8.0);
                 ui.vertical_centered(|ui| ui.label(RichText::new(concat!("Ghosting ", env!("CARGO_PKG_VERSION"))).small().color(p.muted)));
             });
             theme::shift(ui, from, egui::emath::TSTransform::from_translation(vec2(-24.0 * (1.0 - t), 0.0)));
         });
+    }
+
+    /// Who I am, on top of the menu. It opens the profile.
+    fn me_card(&mut self, ui: &mut egui::Ui, me: &str) {
+        let (rect, card) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), egui::Sense::click());
+        let p = theme::of(ui);
+        let on = self.form.page == Page::Profile;
+        ui.painter().rect_filled(rect, 18.0, if on || card.hovered() || card.has_focus() { p.high } else { p.card });
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(12.0, 10.0))).layout(Layout::left_to_right(Align::Center)));
+        let face = crate::chat::avatar(&mut ui, &mut self.pictures, &self.c.core, me, 52.0).clicked();
+        let name = self.c.core.profile().name.clone();
+        let name = if name.is_empty() { tr("Add your name").to_string() } else { name };
+        card.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("{} {name}", tr("Profile"))));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if theme::icon_button(ui, icon::QR_CODE, tr("My QR code")).clicked() {
+                self.dialog = Dialog::MyQr;
+            }
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.add_space(5.0);
+                ui.add(egui::Label::new(strong(&name, 16.0)).truncate().selectable(false));
+                ui.add(egui::Label::new(RichText::new(short_id(me)).small().color(p.muted)).selectable(false));
+            });
+        });
+        if face || card.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.open_page(Page::Profile);
+        }
+    }
+
+    fn nav(&mut self, ui: &mut egui::Ui, page: Page, glyph: &str, value: &str) {
+        // The whole name of this one is too long for the menu.
+        let title = if page == Page::Privacy { tr("Privacy") } else { self.page_title(page) };
+        if theme::nav_row(ui, glyph, title, value, self.form.page == page, false).clicked() {
+            self.open_page(page);
+        }
+    }
+
+    fn open_page(&mut self, page: Page) {
+        self.form.page = page;
+        self.form.err.clear();
+        self.form.tickets = Default::default();
+        self.c.open_case(None);
     }
 
     fn set_profile(&mut self, photo: Option<Vec<u8>>) {
@@ -209,35 +237,61 @@ impl Unlocked {
         match page {
             Page::Profile => self.profile_page(ui),
             Page::Devices => self.devices_page(ui),
-            Page::General => theme::section(ui, None, None, |ui| {
-                theme::row(ui, (icon::TRAY, tile::BLUE), tr("Keep running when closed"), tr("Stays online by the clock and tells you of new messages"), 56.0, |ui| {
-                    theme::switch(ui, &mut prefs.tray, tr("Keep running when closed"));
-                });
-                let mut on = *self.form.starts.get_or_insert_with(crate::tray::starts);
-                theme::row(ui, (icon::POWER, tile::GREEN), tr("Start with Windows"), "", 56.0, |ui| {
-                    if theme::switch(ui, &mut on, tr("Start with Windows")).changed() {
-                        if let Err(e) = crate::tray::set_starts(on) {
-                            self.toast(e);
-                        }
-                        self.form.starts = None;
+            Page::General => {
+                if crate::tray::HERE {
+                    theme::section(ui, None, None, |ui| {
+                        theme::row(ui, icon::TRAY, tr("Keep running when closed"), tr("Stays online by the clock and tells you of new messages"), 56.0, |ui| {
+                            theme::switch(ui, &mut prefs.tray, tr("Keep running when closed"));
+                        });
+                        let mut on = *self.form.starts.get_or_insert_with(crate::tray::starts);
+                        theme::row(ui, icon::POWER, tr("Start with Windows"), "", 56.0, |ui| {
+                            if theme::switch(ui, &mut on, tr("Start with Windows")).changed() {
+                                if let Err(e) = crate::tray::set_starts(on) {
+                                    self.toast(e);
+                                }
+                                self.form.starts = None;
+                            }
+                        });
+                    });
+                }
+                theme::section(ui, Some(tr("Keyboard shortcuts")), None, |ui| {
+                    for (keys, what) in [
+                        ("Ctrl + N", tr("New chat")),
+                        ("Ctrl + K", tr("Search")),
+                        ("Ctrl + ,", tr("Settings")),
+                        ("Ctrl + L", tr("Lock")),
+                        ("Esc", tr("Close")),
+                        ("Enter", tr("Send")),
+                        ("Shift + Enter", tr("New line")),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.add_space(10.0);
+                            ui.set_height(38.0);
+                            ui.label(what);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let p = theme::of(ui);
+                                ui.add_space(8.0);
+                                Frame::new().fill(p.high).corner_radius(8).inner_margin(Margin::symmetric(9, 4)).show(ui, |ui| ui.label(RichText::new(keys).size(13.0).color(p.muted)));
+                            });
+                        });
                     }
                 });
-            }),
+            }
             Page::Notifications => theme::section(ui, None, (prefs.notify == crate::Notices::Message).then(|| tr("Windows and anyone near the screen can read them.")), |ui| {
                 use crate::Notices as N;
-                theme::row(ui, (icon::BELL, tile::RED), tr("Notifications"), "", 0.0, |_| {});
+                theme::row(ui, icon::BELL, tr("Notifications"), "", 0.0, |_| {});
                 theme::inset(ui, |ui| theme::segmented(ui, &mut prefs.notify, &[(N::Off, tr("Off").into()), (N::Hidden, tr("Without names").into()), (N::Name, tr("Show who").into()), (N::Message, tr("Show message").into())]));
             }),
             Page::Privacy => self.privacy_page(ui, prefs, hello, out),
             Page::Backup => self.backup_page(ui),
             Page::Appearance => {
                 theme::section(ui, None, None, |ui| {
-                    theme::row(ui, (icon::PALETTE, tile::VIOLET), tr("Theme"), "", 0.0, |_| {});
+                    theme::row(ui, icon::PALETTE, tr("Theme"), "", 0.0, |_| {});
                     use egui::ThemePreference as T;
                     theme::inset(ui, |ui| theme::segmented(ui, &mut prefs.theme, &[(T::System, tr("System").into()), (T::Light, tr("Light").into()), (T::Dark, tr("Dark").into())]));
                 });
                 theme::section(ui, None, None, |ui| {
-                    theme::row(ui, (icon::GLOBE, tile::BLUE), tr("Language"), "", 0.0, |_| {});
+                    theme::row(ui, icon::GLOBE, tr("Language"), "", 0.0, |_| {});
                     let mut lang = i18n::LANGS.iter().position(|l| *l == prefs.lang).unwrap_or(0);
                     let options: Vec<(usize, String)> = i18n::LANGS.iter().enumerate().map(|(i, l)| (i, i18n::lang_name(l).into())).collect();
                     theme::inset(ui, |ui| theme::segmented(ui, &mut lang, &options));
@@ -258,28 +312,7 @@ impl Unlocked {
             Page::Network => self.network_page(ui),
             Page::Report => self.report_page(ui),
             Page::Desk => self.desk_page(ui),
-            Page::Shortcuts => theme::section(ui, None, None, |ui| {
-                for (keys, what) in [
-                    ("Ctrl + N", tr("New chat")),
-                    ("Ctrl + K", tr("Search")),
-                    ("Ctrl + ,", tr("Settings")),
-                    ("Ctrl + L", tr("Lock")),
-                    ("Esc", tr("Close")),
-                    ("Enter", tr("Send")),
-                    ("Shift + Enter", tr("New line")),
-                ] {
-                    ui.horizontal(|ui| {
-                        ui.add_space(10.0);
-                        ui.set_height(38.0);
-                        ui.label(what);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let p = theme::of(ui);
-                            ui.add_space(8.0);
-                            Frame::new().fill(p.high).corner_radius(8).inner_margin(Margin::symmetric(9, 4)).show(ui, |ui| ui.label(RichText::new(keys).size(13.0).color(p.muted)));
-                        });
-                    });
-                }
-            }),
+            Page::Dash => self.dash_page(ui),
         }
     }
 
@@ -326,7 +359,7 @@ impl Unlocked {
                 }
             });
             let w = if look.photo { 220.0 } else { 120.0 };
-            theme::row(ui, (icon::IMAGE, tile::VIOLET), tr("My own picture"), "", w, |ui| {
+            theme::row(ui, icon::IMAGE, tr("My own picture"), "", w, |ui| {
                 let mut on = look.photo;
                 let mut pick = false;
                 if theme::switch(ui, &mut on, tr("My own picture")).changed() {
@@ -350,7 +383,7 @@ impl Unlocked {
                 }
             });
             if look.photo {
-                theme::row(ui, (icon::DROP_HALF, tile::TEAL), tr("Blur"), "", 56.0, |ui| {
+                theme::row(ui, icon::DROP_HALF, tr("Blur"), "", 56.0, |ui| {
                     theme::switch(ui, &mut look.blur, tr("Blur"));
                 });
                 theme::level(ui, tr("Darken"), &mut look.dim, 0..=80, "%");
@@ -413,7 +446,7 @@ impl Unlocked {
             });
         });
         theme::section(ui, None, None, |ui| {
-            if theme::nav_row(ui, (icon::QR_CODE, tile::BLUE), tr("My QR code"), &short_id(&me), false, false).clicked() {
+            if theme::nav_row(ui, icon::QR_CODE, tr("My QR code"), &short_id(&me), false, false).clicked() {
                 self.dialog = Dialog::MyQr;
             }
         });
@@ -425,7 +458,7 @@ impl Unlocked {
         let note = if primary { tr("Revoke a device you lost: it erases itself when it connects.") } else { tr("Manage devices on your main device.") };
         theme::section(ui, None, Some(note), |ui| {
             for d in self.c.core.devices() {
-                let look = if d.name.starts_with("Desktop") { (icon::DESKTOP, tile::BLUE) } else { (icon::DEVICE_MOBILE, tile::GREEN) };
+                let look = if d.name.starts_with("Desktop") { icon::DESKTOP } else { icon::DEVICE_MOBILE };
                 let sub = if d.this { tr("This device").to_string() } else { short_id(&d.id) };
                 theme::row(ui, look, &d.name, &sub, 110.0, |ui| {
                     if primary && !d.this && theme::pill_button(ui, tr("Revoke"), true).clicked() {
@@ -455,7 +488,7 @@ impl Unlocked {
         let note = hello.lock_off.then(|| tr("Anyone who can use this Windows account can read your chats."));
         theme::section(ui, Some(tr("App lock")), note, |ui| {
             if cfg!(windows) {
-                theme::row(ui, (icon::LOCK_KEY, tile::RED), tr("Lock the app"), "", 56.0, |ui| {
+                theme::row(ui, icon::LOCK_KEY, tr("Lock the app"), "", 56.0, |ui| {
                     let mut on = !hello.lock_off;
                     if theme::switch(ui, &mut on, tr("Lock the app")).changed() {
                         self.dialog = Dialog::Lock { on, pass: String::new(), err: String::new() };
@@ -466,7 +499,7 @@ impl Unlocked {
                 return;
             }
             let sub = if hello.ready { "Windows Hello" } else { tr("Windows Hello isn't set up on this computer") };
-            theme::row(ui, (icon::FINGERPRINT, tile::GREEN), tr("Quick unlock"), sub, 56.0, |ui| {
+            theme::row(ui, icon::FINGERPRINT, tr("Quick unlock"), sub, 56.0, |ui| {
                 let mut on = hello.on;
                 ui.add_enabled_ui((hello.ready || hello.on) && !hello.busy, |ui| {
                     if theme::switch(ui, &mut on, tr("Quick unlock")).changed() {
@@ -474,10 +507,10 @@ impl Unlocked {
                     }
                 });
             });
-            theme::row(ui, (icon::LOCK_LAMINATED, tile::VIOLET), tr("Lock when Windows locks"), "", 56.0, |ui| {
+            theme::row(ui, icon::LOCK_LAMINATED, tr("Lock when Windows locks"), "", 56.0, |ui| {
                 theme::switch(ui, &mut prefs.lock_with_windows, tr("Lock when Windows locks"));
             });
-            theme::row(ui, (icon::TIMER, tile::BLUE), tr("Auto-lock"), "", 0.0, |_| {});
+            theme::row(ui, icon::TIMER, tr("Auto-lock"), "", 0.0, |_| {});
             let options: Vec<(u64, String)> =
                 AUTO_LOCK.iter().map(|&m| (m, if m == 0 { tr("When minimized").into() } else { trf("%d min", &[&m.to_string()]) })).collect();
             theme::inset(ui, |ui| theme::segmented(ui, &mut prefs.lock_minutes, &options));
@@ -485,7 +518,7 @@ impl Unlocked {
         if !hello.lock_off {
             let on = self.c.core.v2.has_duress;
             theme::section(ui, None, Some(tr("Entering it on the lock screen erases this computer's data.")), |ui| {
-                theme::row(ui, (icon::SIREN, tile::RED), tr("Emergency password"), on_off(on), 210.0, |ui| {
+                theme::row(ui, icon::SIREN, tr("Emergency password"), on_off(on), 210.0, |ui| {
                     if theme::pill_button(ui, tr(if on { "Change" } else { "Turn on" }), false).clicked() {
                         self.dialog = Dialog::Duress { pass: String::new(), new: String::new(), confirm: String::new(), err: String::new() };
                     }
@@ -498,7 +531,7 @@ impl Unlocked {
             });
         }
         theme::section(ui, Some(tr("Who sees what")), Some(tr("Anyone who has your ID sees your name and picture when they add you.")), |ui| {
-            theme::row(ui, (icon::USER, tile::PINK), tr("Show my profile when added"), "", 56.0, |ui| {
+            theme::row(ui, icon::USER, tr("Show my profile when added"), "", 56.0, |ui| {
                 let mut on = !self.c.core.v2.hide_profile;
                 if theme::switch(ui, &mut on, tr("Show my profile when added")).changed() {
                     self.c.core.v2.hide_profile = !on;
@@ -508,7 +541,7 @@ impl Unlocked {
         });
         theme::section(ui, Some(tr("Privacy")), None, |ui| {
             let ttl = self.c.core.v2.default_ttl;
-            let r = theme::nav_row(ui, (icon::TIMER, tile::VIOLET), tr("Timer for new chats"), &i18n::ttl(ttl), false, false);
+            let r = theme::nav_row(ui, icon::TIMER, tr("Timer for new chats"), &i18n::ttl(ttl), false, false);
             egui::Popup::menu(&r).show(|ui| {
                 for t in crate::chat::TTL_CHOICES {
                     if ui.selectable_label(t == ttl, i18n::ttl(t)).clicked() {
@@ -518,13 +551,13 @@ impl Unlocked {
                     }
                 }
             });
-            if theme::nav_row(ui, (icon::PROHIBIT, tile::RED), tr("Blocked people"), &self.c.core.v2.blocked.len().to_string(), false, false).clicked() {
+            if theme::nav_row(ui, icon::PROHIBIT, tr("Blocked people"), &self.c.core.v2.blocked.len().to_string(), false, false).clicked() {
                 self.dialog = Dialog::Blocked;
             }
-            theme::row(ui, (icon::MONITOR, tile::ORANGE), tr("Block screenshots"), "", 56.0, |ui| {
+            theme::row(ui, icon::MONITOR, tr("Block screenshots"), "", 56.0, |ui| {
                 theme::switch(ui, &mut prefs.block_capture, tr("Block screenshots"));
             });
-            theme::row(ui, (icon::CLIPBOARD, tile::TEAL), tr("Clear clipboard"), "", 0.0, |_| {});
+            theme::row(ui, icon::CLIPBOARD, tr("Clear clipboard"), "", 0.0, |_| {});
             let options: Vec<(u64, String)> = CLIPBOARD.iter().map(|&s| (s, trf("%d sec", &[&s.to_string()]))).collect();
             theme::inset(ui, |ui| theme::segmented(ui, &mut prefs.clipboard_secs, &options));
         });
@@ -533,7 +566,7 @@ impl Unlocked {
     fn backup_page(&mut self, ui: &mut egui::Ui) {
         let made = self.c.has_recovery();
         theme::section(ui, None, Some(tr("12 words that open your data if you forget the password.")), |ui| {
-            theme::row(ui, (icon::KEY, tile::TEAL), tr("Recovery phrase"), on_off(made), 210.0, |ui| {
+            theme::row(ui, icon::KEY, tr("Recovery phrase"), on_off(made), 210.0, |ui| {
                 if theme::pill_button(ui, tr(if made { "New" } else { "Create" }), false).clicked() {
                     self.dialog = Dialog::RecoveryMake { pass: String::new(), err: String::new() };
                 }
@@ -548,7 +581,7 @@ impl Unlocked {
             let ready = self.c.core.can_backup();
             let note = if ready { tr("Restoring needs your 12 words. Files are not included.") } else { tr("Create a new recovery phrase first.") };
             theme::section(ui, None, Some(note), |ui| {
-                theme::row(ui, (icon::FLOPPY_DISK, tile::BLUE), tr("Account backup"), "", 180.0, |ui| {
+                theme::row(ui, icon::FLOPPY_DISK, tr("Account backup"), "", 180.0, |ui| {
                     if ui.add_enabled_ui(ready, |ui| theme::pill_button(ui, tr("Save backup…"), false)).inner.clicked() {
                         self.dialog = Dialog::Backup { messages: true };
                     }
@@ -568,7 +601,7 @@ impl Unlocked {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(400));
         }
         theme::section(ui, None, Some(tr("Hides your IP address from everyone, us included. Messages take a little longer.")), |ui| {
-            theme::row(ui, (icon::SPIRAL, tile::VIOLET), tr("Use Tor"), &state, 56.0, |ui| {
+            theme::row(ui, icon::SPIRAL, tr("Use Tor"), &state, 56.0, |ui| {
                 if theme::switch(ui, &mut tor, tr("Use Tor")).changed() {
                     self.form.proxy.clear();
                     if let Err(e) = self.c.set_proxy(tor.then_some(engine::tor::TOR)) {

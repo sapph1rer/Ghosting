@@ -1,6 +1,9 @@
 //! One unlocked profile: engine state + encrypted file + relay connection.
 mod desk;
+mod team;
 pub use desk::{Asked, Case, CaseNote, Line, News, OpenCase, Report, Tickets};
+pub use proto::desk::Bulletin;
+pub use team::{digits, Order, Owned};
 
 use crate::chat::{prepare, Core, FileRef, FileState, Item, MsgBody, Queued, STORIES};
 use crate::net::{self, Event, Net, Outcome, Req};

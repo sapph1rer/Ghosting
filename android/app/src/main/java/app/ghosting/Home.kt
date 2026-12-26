@@ -192,7 +192,7 @@ private fun People(s: AppState, modifier: Modifier, bottom: Dp) {
         item { ActionRow(Icons.Outlined.BookmarkBorder, tr("Saved messages"), Tile.violet) { s.ghost?.openNotes()?.let { s.refresh(); s.screen = Screen.Conversation(it) } } }
         if (people.isNotEmpty()) item { Label(tr("Contacts")) }
         items(people, key = { it.id }) { c ->
-            PersonRow(c.name, s.photo(c.id, c.photo), Modifier.animateItem(), if (c.verified) tr("Verified") else shortId(c.id)) { s.screen = Screen.Conversation(c.id) }
+            PersonRow(c.name, s.photo(c.id, c.photo), Modifier.animateItem(), if (c.verified) tr("Verified") else shortId(c.id), c.dev) { s.screen = Screen.Conversation(c.id) }
         }
     }
 }
@@ -212,13 +212,16 @@ private fun ActionRow(icon: ImageVector, title: String, color: Color, onClick: (
 }
 
 @Composable
-fun PersonRow(name: String, photo: ImageBitmap?, modifier: Modifier = Modifier, sub: String? = null, trailing: @Composable () -> Unit = {}, lead: (@Composable () -> Unit)? = null, onClick: (() -> Unit)?) = Row(
+fun PersonRow(name: String, photo: ImageBitmap?, modifier: Modifier = Modifier, sub: String? = null, dev: Boolean = false, trailing: @Composable () -> Unit = {}, lead: (@Composable () -> Unit)? = null, onClick: (() -> Unit)?) = Row(
     modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 20.dp, vertical = 8.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
     if (lead != null) lead() else Avatar(name, 46.dp, photo = photo)
     Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
-        Text(whoText(name), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(whoText(name), Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (dev) DevTag(Modifier.padding(start = 4.dp))
+        }
         sub?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }
     }
     trailing()

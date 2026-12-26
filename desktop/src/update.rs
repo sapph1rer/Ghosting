@@ -2,7 +2,7 @@
 //! put in place by our own installer.
 
 use crate::i18n::{engine_text, tr, trf};
-use crate::theme::{self, strong, tile};
+use crate::theme::{self, strong};
 use eframe::egui::{self, Frame, Margin, RichText};
 use egui_phosphor::regular as icon;
 use engine::update::Entry;
@@ -168,7 +168,7 @@ impl Updates {
     /// The line in the settings: looks for a new version, or gets the one that was found.
     pub fn row(&mut self, ui: &mut egui::Ui, proxy: Option<String>) {
         let value = match &self.state {
-            State::Idle => VERSION.to_string(),
+            State::Idle => String::new(),
             State::Checking => tr("Checking…").into(),
             State::Latest => tr("Up to date").into(),
             State::Found(v, _) => v.clone(),
@@ -176,7 +176,7 @@ impl Updates {
             State::Failed(_) => tr("Try again").into(),
         };
         let found = matches!(self.state, State::Found(..));
-        if theme::nav_row(ui, (icon::ARROW_CIRCLE_DOWN, tile::GREEN), tr(if found { "Update" } else { "Check for updates" }), &value, false, false).clicked() {
+        if theme::nav_row(ui, icon::ARROW_CIRCLE_DOWN, tr(if found { "Update" } else { "Check for updates" }), &value, false, false).clicked() {
             if found {
                 self.fetch(ui.ctx(), proxy);
             } else {

@@ -33,6 +33,8 @@ pub struct ChatView {
     pub name: String,
     pub group: bool,
     pub verified: bool,
+    /// On the Ghosting team, as its owner signed it.
+    pub dev: bool,
     pub unread: u32,
     pub last_ts: u64,
     pub preview_who: String,
@@ -74,6 +76,7 @@ pub struct ChatView {
 pub struct PersonView {
     pub id: String,
     pub name: String,
+    pub dev: bool,
     pub photo: Option<String>,
 }
 
@@ -83,6 +86,32 @@ pub struct StoriesView {
     pub who: PersonView,
     pub mine: bool,
     pub items: Vec<MsgView>,
+}
+
+/// A browser that waits at the dashboard, and the number it shows.
+#[derive(uniffi::Record)]
+pub struct LoginView {
+    pub id: String,
+    pub digits: String,
+}
+
+/// Something asked for at the dashboard that waits for a yes: "grant", "revoke" (`id` and `name`) or "announce" (the rest).
+#[derive(uniffi::Record, PartialEq)]
+pub struct OrderView {
+    pub what: String,
+    pub id: String,
+    pub name: String,
+    pub news: Option<NewsView>,
+}
+
+/// What the owner tells everybody.
+#[derive(uniffi::Record, PartialEq)]
+pub struct NewsView {
+    pub id: String,
+    pub title: String,
+    pub text: String,
+    pub from: u64,
+    pub until: u64,
 }
 
 /// Someone who looked at a story of mine, and what they thought of it.
@@ -297,6 +326,7 @@ pub struct MsgView {
     pub mine: bool,
     pub sender: String,
     pub sender_name: String,
+    pub sender_dev: bool,
     pub ts: u64,
     pub expires: Option<u64>,
     pub kind: MsgKind,
@@ -377,6 +407,7 @@ fn view(core: &Core, m: &chat::Msg) -> MsgView {
         mine: m.mine,
         sender: m.sender.clone(),
         sender_name: core.name_of(&m.sender),
+        sender_dev: core.on_team(&m.sender),
         ts: m.ts,
         expires: m.expires,
         kind,
@@ -407,8 +438,22 @@ fn read_fd(fd: i32) -> R<Vec<u8>> {
     Ok(data)
 }
 
+fn news_view(b: &engine::client::Bulletin) -> NewsView {
+    NewsView { id: b.id.clone(), title: b.title.clone(), text: b.text.clone(), from: b.from, until: b.until }
+}
+
+fn order_view(core: &Core, o: &engine::client::Order) -> OrderView {
+    use engine::client::Order;
+    let person = |what: &str, id: &str| OrderView { what: what.into(), id: id.into(), name: core.name_of(id), news: None };
+    match o {
+        Order::Grant(id) => person("grant", id),
+        Order::Revoke(id) => person("revoke", id),
+        Order::Announce(b) => OrderView { what: "announce".into(), id: String::new(), name: String::new(), news: Some(news_view(b)) },
+    }
+}
+
 fn person(core: &Core, id: &str) -> PersonView {
-    PersonView { name: core.title(id), photo: core.photo_tag(id).map(Into::into), id: id.into() }
+    PersonView { dev: core.on_team(id), name: core.title(id), photo: core.photo_tag(id).map(Into::into), id: id.into() }
 }
 
 fn setup_view(s: CallSetup) -> CallSetupView {
@@ -732,7 +777,7 @@ impl Ghost {
 
     pub fn person(&self, id: String) -> PersonView {
         let c = self.c();
-        PersonView { name: c.core.name_of(&id), photo: c.core.photo_tag(&id).map(Into::into), id }
+        PersonView { dev: c.core.on_team(&id), name: c.core.name_of(&id), photo: c.core.photo_tag(&id).map(Into::into), id }
     }
 
     pub fn has_recovery(&self) -> bool {
@@ -824,7 +869,7 @@ impl Ghost {
 
     /// Whether this account answers the reports.
     pub fn is_desk(&self) -> bool {
-        self.c().core.v2.desk.is_some()
+        self.c().is_desk()
     }
 
     pub fn look_desk(&self) {
@@ -875,11 +920,65 @@ impl Ghost {
         self.c().delete_case(&id)
     }
 
-    /// For notifications: (an answer to me, new reports at the desk) since the last call.
+    // ---------- the owner's side of the dashboard ----------
+
+    pub fn is_owner(&self) -> bool {
+        self.c().is_owner()
+    }
+
+    /// Call it now and then while the page is open.
+    pub fn look_dash(&self) {
+        self.c().look_dash()
+    }
+
+    pub fn dash_live(&self) -> bool {
+        self.c().dash_live()
+    }
+
+    pub fn logins(&self) -> Vec<LoginView> {
+        self.c().tickets.logins.iter().map(|(id, browser)| LoginView { id: id.clone(), digits: engine::client::digits(browser) }).collect()
+    }
+
+    pub fn answer_login(&self, id: String, yes: bool) {
+        if yes { self.c().let_in(&id) } else { self.c().keep_out(&id) }
+    }
+
+    pub fn end_dash(&self) {
+        self.c().end_dash()
+    }
+
+    pub fn orders(&self) -> Vec<OrderView> {
+        let c = self.c();
+        c.tickets.orders.iter().map(|o| order_view(&c.core, o)).collect()
+    }
+
+    /// Takes the order as it was shown, so a list that changed meanwhile can't turn a yes into another one.
+    pub fn answer_order(&self, order: OrderView, yes: bool) {
+        let mut c = self.c();
+        let Some(o) = c.tickets.orders.iter().find(|o| order_view(&c.core, o) == order).cloned() else { return };
+        if yes { c.confirm(&o) } else { c.refuse(&o) }
+    }
+
+    // ---------- for everybody ----------
+
+    /// What the owner of Ghosting has to say right now.
+    pub fn announcement(&self) -> Option<NewsView> {
+        self.c().announcement().map(news_view)
+    }
+
+    pub fn seen_announcement(&self, id: String, forever: bool) {
+        self.c().seen(&id, forever)
+    }
+
+    /// For notifications since the last call: an answer to me, new reports at the desk, the dashboard waiting for me.
     pub fn take_report_news(&self) -> Vec<u32> {
         let news = self.c().take_news();
-        let answers = news.iter().filter(|n| matches!(n, engine::client::News::Answer(_))).count();
-        vec![answers as u32, (news.len() - answers) as u32]
+        use engine::client::News;
+        let mut n = vec![0; 3];
+        for x in news {
+            n[match x { News::Answer(_) => 0, News::Ticket(_) => 1, News::Login | News::Order => 2 }] += 1;
+        }
+        n
     }
 
     pub fn server(&self) -> String {
@@ -933,6 +1032,7 @@ impl Ghost {
                     name: core.title(id),
                     group: ch.group.is_some(),
                     verified: ch.verified,
+                    dev: core.on_team(id),
                     unread: ch.unread,
                     last_ts: ch.last_ts(),
                     preview_who: who,

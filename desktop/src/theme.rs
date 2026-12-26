@@ -43,19 +43,6 @@ pub const QUIET: Color32 = Color32::from_rgb(0x6B, 0x70, 0x76);
 pub const GREEN: Color32 = Color32::from_rgb(0x2E, 0x9E, 0x5B);
 pub const WARN: Color32 = Color32::from_rgb(230, 160, 60);
 
-/// Backgrounds of the settings icons.
-pub mod tile {
-    use super::{rgb, Color32};
-    pub const BLUE: Color32 = rgb(0x3A7BF2);
-    pub const VIOLET: Color32 = rgb(0x7C5CE6);
-    pub const GREEN: Color32 = rgb(0x34A85A);
-    pub const ORANGE: Color32 = rgb(0xEE8A2C);
-    pub const RED: Color32 = rgb(0xE5484D);
-    pub const TEAL: Color32 = rgb(0x1FA3A8);
-    pub const PINK: Color32 = rgb(0xD9508A);
-    pub const GREY: Color32 = rgb(0x7A8494);
-}
-
 #[derive(Clone, Copy)]
 pub struct Pal {
     pub bg: Color32,
@@ -459,6 +446,13 @@ pub fn modal<R>(ctx: &egui::Context, name: &'static str, width: f32, add: impl F
 
 // ---------- widgets ----------
 
+/// Beside the name of somebody the owner of Ghosting vouches for.
+pub fn dev_tag(ui: &mut Ui) {
+    let p = of(ui);
+    let r = Frame::new().fill(p.primary).corner_radius(6).inner_margin(Margin::symmetric(5, 0)).show(ui, |ui| ui.label(RichText::new("dev").size(11.0).color(p.on_primary)));
+    r.response.on_hover_text(crate::i18n::tr("On the Ghosting team, confirmed by its owner"));
+}
+
 /// A round 40px button holding a Phosphor icon.
 pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str) -> Response {
     icon_toggle(ui, icon, tip, false)
@@ -573,11 +567,6 @@ pub fn inset<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-pub fn icon_tile(g: &egui::Painter, c: Pos2, glyph: &str, color: Color32) {
-    g.rect_filled(Rect::from_center_size(c, Vec2::splat(32.0)), 9.0, color);
-    g.text(c, egui::Align2::CENTER_CENTER, glyph, FontId::proportional(19.0), Color32::WHITE);
-}
-
 fn row_text(ui: &Ui, rect: Rect, title: &str, sub: &str, color: Color32, right: f32) {
     let p = of(ui);
     let left = rect.left() + 56.0;
@@ -595,16 +584,16 @@ fn row_text(ui: &Ui, rect: Rect, title: &str, sub: &str, color: Color32, right: 
 }
 
 /// One line of settings with a control `trailing_w` wide on the right.
-pub fn row(ui: &mut Ui, (glyph, color): (&str, Color32), title: &str, sub: &str, trailing_w: f32, trailing: impl FnOnce(&mut Ui)) {
+pub fn row(ui: &mut Ui, glyph: &str, title: &str, sub: &str, trailing_w: f32, trailing: impl FnOnce(&mut Ui)) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
-    icon_tile(ui.painter(), rect.left_center() + vec2(26.0, 0.0), glyph, color);
+    ui.painter().text(rect.left_center() + vec2(26.0, 0.0), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(21.0), of(ui).muted);
     row_text(ui, rect, title, sub, of(ui).text, rect.right() - trailing_w - 10.0);
     let r = Rect::from_min_max(Pos2::new(rect.right() - trailing_w - 10.0, rect.top()), rect.right_bottom() - vec2(10.0, 0.0));
     trailing(&mut ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center))));
 }
 
 /// One line you can press: the icon, the name, and on the right what it is set to.
-pub fn nav_row(ui: &mut Ui, (glyph, tile): (&str, Color32), title: &str, value: &str, on: bool, danger: bool) -> Response {
+pub fn nav_row(ui: &mut Ui, glyph: &str, title: &str, value: &str, on: bool, danger: bool) -> Response {
     let p = of(ui);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
     let hot = fade(ui.ctx(), resp.id.with("hot"), resp.hovered() || resp.has_focus(), 0.12);
@@ -612,7 +601,7 @@ pub fn nav_row(ui: &mut Ui, (glyph, tile): (&str, Color32), title: &str, value: 
     ui.painter().rect_filled(rect, 14.0, alpha(p.text, (16.0 * hot * (1.0 - sel)) as u8));
     ui.painter().rect_filled(rect, 14.0, alpha(of(ui).strong, (if ui.visuals().dark_mode { 70.0 } else { 34.0 } * sel) as u8));
     let (at, down) = (mark(ui), fade(ui.ctx(), resp.id.with("down"), resp.is_pointer_button_down_on(), 0.08));
-    icon_tile(ui.painter(), rect.left_center() + vec2(26.0, 0.0), glyph, tile);
+    ui.painter().text(rect.left_center() + vec2(26.0, 0.0), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(21.0), if danger { p.error } else { mix(p.muted, p.text, sel.max(hot)) });
     shift(ui, at, scaled(rect.left_center() + vec2(26.0, 0.0), 1.0 + 0.07 * hot - 0.14 * down));
     let mut right = rect.right() - 12.0;
     if !value.is_empty() {

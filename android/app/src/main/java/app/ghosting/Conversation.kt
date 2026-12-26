@@ -297,6 +297,7 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(chat.title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                         if (chat.verified) Icon(Icons.Filled.Verified, tr("Verified"), Modifier.padding(start = 4.dp).size(16.dp), tint = Brand.green)
+                                        if (chat.dev) DevTag(Modifier.padding(start = 4.dp))
                                         if (chat.muted) Icon(Icons.AutoMirrored.Outlined.VolumeOff, tr("Muted"), Modifier.padding(start = 4.dp).size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     val sub = if (!s.online) tr("Connecting…") else typingText(chat) ?: listOfNotNull(

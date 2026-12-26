@@ -1,5 +1,6 @@
 //! Ghosting relay: a mailbox for sealed envelopes. It knows which device picks up mail, never who sent it.
 //! No logs, no IP addresses on disk; everything is deleted once fetched, or after two weeks.
+mod dash;
 mod store;
 mod ticket;
 
@@ -88,6 +89,9 @@ struct Relay {
     ping_after: Duration,
     /// The addresses of our TURN server and the secret it shares with us. None: no calls.
     turn: Option<(Vec<String>, String)>,
+    /// What the owner signed last: the desk's keys, the team and the announcements.
+    board: Mutex<(proto::desk::Board, Option<proto::desk::Signed>)>,
+    dash: dash::Desk,
     /// Behind a reverse proxy the client's address is in X-Forwarded-For.
     proxy: bool,
 }
@@ -96,8 +100,12 @@ type Shared = Arc<Relay>;
 
 impl Relay {
     fn new(db: &str, max_bytes: i64, push: Vec<String>, proxy: bool) -> Shared {
+        let store = Store::open(db, max_bytes).expect("open database");
+        let board = store.board().ok().flatten().and_then(|s| Some((proto::desk::Owner::ours()?.read(&s)?, Some(s)))).unwrap_or_default();
         Arc::new(Relay {
-            store: Mutex::new(Store::open(db, max_bytes).expect("open database")),
+            store: Mutex::new(store),
+            board: Mutex::new(board),
+            dash: dash::Desk::new(None),
             online: Mutex::default(),
             next: 0.into(),
             limits: Mutex::default(),
@@ -250,6 +258,7 @@ fn app(relay: Shared) -> Router {
         .route("/v2/blob/done", post(blob_done))
         .route("/v2/blob/get", post(blob_get))
         .merge(ticket::routes())
+        .merge(dash::routes())
         .layer(DefaultBodyLimit::max(MAX_ENVELOPE + 1024))
         .route("/v2/blob/put", post(blob_put)) // counts for itself
         .layer(middleware::from_fn_with_state(relay.clone(), limit))
@@ -258,7 +267,11 @@ fn app(relay: Shared) -> Router {
 
 #[tokio::main]
 async fn main() {
-    let addr = std::env::args().nth(1).unwrap_or_else(|| "127.0.0.1:8080".into());
+    let mut args = std::env::args().skip(1);
+    let addr = args.next().unwrap_or_else(|| "127.0.0.1:8080".into());
+    if addr == "password" {
+        return password(&args.next().unwrap_or_else(|| "dev".into()));
+    }
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let db = var("GHOSTING_DB").unwrap_or_else(|| "relay.db".into());
     let gb: i64 = var("GHOSTING_MAX_GB").and_then(|v| v.parse().ok()).unwrap_or(5);
@@ -269,6 +282,10 @@ async fn main() {
     let secret = var("GHOSTING_TURN_SECRET_FILE").and_then(|f| std::fs::read_to_string(f).ok()).map(|s| s.trim().to_string()).filter(|s| s.len() >= 32);
     if let (Some(urls), Some(s), Some(r)) = (var("GHOSTING_TURN"), secret, Arc::get_mut(&mut relay)) {
         r.turn = Some((urls.split(',').map(String::from).collect(), s));
+    }
+    let login = var("GHOSTING_DASHBOARD_FILE").and_then(|f| std::fs::read_to_string(f).ok());
+    if let Some(r) = Arc::get_mut(&mut relay) {
+        r.dash = dash::Desk::new(login.as_deref());
     }
     let r = relay.clone();
     tokio::spawn(async move {
@@ -281,6 +298,27 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind");
     println!("ghosting relay on ws://{addr}/ws, mailbox in {db}, no logs");
     axum::serve(listener, app(relay).into_make_service_with_connect_info::<SocketAddr>()).await.expect("serve");
+}
+
+/// `relay password [name]`: reads a password from standard input, twice, and prints the line for GHOSTING_DASHBOARD_FILE.
+/// See deploy/dashboard.sh, which keeps it off the screen.
+fn password(user: &str) {
+    let ask = |what: &str| {
+        eprint!("{what}: ");
+        let mut s = String::new();
+        std::io::stdin().read_line(&mut s).ok();
+        eprintln!();
+        s.trim_end_matches(['\r', '\n']).to_string()
+    };
+    let (a, b) = (ask("New password"), ask("Again"));
+    let line = if a == b { dash::hash(user, &a) } else { Err("These two are not the same.".into()) };
+    match line {
+        Ok(l) => println!("{l}"),
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
 }
 
 /// Drops the addresses that have been quiet long enough to have their full allowance back: six hours at most.
@@ -297,7 +335,7 @@ async fn limit(State(r): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAdd
     let ip = if r.proxy { forwarded(req.headers()).unwrap_or(peer.ip()) } else { peer.ip() };
     let cost = match req.uri().path() {
         "/v2/blob/put" => 20.0,
-        "/v2/turn" => 10.0,
+        "/v2/turn" | "/desk/login" => 10.0,
         "/v2/keys" => 5.0, // uses up someone's one-time key
         _ => 1.0,
     };
@@ -661,7 +699,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ghosting-test-{}", vodozemac::base64_encode(engine::store::random::<6>()).replace('/', "_")));
         std::fs::create_dir_all(&dir).unwrap();
         let mut relay = Relay::new(":memory:", 1 << 30, ping, false);
-        Arc::get_mut(&mut relay).unwrap().ping_after = Duration::from_millis(100);
+        static LOGIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let r = Arc::get_mut(&mut relay).unwrap();
+        r.ping_after = Duration::from_millis(100);
+        r.dash = dash::Desk::new(Some(LOGIN.get_or_init(|| dash::hash("dev", "the right password").unwrap())));
         let (tx, rx) = std::sync::mpsc::channel();
         let r = relay.clone();
         std::thread::spawn(move || {
@@ -679,7 +720,7 @@ mod tests {
     }
 
     /// Pump until `done`, or fail after a while.
-    fn until(what: &str, cs: &mut [&mut Client], done: impl Fn(&[&mut Client]) -> bool) {
+    fn until(what: &str, cs: &mut [&mut Client], mut done: impl FnMut(&mut [&mut Client]) -> bool) {
         let t = Instant::now();
         while !done(cs) {
             assert!(t.elapsed() < Duration::from_secs(40), "timed out: {what}; {:?}", cs.iter().map(|c| c.core.notice.clone()).collect::<Vec<_>>());
@@ -747,6 +788,13 @@ mod tests {
         use engine::client::News;
         let (url, relay, dir) = start(vec![]);
         let (mut a, mut d) = (create(&dir, "a.db", &url, false), create(&dir, "desk.db", &url, false));
+        // Where reports go is on the owner's board, so there has to be an owner first.
+        assert!(a.send_report(None, "bug", "x", "", &[]).is_err());
+        d.found_desk().unwrap();
+        assert!(d.is_desk() && d.is_owner() && !a.is_desk());
+        until("the board is out", &mut [&mut d], |_| rows(&relay, "board") == 1);
+        a.tickets = Default::default();
+        until("and in the app", &mut [&mut a], |c| c[0].core.v2.board.seq == 1);
         // Written offline: it waits.
         let id = a.send_report(None, "bug", "  no sound in calls\n", "Ghosting 0.8", &[vec![7; 300_000]]).unwrap();
         assert!(a.core.v2.tickets[0].waiting() && a.send_report(None, "bug", " ", "", &[]).is_err());
@@ -757,7 +805,7 @@ mod tests {
         relay.store.lock().unwrap().report(&proto::desk::Add { ticket: "c".repeat(64), id: "x".into(), sealed: "junk".into() }, None).unwrap();
         assert_eq!(rows(&relay, "tickets"), 2);
 
-        d.found_desk().unwrap();
+        d.tickets = Default::default();
         until("junk goes", &mut [&mut d], |_| rows(&relay, "tickets") == 1);
         until("in the list", &mut [&mut d], |c| c[0].tickets.cases.len() == 1);
         assert!(d.take_news() == [News::Ticket("no sound in calls".into())] && d.tickets.cases[0].kind == "bug" && !d.tickets.cases[0].web);
@@ -816,6 +864,152 @@ mod tests {
         // Somebody who never stops is asked to.
         assert!((0..40).any(|_| form("/ticket", "text=x", "same-origin").0 == 429));
         drop((a, d));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Password, a yes in the app, and then what the browser may ask for and what needs another yes.
+    #[test]
+    fn the_dashboard_only_asks_and_the_app_decides() {
+        use engine::client::{digits, News, Order};
+        use proto::envelope;
+        use serde_json::{json, Value};
+        let (url, relay, dir) = start(vec![]);
+        let (mut d, mut b, mut a) = (create(&dir, "owner.db", &url, false), create(&dir, "bob.db", &url, false), create(&dir, "ann.db", &url, false));
+        d.found_desk().unwrap();
+        let mut round = 0;
+        until("everybody has the board", &mut [&mut d, &mut b, &mut a], |c| {
+            round += 1;
+            // Those who came before the first board don't wait five minutes for the next look.
+            for c in c.iter_mut().filter(|c| round % 100 == 0 && c.core.v2.board.seq == 0 && c.online) {
+                c.tickets = Default::default();
+            }
+            c.iter().all(|c| c.core.v2.board.seq == 1 && c.core.me.is_some())
+        });
+        let bob = b.core.me.clone().unwrap();
+        a.send_report(None, "bug", "no sound", "", &[vec![7; 1000]]).unwrap();
+        until("sent", &mut [&mut a], |c| !c[0].core.v2.tickets[0].waiting());
+
+        let base = url.replace("ws://", "http://").replace("/ws", "");
+        let http: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        let post = |to: &str, cookie: &str, site: &str, body: Value| {
+            let r = http.post(format!("{base}/desk/{to}")).header("content-type", "application/json").header("cookie", cookie).header("sec-fetch-site", site);
+            let r = r.send(body.to_string()).unwrap();
+            let c = r.headers().get("set-cookie").map(|c| c.to_str().unwrap().to_string()).unwrap_or_default();
+            (r.status().as_u16(), c)
+        };
+        let (key, public) = envelope::keypair();
+        let login = |password: &str, site: &str| post("login", "", site, json!({"user": "dev", "password": password, "key": public}));
+        assert!(login("the right password", "cross-site").0 == 403 && login("wrong", "same-origin").0 == 401);
+        let (code, cookie) = login("the right password", "same-origin");
+        assert!(code == 200 && ["__Host-", "HttpOnly", "Secure", "SameSite=Strict"].iter().all(|p| cookie.contains(p)));
+        let cookie = cookie.split(';').next().unwrap().to_string();
+        let state = |cookie: &str, got: u64| {
+            let mut r = http.get(format!("{base}/desk/state?got={got}")).header("cookie", cookie).call().unwrap();
+            (r.status() == 200).then(|| serde_json::from_str::<Value>(&r.body_mut().read_to_string().unwrap()).unwrap())
+        };
+        // The password alone shows nothing.
+        assert!(state("", 0).is_none() && state("__Host-desk=x", 0).is_none());
+        assert_eq!(state(&cookie, 0).unwrap()["open"], false);
+        assert_eq!(post("ask", &cookie, "same-origin", json!({"n": 1, "sealed": "x"})).0, 401);
+        let page = http.get(format!("{base}/desk")).call().unwrap();
+        assert!(page.headers()["content-security-policy"].to_str().unwrap().contains("default-src 'none'"));
+
+        d.look_dash();
+        until("the app hears of it", &mut [&mut d], |c| c[0].tickets.logins.len() == 1);
+        assert!(d.take_news().contains(&News::Login) && digits(&d.tickets.logins[0].1) == digits(&public));
+        let id = d.tickets.logins[0].0.clone();
+        d.let_in(&id);
+        let (mut got, mut app, mut view, mut pictures) = (0, String::new(), Value::Null, 0);
+        // What the browser's script does.
+        let mut browser = |c: &mut [&mut Client], what: &str, done: &dyn Fn(&Value, usize) -> bool| -> String {
+            let mut asked = Instant::now();
+            until(what, c, |_| {
+                // As anybody else it may not ask without end.
+                if asked.elapsed() < Duration::from_millis(100) {
+                    return false;
+                }
+                asked = Instant::now();
+                for s in state(&cookie, got).expect("still in")["said"].as_array().unwrap() {
+                    got = s[0].as_u64().unwrap();
+                    let w: Value = serde_json::from_slice(&envelope::open(&key, "dashboard-browser", s[1].as_str().unwrap()).unwrap()).unwrap();
+                    if let Some(k) = w["hello"]["key"].as_str() { app = k.into() }
+                    if w["view"].is_object() { view = w["view"].clone() }
+                    pictures += w["picture"].is_object() as usize;
+                }
+                done(&view, pictures)
+            });
+            app.clone()
+        };
+        let app = browser(&mut [&mut d], "the list in the browser", &|v, _| v["cases"].as_array().is_some_and(|c| c.len() == 1));
+        let mut n = 0;
+        let mut ask = |what: Value| {
+            n += 1;
+            let sealed = envelope::seal(&app, "dashboard-app", json!({"n": n, "ask": what}).to_string().as_bytes()).unwrap();
+            assert_eq!(post("ask", &cookie, "same-origin", json!({"n": n, "sealed": sealed})).0, 200);
+        };
+        let ticket = d.tickets.cases[0].id.clone();
+        ask(json!({"open": ticket}));
+        browser(&mut [&mut d], "the report and its picture", &|v, p| v["case"]["loaded"] == true && v["case"]["notes"][0]["text"] == "no sound" && p == 1);
+        ask(json!({"answer": {"ticket": ticket, "text": "Fixed in 0.7.1"}}));
+        browser(&mut [&mut d], "the answer", &|v, _| v["case"]["notes"].as_array().is_some_and(|n| n.last().unwrap()["desk"] == true));
+
+        // A new member of the team, only after a yes in the app.
+        ask(json!({"grant": "anon-abc123"}));
+        browser(&mut [&mut d], "a short id is refused", &|v, _| v["flash"][1] == "This isn't a full Ghosting ID");
+        ask(json!({"grant": bob}));
+        browser(&mut [&mut d], "waits for the app", &|v, _| v["orders"][0]["what"] == "grant");
+        assert!(d.tickets.orders == [Order::Grant(bob.clone())] && !d.on_team(&bob));
+        d.confirm(&Order::Grant(bob.clone()));
+        until("bob has the inbox", &mut [&mut d, &mut b], |c| c[1].is_desk() && c[1].tickets.cases.len() == 1);
+        assert!(b.on_team(&bob) && !b.is_owner());
+        browser(&mut [&mut d], "both on the team", &|v, _| v["team"].as_array().is_some_and(|t| t.len() == 2 && t[0]["me"] == true));
+
+        // An announcement: the same.
+        let t = engine::chat::now();
+        ask(json!({"announce": {"title": "Maintenance", "text": "Tonight", "from": t, "until": t - 5}}));
+        browser(&mut [&mut d], "bad times", &|v, _| v["flash"][1] == "Check the text and the times");
+        ask(json!({"announce": {"title": "Maintenance", "text": "Tonight", "from": t - 5, "until": t + 3600}}));
+        browser(&mut [&mut d], "waits too", &|v, _| v["orders"][0]["text"] == "Maintenance");
+        assert!(d.announcement().is_none());
+        let order = d.tickets.orders[0].clone();
+        d.confirm(&order);
+        browser(&mut [&mut d], "announced", &|v, _| v["news"][0]["title"] == "Maintenance");
+        a.tickets = Default::default();
+        until("ann reads it", &mut [&mut a], |c| c[0].announcement().is_some());
+        assert!(a.on_team(&bob) && !a.on_team(a.core.me.as_deref().unwrap()));
+        let news = a.announcement().unwrap().id.clone();
+        a.seen(&news, false);
+        assert!(a.announcement().is_none());
+        a.tickets = Default::default(); // the next start
+        assert!(a.announcement().is_some());
+        a.seen(&news, true);
+        a.tickets = Default::default();
+        assert!(a.announcement().is_none() && b.tickets.cases.len() == 1);
+        ask(json!({"cancel": news}));
+        browser(&mut [&mut d], "taken back", &|v, _| v["news"].as_array().is_some_and(|n| n.is_empty()));
+
+        // Bob leaves: his inbox closes, and what comes now he couldn't read.
+        ask(json!({"revoke": bob}));
+        browser(&mut [&mut d], "asks first", &|v, _| v["orders"][0]["what"] == "revoke");
+        d.confirm(&Order::Revoke(bob.clone()));
+        browser(&mut [&mut d], "gone from the list", &|v, _| v["team"].as_array().is_some_and(|t| t.len() == 1));
+        until("the new board is out", &mut [&mut d], |c| relay.board.lock().unwrap().0.seq == c[0].core.v2.board.seq);
+        b.tickets.desk_again();
+        until("bob is out", &mut [&mut b], |c| !c[0].is_desk() && c[0].tickets.cases.is_empty() && c[0].core.v2.pass.is_none());
+        a.tickets = Default::default();
+        until("ann knows the new desk", &mut [&mut a], |c| c[0].core.v2.board.desks.len() == 2 && c[0].core.v2.tickets[0].lines.len() == 2);
+        a.send_report(None, "idea", "second", "", &[]).unwrap();
+        d.tickets.desk_again();
+        until("the owner reads both", &mut [&mut a, &mut d], |c| c[1].tickets.cases.len() == 2);
+
+        // Out is out, and guessing gets nowhere.
+        assert_eq!(post("out", &cookie, "same-origin", json!({})).0, 200);
+        assert!(state(&cookie, 0).is_none());
+        until("the app notices", &mut [&mut d], |c| !c[0].dash_live());
+        let codes: Vec<u16> = (0..6).map(|_| login("wrong", "same-origin").0).collect();
+        assert_eq!(codes, [401, 401, 401, 401, 429, 429]);
+        assert_eq!(login("the right password", "same-origin").0, 429, "not even with the right one, until the time is up");
+        drop((a, b, d));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

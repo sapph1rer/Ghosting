@@ -174,7 +174,7 @@ fun StartScreen(s: AppState, activity: FragmentActivity) {
                 keyboardActions = KeyboardActions(onDone = { go() }),
                 shape = RoundedCornerShape(14.dp),
             )
-            if (network) SwitchRow(Icons.Filled.Cyclone, tr("Use Tor"), tor, Tile.violet) { tor = it }
+            if (network) SwitchRow(Icons.Filled.Cyclone, tr("Use Tor"), tor) { tor = it }
             if (network && !tor) {
                 Field(proxy, tr("SOCKS5 proxy"), hint = "127.0.0.1:1080") { proxy = it }
             }

@@ -269,9 +269,9 @@ fun ThemeScreen(s: AppState, chat: String?) {
         Section(tr("Bubble colour")) { Hues(look.bubble, false, { look = look.copy(bubble = it) }) { save() } }
         Section(tr("Background")) {
             Hues(if (look.photo) null else look.back, true, { look = look.copy(back = it, photo = false) }) { save() }
-            SettingRow(Icons.Outlined.Image, tr("My own picture"), if (look.photo) tr("Change") else null, Tile.violet) { if (look.photo || s.wallpaper == null) choose() else save(look.copy(photo = true)) }
+            SettingRow(Icons.Outlined.Image, tr("My own picture"), if (look.photo) tr("Change") else null) { if (look.photo || s.wallpaper == null) choose() else save(look.copy(photo = true)) }
             if (look.photo) {
-                SwitchRow(Icons.Filled.BlurOn, tr("Blur"), look.blur, Tile.teal) { save(look.copy(blur = it)) }
+                SwitchRow(Icons.Filled.BlurOn, tr("Blur"), look.blur) { save(look.copy(blur = it)) }
                 Level(tr("Darken"), look.dim, 0..80, { "$it%" }, { look = look.copy(dim = it) }) { save() }
             }
         }

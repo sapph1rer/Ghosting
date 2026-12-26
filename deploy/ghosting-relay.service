@@ -14,6 +14,9 @@ Environment=GHOSTING_PUSH=https://push.ghostrelay.link
 Environment=GHOSTING_TURN=turn:ghostrelay.link:3478?transport=udp,turn:ghostrelay.link:3478?transport=tcp
 LoadCredential=turn:/etc/ghosting-turn.secret
 Environment=GHOSTING_TURN_SECRET_FILE=%d/turn
+# The login of /desk, made by dashboard.sh. Empty: there is no dashboard.
+LoadCredential=dashboard:/etc/ghosting-dashboard.hash
+Environment=GHOSTING_DASHBOARD_FILE=%d/dashboard
 Restart=always
 # One connection per online device; the default of 1024 would turn people away.
 LimitNOFILE=65536

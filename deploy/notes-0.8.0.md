@@ -5,6 +5,8 @@ New: report a problem without leaving the app. Write, add pictures and send, all
 
 The website has a [form](https://ghostrelay.link/en/support/) for it too. No account is needed; you get a secret page where the answer appears.
 
+Also new: a signed dev tag beside the names of people on our team, and urgent announcements that appear when you open the app. We answer reports on a dashboard; [what it can and can't do](https://ghostrelay.link/en/dashboard/) is public.
+
 What came with 0.7.1, such as calls that reconnect by themselves, is in the [changelog](https://github.com/sapph1rer/Ghosting/blob/main/CHANGELOG.md).
 
 The Windows installer has no code-signing certificate yet, so SmartScreen may warn about an unknown publisher. Compare the file with `SHA256SUMS.txt` first. That list is signed: [how to check it](https://ghostrelay.link/en/releases/). `build.json` says what the files were built from and with.

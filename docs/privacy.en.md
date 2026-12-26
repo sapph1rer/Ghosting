@@ -27,6 +27,7 @@ Your chats, contacts, pictures, settings and private keys. They are encrypted th
 | Your devices' public keys, your account's public key (your ID), and the hour each device was last online | So others can write to you | You remove the device, or 180 days without a connection |
 | The signed list of your devices | So nobody can add a false one | No fixed end, see below |
 | A random wake-up name or address, only if you turned on "Stay connected" or a UnifiedPush app | To tell your phone that something may be waiting | You turn it off, or 180 days without a connection |
+| One signed list: our announcements, and a fingerprint of the ID of each person on our team | To show announcements and the dev tag | We change it |
 | Reports of problems and our answers, sealed, with the hour they came in and whether they came from the website. No ID and no address with them | To help you | 30 days after the last note once closed, or 180 days without a new one |
 
 **The list of devices** holds only random-looking public keys and a version number. We keep it after an account goes quiet, because without it a device you have removed could come back. Write to us with your ID if you want it deleted.
@@ -58,11 +59,12 @@ Your messages, your name and picture if you set them, whether you have read thei
 - **Permissions**: camera, microphone, notifications and files are used only when you use what needs them. Pictures and sound go only where you send them.
 - **Updates**: the app reads one small file from ghostrelay.link when it opens and every 12 hours. It doesn't say who you are or which version you have.
 - **Report a problem** sends what you write, and the pictures you add, only when you press Send. The app's version, your system's version, the phone's model, the kind of connection and the last messages the app showed go along; you see them first and can leave them out. All of it is encrypted on your device for us, and your ID isn't in it. While you have an open report, the app asks for an answer every few minutes.
+- **Announcements and the dev tag**: the app asks for one signed list, the same for everybody, when it connects and every few minutes. The request doesn't say who you are, and nobody learns what you have read. See [our dashboard](/en/dashboard/).
 - There is no crash reporter, no advertising ID, and no Google push.
 
 ## 6. This website
 
-No cookies, no scripts, no embedded content from others, and no log of visitors.
+No cookies, no scripts, no embedded content from others, and no log of visitors. The one exception is the [dashboard](/en/dashboard/) at /desk, where only we log in: it has a script and one cookie that ends with the login.
 
 What you write in the form on the [support page](/en/support/) is encrypted by our server as soon as it arrives, so the server holds it in memory for a moment. The answer is on a page with a secret address. The key to it is part of that address and isn't stored with us: whoever has the address can read the report, and without it even you can't.
 
@@ -81,7 +83,7 @@ We give data to nobody else, and we don't sell any.
 
 ## 8. Reports and e-mail to us
 
-Reports are read only by the people who run Ghosting, on their own devices, and are deleted as in section 2. We keep what you write by e-mail for as long as we need to help you, and no longer than 12 months afterwards. Tell us if you want it deleted earlier.
+Reports are read only by Ghosting's owner and the people the owner made a dev, in the app or on the [dashboard](/en/dashboard/), and are deleted as in section 2. We keep what you write by e-mail for as long as we need to help you, and no longer than 12 months afterwards. Tell us if you want it deleted earlier.
 
 ## 9. Requests from authorities
 

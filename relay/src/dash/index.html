@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>แดชบอร์ด · Ghosting</title>
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/desk/dash.css">
+<script src="/desk/dash.js" type="module"></script>
+</head>
+<body>
+<noscript>หน้านี้ต้องใช้ JavaScript เพื่อถอดรหัสในเบราว์เซอร์ของคุณ</noscript>
+
+<main id="enter" hidden>
+  <form id="login">
+    <img src="/img/icon-96.png" width="64" height="64" alt="">
+    <h1>แดชบอร์ด</h1>
+    <label>ชื่อผู้ใช้ <input id="user" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+    <label>รหัสผ่าน <input id="password" type="password" autocomplete="current-password" required></label>
+    <button class="main">เข้าสู่ระบบ</button>
+    <p id="wrong" role="alert"></p>
+  </form>
+  <section id="wait" hidden>
+    <h1>ยืนยันในแอป</h1>
+    <p>เปิด Ghosting ของคุณ ไปที่ ตั้งค่า › แดชบอร์ด แล้วอนุญาตเมื่อเลขตรงกัน</p>
+    <p id="digits" aria-live="polite"></p>
+    <button id="giveup">ยกเลิก</button>
+  </section>
+</main>
+
+<div id="desk" hidden>
+  <header>
+    <img src="/img/icon-96.png" width="32" height="32" alt="">
+    <nav aria-label="เมนู">
+      <button data-tab="tickets" aria-current="true">เรื่องที่แจ้ง</button>
+      <button data-tab="team">ทีม dev</button>
+      <button data-tab="news">ประกาศ</button>
+    </nav>
+    <button id="out">ออกจากระบบ</button>
+  </header>
+  <p id="link" role="status"></p>
+  <section id="orders" hidden aria-live="polite"><h2>รอคุณยืนยันในแอป</h2><ul></ul></section>
+
+  <main id="tickets">
+    <section class="list">
+      <div class="pick" role="group" aria-label="แสดง"><button data-closed="0" aria-pressed="true">เปิดอยู่</button><button data-closed="1" aria-pressed="false">ปิดแล้ว</button></div>
+      <ul id="cases"></ul>
+    </section>
+    <section class="read">
+      <p id="none">เลือกเรื่องเพื่ออ่าน</p>
+      <div id="case" hidden>
+        <button id="back">กลับ</button>
+        <ol id="notes"></ol>
+        <form id="answer"><label for="text">คำตอบ</label><textarea id="text" rows="5" maxlength="10000" required></textarea>
+          <div class="row"><button class="main">ส่งคำตอบ</button><button type="button" id="close"></button><button type="button" id="delete" class="bad">ลบ</button></div></form>
+      </div>
+    </section>
+  </main>
+
+  <main id="team" hidden>
+    <form id="grant" class="card">
+      <h2>ให้สิทธิ์ dev</h2>
+      <p>คนนี้จะอ่านและตอบเรื่องที่แจ้งได้ในแอป และมีป้าย dev ข้างชื่อ</p>
+      <label>Ghosting ID แบบเต็ม <input id="who" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+      <p class="small">ให้เจ้าของบัญชีคัดลอกจาก ตั้งค่า › โปรไฟล์ ชื่อย่ออย่าง anon-xxxxxx ใช้ไม่ได้ เพราะซ้ำกันได้</p>
+      <button class="main">ให้สิทธิ์</button>
+    </form>
+    <section class="card"><h2>คนในทีม</h2><ul id="people"></ul></section>
+  </main>
+
+  <main id="news" hidden>
+    <form id="announce" class="card">
+      <h2>ประกาศถึงผู้ใช้ทุกคน</h2>
+      <label>หัวข้อ <input id="title" maxlength="80" required></label>
+      <label>ข้อความ <textarea id="body" rows="5" maxlength="1000" required></textarea></label>
+      <div class="row"><label>เริ่ม <input id="from" type="datetime-local" required></label><label>ถึง <input id="until" type="datetime-local" required></label></div>
+      <p class="small">ทุกคนเห็นข้อความเดียวกันเมื่อเปิดแอป นานสุด 90 วัน เวลาตามเครื่องของคุณ</p>
+      <button class="main">ส่งไปยืนยันในแอป</button>
+    </form>
+    <section class="card"><h2>ประกาศที่ตั้งไว้</h2><ul id="bulletins"></ul></section>
+  </main>
+</div>
+<p id="toast" role="status"></p>
+</body>
+</html>

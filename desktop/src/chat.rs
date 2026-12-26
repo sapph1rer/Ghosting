@@ -346,7 +346,7 @@ pub fn hash(v: impl Hash) -> u64 {
     h.finish()
 }
 
-fn local(ts: u64) -> chrono::DateTime<chrono::Local> {
+pub fn local(ts: u64) -> chrono::DateTime<chrono::Local> {
     use chrono::TimeZone;
     chrono::Local.timestamp_opt(ts as i64, 0).single().unwrap_or_default()
 }
@@ -485,6 +485,7 @@ impl Unlocked {
             }
         }
         self.dialogs(ui.ctx());
+        self.announcement_ui(ui.ctx());
         self.webcam_dialog(ui.ctx());
         self.viewer(ui.ctx());
         self.once_ui(ui.ctx());
@@ -989,14 +990,23 @@ impl Unlocked {
         if c.verified {
             end = g.text(egui::pos2(end, line1), Align2::RIGHT_CENTER, icon::SEAL_CHECK, FontId::proportional(14.0), theme::GREEN).left() - 6.0;
         }
+        let tag = self.c.on_team(id).then(|| g.layout_no_wrap("dev".into(), FontId::proportional(11.0), p.on_primary));
+        end -= tag.as_ref().map_or(0.0, |t| t.size().x + 16.0);
         let line = |y: f32, text: String, font: FontId, color: Color32, end: f32| {
             let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
             job.wrap = egui::text::TextWrapping::truncate_at_width((end - left).max(10.0));
             let galley = g.layout_job(job);
+            let after = left + galley.size().x;
             g.galley(egui::pos2(left, y - galley.size().y / 2.0), galley, color);
+            after
         };
         let name = title(&self.c.core, id);
-        line(line1, name.clone(), theme::semibold(15.0), p.text, end);
+        let after = line(line1, name.clone(), theme::semibold(15.0), p.text, end);
+        if let Some(t) = tag {
+            let tag = Rect::from_min_size(egui::pos2(after + 6.0, line1 - 8.0), vec2(t.size().x + 10.0, 16.0));
+            g.rect_filled(tag, 6.0, p.primary);
+            g.galley(tag.center() - t.size() / 2.0, t, p.on_primary);
+        }
 
         let mut end = right;
         let pop = theme::bounce(ui.ctx(), egui::Id::unique(("badge", id)), unread, 0.32);
@@ -1096,6 +1106,9 @@ impl Unlocked {
                         info |= ui.add(egui::Label::new(strong(&name, 16.5)).truncate().sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                         if verified {
                             ui.label(RichText::new(icon::SEAL_CHECK).color(theme::GREEN)).on_hover_text(tr("Verified"));
+                        }
+                        if self.c.on_team(id) {
+                            theme::dev_tag(ui);
                         }
                     });
                     let mut sub = Vec::new();
@@ -1842,7 +1855,6 @@ impl Unlocked {
     }
 
     fn info_panel(&mut self, ui: &mut egui::Ui, id: &str) {
-        use theme::tile;
         let p = theme::of(ui);
         let me = self.c.core.me.clone().unwrap_or_default();
         let frame = Frame::new().fill(p.page).inner_margin(Margin::symmetric(14, 10));
@@ -1862,6 +1874,9 @@ impl Unlocked {
                     chat_avatar(ui, &mut self.pictures, &self.c.core, id, 96.0);
                     ui.add_space(4.0);
                     ui.add(egui::Label::new(strong(&name, 20.0)).truncate());
+                    if self.c.on_team(id) {
+                        theme::dev_tag(ui);
+                    }
                     let sub = match &group {
                         Some(m) => trf("%d members", &[&m.len().to_string()]),
                         None if self.c.core.is_notes(id) => tr("Only on your devices").into(),
@@ -1884,17 +1899,17 @@ impl Unlocked {
                     }
                 });
                 theme::section(ui, None, None, |ui| {
-                    let r = theme::nav_row(ui, (icon::TIMER, tile::VIOLET), tr("Disappearing messages"), &i18n::ttl(ttl), false, false);
+                    let r = theme::nav_row(ui, icon::TIMER, tr("Disappearing messages"), &i18n::ttl(ttl), false, false);
                     egui::Popup::menu(&r).show(|ui| self.ttl_choices(ui, id, ttl));
-                    if theme::nav_row(ui, (icon::PALETTE, tile::PINK), tr("Chat theme"), if themed { "" } else { tr("Same as others") }, false, false).clicked() {
+                    if theme::nav_row(ui, icon::PALETTE, tr("Chat theme"), if themed { "" } else { tr("Same as others") }, false, false).clicked() {
                         self.dialog = Dialog::Theme { chat: id.to_string(), look: self.look_of(id) };
                     }
                     if group.is_none() && !notes {
                         let state = if verified { tr("Verified") } else { tr("Not verified") };
-                        if theme::nav_row(ui, (icon::SEAL_CHECK, tile::GREEN), tr("Verify identity"), state, false, false).clicked() {
+                        if theme::nav_row(ui, icon::SEAL_CHECK, tr("Verify identity"), state, false, false).clicked() {
                             self.dialog = Dialog::Safety(id.to_string(), String::new());
                         }
-                        if theme::nav_row(ui, (icon::COPY, tile::BLUE), tr("Copy ID"), "", false, false).clicked() {
+                        if theme::nav_row(ui, icon::COPY, tr("Copy ID"), "", false, false).clicked() {
                             self.copy = Some(id.to_string());
                         }
                     }
@@ -1905,7 +1920,7 @@ impl Unlocked {
                         self.invite_section(ui, id);
                     }
                     theme::section(ui, Some(&trf("Members (%d)", &[&members.len().to_string()])), None, |ui| {
-                        if edit && theme::nav_row(ui, (icon::USER_PLUS, tile::GREEN), tr("Add people"), "", false, false).clicked() {
+                        if edit && theme::nav_row(ui, icon::USER_PLUS, tr("Add people"), "", false, false).clicked() {
                             self.dialog = Dialog::AddMembers { group: id.to_string(), picks: BTreeSet::new() };
                         }
                         for m in members {
@@ -1921,7 +1936,17 @@ impl Unlocked {
                                     ui.set_width(w);
                                     ui.spacing_mut().item_spacing.y = 0.0;
                                     ui.add_space(if role.is_empty() { 9.0 } else { 1.0 });
-                                    ui.add(egui::Label::new(who(self.c.core.name_of(m))).truncate());
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 5.0;
+                                        let dev = self.c.on_team(m);
+                                        ui.scope(|ui| {
+                                            ui.set_max_width(w - if dev { 40.0 } else { 0.0 });
+                                            ui.add(egui::Label::new(who(self.c.core.name_of(m))).truncate());
+                                        });
+                                        if dev {
+                                            theme::dev_tag(ui);
+                                        }
+                                    });
                                     if !role.is_empty() {
                                         ui.label(RichText::new(role).small().color(p.muted));
                                     }
@@ -1945,12 +1970,12 @@ impl Unlocked {
                     });
                 }
                 theme::section(ui, None, None, |ui| {
-                    if group.is_some() && !left && theme::nav_row(ui, (icon::SIGN_OUT, tile::RED), tr("Leave group"), "", false, true).clicked() {
+                    if group.is_some() && !left && theme::nav_row(ui, icon::SIGN_OUT, tr("Leave group"), "", false, true).clicked() {
                         self.dialog = Dialog::Leave(id.to_string());
                     }
                     if group.is_none() && !notes {
                         let on = self.c.core.is_blocked(id);
-                        if theme::nav_row(ui, (icon::PROHIBIT, tile::RED), tr(if on { "Unblock" } else { "Block" }), "", false, true).clicked() {
+                        if theme::nav_row(ui, icon::PROHIBIT, tr(if on { "Unblock" } else { "Block" }), "", false, true).clicked() {
                             if on {
                                 self.c.core.set_blocked(id, false);
                             } else {
@@ -1958,7 +1983,7 @@ impl Unlocked {
                             }
                         }
                     }
-                    if theme::nav_row(ui, (icon::TRASH, tile::RED), tr("Delete chat"), "", false, true).clicked() {
+                    if theme::nav_row(ui, icon::TRASH, tr("Delete chat"), "", false, true).clicked() {
                         self.dialog = Dialog::DeleteChats(vec![id.to_string()]);
                     }
                 });
@@ -1968,24 +1993,23 @@ impl Unlocked {
     }
 
     fn invite_section(&mut self, ui: &mut egui::Ui, id: &str) {
-        use theme::tile;
         let link = self.c.core.invite(id);
         theme::section(ui, Some(tr("Invite link")), Some(tr("Anyone with the link can join while one of your devices is online.")), |ui| {
             let mut set = None;
-            theme::row(ui, (icon::LINK_SIMPLE, tile::BLUE), tr("Allow joining by link"), "", 56.0, |ui| {
+            theme::row(ui, icon::LINK_SIMPLE, tr("Allow joining by link"), "", 56.0, |ui| {
                 let mut on = link.is_some();
                 if theme::switch(ui, &mut on, tr("Allow joining by link")).changed() {
                     set = Some(on);
                 }
             });
             if let Some(link) = link {
-                if theme::nav_row(ui, (icon::QR_CODE, tile::VIOLET), tr("Show QR code"), "", false, false).clicked() {
+                if theme::nav_row(ui, icon::QR_CODE, tr("Show QR code"), "", false, false).clicked() {
                     self.dialog = Dialog::InviteQr(id.to_string());
                 }
-                if theme::nav_row(ui, (icon::COPY, tile::TEAL), tr("Copy link"), "", false, false).clicked() {
+                if theme::nav_row(ui, icon::COPY, tr("Copy link"), "", false, false).clicked() {
                     self.copy = Some(link);
                 }
-                if theme::nav_row(ui, (icon::ARROWS_CLOCKWISE, tile::ORANGE), tr("Make a new link"), "", false, false).on_hover_text(tr("The old one stops working")).clicked() {
+                if theme::nav_row(ui, icon::ARROWS_CLOCKWISE, tr("Make a new link"), "", false, false).on_hover_text(tr("The old one stops working")).clicked() {
                     set = Some(true);
                     self.toast(tr("New link made").into());
                 }
@@ -3203,7 +3227,13 @@ impl Bubble<'_> {
         let bubble = ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| Frame::new().inner_margin(if bare { Margin::ZERO } else if visual { Margin::same(4) } else { Margin::symmetric(12, 7) }).show(ui, |ui| {
             ui.set_max_width(self.max_w);
             if let Some(s) = &self.sender {
-                ui.label(strong(s, 13.0).color(theme::name_color(s, ui.visuals().dark_mode)));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.label(strong(s, 13.0).color(theme::name_color(s, ui.visuals().dark_mode)));
+                    if self.client.on_team(&m.sender) {
+                        theme::dev_tag(ui);
+                    }
+                });
             }
             if let Some(r) = &m.reply {
                 self.quote(ui, r, text, actions);

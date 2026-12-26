@@ -45,6 +45,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -86,6 +87,7 @@ sealed interface Screen {
     /** `id`: the one being read. */
     data class Report(val id: String? = null) : Screen
     data class Desk(val id: String? = null) : Screen
+    data object Dash : Screen
     /** `msg`: scroll to this message. */
     data class Conversation(val id: String, val msg: String? = null) : Screen
     data class Info(val id: String) : Screen
@@ -380,8 +382,8 @@ class AppState(ctx: Context) {
         primary = g.isPrimary()
         val new = g.takeIncoming().toSet()
         if (!visible) chats.filter { it.id in new }.let { if (it.isNotEmpty()) Notes.show(app, it) { c -> g.photo(c.id)?.let { b -> decodeImage(b, 320) } } }
-        val (answers, cases) = g.takeReportNews()
-        if (!visible && answers + cases > 0u) Notes.report(app, answers, cases)
+        val (answers, cases, dash) = g.takeReportNews()
+        if (!visible && answers + cases + dash > 0u) Notes.report(app, answers, cases, dash)
         g.takeNotice()?.let { toast = rustText(it) }
         val call = calls.on
         calls.tend(g)
@@ -463,7 +465,7 @@ class AppState(ctx: Context) {
     fun back(): Boolean {
         screen = when (val s = screen) {
             Screen.Chats -> return false
-            Screen.Devices, Screen.Notifications, Screen.Privacy, Screen.Backup, Screen.Appearance, Screen.Network -> Screen.Settings
+            Screen.Devices, Screen.Notifications, Screen.Privacy, Screen.Backup, Screen.Appearance, Screen.Network, Screen.Dash -> Screen.Settings
             is Screen.Report -> if (s.id != null) Screen.Report() else Screen.Settings
             is Screen.Desk -> if (s.id != null) Screen.Desk() else Screen.Settings
             Screen.NewGroup, Screen.AddContact -> from
@@ -662,6 +664,7 @@ fun GhostApp(s: AppState, activity: MainActivity) {
             Screen.Network -> NetworkScreen(s)
             is Screen.Report -> if (sc.id == null) ReportScreen(s) else ReportThread(s, sc.id)
             is Screen.Desk -> if (sc.id == null) DeskScreen(s) else CaseScreen(s, sc.id)
+            Screen.Dash -> DashScreen(s)
             is Screen.Conversation -> ConversationScreen(s, sc.id, sc.msg)
             is Screen.Info -> ChatInfoScreen(s, sc.id)
             is Screen.Safety -> SafetyScreen(s, sc.id)
@@ -672,7 +675,10 @@ fun GhostApp(s: AppState, activity: MainActivity) {
         if (film != null) VideoDialog(film, null, note) { s.secret = null }
         else if (photo != null) OnceViewer(photo, note) { s.secret = null }
     }
-    if (!s.phoneLocked && !s.calls.on) s.shared?.let { ShareDialog(s, it) }
+    if (!s.phoneLocked && !s.calls.on) {
+        s.shared?.let { ShareDialog(s, it) }
+        remember(s.tick) { g.announcement() }?.let { Announcement(s, it) }
+    }
     CallLayer(s, activity)
     if (!s.calls.on && s.phoneLocked) PrivacyCover()
     Toast(s)
