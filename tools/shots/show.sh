@@ -4,7 +4,7 @@
 D=$(cd "$(dirname "$0")" && pwd); S=$(cygpath "$TEMP")/ghosting-shots; mkdir -p "$S/art"; cd "$D/../.."
 F="engine/src/chat.rs engine/src/chat/extra.rs desktop/src/chat.rs desktop/Cargo.toml Cargo.lock"
 [ -z "$(git status --short $F)" ] || { echo "Commit first: $F"; exit 1; }
-[ -f "$S/art/d.jpg" ] || { python "$D/draw.py" "$(cygpath -m "$S/art")"; for f in "$S"/art/*.png; do ffmpeg -nostdin -v error -y -i "$f" -q:v 3 "${f%.png}.jpg"; done; }
+[ -f "$S/art/d.jpg" ] || { python "$D/draw.py" "$(cygpath -m "$S/art")"; . "$D/faces.sh"; for f in "$S"/art/*.png; do ffmpeg -nostdin -v error -y -i "$f" -q:v 3 "${f%.png}.jpg"; done; }
 trap "git checkout -q $F" EXIT
 cat "$D/engine_extra.rs" >> engine/src/chat.rs; cat "$D/extra_extra.rs" >> engine/src/chat/extra.rs
 { echo; echo '#[cfg(test)]'; cat "$D/render_show.rs"; } >> desktop/src/chat.rs
