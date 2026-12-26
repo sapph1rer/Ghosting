@@ -2,6 +2,12 @@
 
 What changed in every public version. The newest is first.
 
+## 0.7.1 · 26 December 2026
+
+Fixed
+
+- A call made small now has a row of its own at the top. It no longer covers messages on the PC or the chat's name on the phone.
+
 ## 0.7.0 · 26 December 2026
 
 New

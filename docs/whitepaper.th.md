@@ -2,7 +2,7 @@
 
 Ghosting ปกป้องสิ่งที่คุณพูดอย่างไร ใช้กุญแจอะไรและเก็บไว้ที่ไหน กันใครได้บ้าง และมีข้อจำกัดตรงไหน
 
-- อธิบายรุ่น: Ghosting 0.7.0
+- อธิบายรุ่น: Ghosting 0.7.1
 - ซอร์สโค้ด: [github.com/sapph1rer/Ghosting](https://github.com/sapph1rer/Ghosting)
 - สำหรับผู้ตรวจสอบ มีชื่อไฟล์และคำถามที่ยังเปิดอยู่ (ภาษาอังกฤษ): [docs/AUDIT.md](https://github.com/sapph1rer/Ghosting/blob/main/docs/AUDIT.md)
 

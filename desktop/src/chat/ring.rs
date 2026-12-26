@@ -169,27 +169,6 @@ pub(super) fn dock_ui(ui: &mut egui::Ui, rect: Rect, muted: bool, camera: bool) 
     .inner
 }
 
-/// The bar on top while the chats are used: (open it again, hang up).
-pub(super) fn bar_ui(ctx: &egui::Context, pics: &mut Pictures, core: &Core, id: &str, name: &str, state: &str) -> (bool, bool) {
-    egui::Area::new(egui::Id::unique("call_bar")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0.0, 86.0)).show(ctx, |ui| {
-        Frame::new().fill(DOCK).corner_radius(26).inner_margin(Margin { left: 8, right: 8, top: 6, bottom: 6 }).shadow(float()).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.set_height(40.0);
-                let (face, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-                chat_face(ui, pics, core, id, face);
-                let text = RichText::new(name).font(theme::semibold(14.5)).color(Color32::WHITE);
-                let open = ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Open"));
-                ui.label(RichText::new(state).size(13.5).color(theme::mix(GREEN, Color32::WHITE, 0.35)));
-                ui.add_space(6.0);
-                (open.clicked(), knob(ui, icon::PHONE_DISCONNECT, tr("Hang up"), 36.0, 1.0, (RED, Color32::WHITE)).1)
-            })
-            .inner
-        })
-        .inner
-    })
-    .inner
-}
-
 /// My own picture; mirrored, as people know themselves.
 pub(super) fn my_film(ui: &mut egui::Ui, rect: Rect, t: &egui::TextureHandle) {
     let size = t.resolution_vec2() * (208.0 / t.resolution_vec2().x);
@@ -317,15 +296,52 @@ impl Unlocked {
         }
     }
 
+    /// The call made small, in a row of its own above everything: it covers no message and no button.
+    pub(super) fn call_bar(&mut self, ui: &mut egui::Ui) {
+        let core = &self.c.core;
+        let (id, state) = match (&core.room, &core.call) {
+            (Some(r), _) if !r.ringing && self.table.as_ref().is_some_and(|t| t.small) => (r.chat.clone(), super::room::state_text(r)),
+            (None, Some(c)) if c.step != Step::Ringing && self.ring.as_ref().is_some_and(|r| r.small) => (c.peer.clone(), state_text(c)),
+            _ => return,
+        };
+        let name = title(core, &id);
+        let frame = Frame::new().fill(DOCK).inner_margin(Margin::symmetric(16, 0));
+        let (open, stop) = egui::Panel::top("call_bar").exact_size(48.0).show_separator_line(false).frame(frame).show(ui, |ui| {
+            let row = ui.interact(ui.max_rect().expand2(vec2(16.0, 0.0)), ui.scope_id().with("open"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {name}", tr("Open"))));
+            let stop = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let stop = knob(ui, icon::PHONE_DISCONNECT, tr("Hang up"), 34.0, 1.0, (RED, Color32::WHITE)).1;
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let (face, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+                    chat_face(ui, &mut self.pictures, core, &id, face);
+                    let time = RichText::new(state).size(13.5).color(theme::mix(GREEN, Color32::WHITE, 0.35));
+                    let room = (ui.available_width() - 110.0).max(40.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(room);
+                        ui.add(egui::Label::new(RichText::new(name.as_str()).font(theme::semibold(14.5)).color(Color32::WHITE)).truncate().selectable(false));
+                    });
+                    ui.add(egui::Label::new(time).selectable(false));
+                });
+                stop
+            });
+            (row.clicked(), stop.inner)
+        }).inner;
+        if stop {
+            self.c.core.end_call();
+            self.c.core.end_room();
+        } else if open {
+            if let Some(r) = &mut self.ring { r.small = false; }
+            if let Some(t) = &mut self.table { t.small = false; }
+        }
+    }
+
     pub(super) fn call_ui(&mut self, ctx: &egui::Context) {
         let (Some(c), Some(ring)) = (self.c.core.call.clone(), &mut self.ring) else { return };
         let (name, state) = (title(&self.c.core, &c.peer), state_text(&c));
         let whole = ctx.content_rect();
         let (mut end, mut take, mut camera) = (false, None, false);
-        if ring.small && c.step != Step::Ringing {
-            let (open, stop) = bar_ui(ctx, &mut self.pictures, &self.c.core, &c.peer, &name, &state);
-            (ring.small, end) = (!open, stop);
-        } else {
+        if !(ring.small && c.step != Step::Ringing) {
             egui::Area::new(egui::Id::unique("call")).order(egui::Order::Foreground).fixed_pos(whole.min).show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(whole.size(), Sense::click_and_drag()); // nothing below gets the clicks
                 ui.multiply_opacity(theme::appear(ctx, egui::Id::unique(("call", &c.id)), 0.25));

@@ -765,10 +765,11 @@ fun HoldMenu(
         val menu = u.measure(Constraints())
         val high = top + gap + bar.height + gap
         val low = con.maxHeight - bottom - gap - menu.height - gap - bubble.height
-        val from = h.at.top.roundToInt()
-        val y = if (low < high) high else from.coerceIn(high, low)
         fun x(w: Int) = (if (m.mine) h.at.right.roundToInt() - w else h.at.left.roundToInt()).coerceIn(gap, maxOf(gap, con.maxWidth - w - gap))
         layout(con.maxWidth, con.maxHeight) {
+            // `at` counts from the top of the window; a small call may be above this page.
+            val from = (h.at.top - (coordinates?.positionInRoot()?.y ?: 0f)).roundToInt()
+            val y = if (low < high) high else from.coerceIn(high, low)
             // Read here, so the moving only places again.
             bubble.place(if (m.mine) h.at.right.roundToInt() - bubble.width else h.at.left.roundToInt(), from + ((y - from) * t.value).roundToInt())
             bar.place(x(bar.width), y - gap - bar.height)

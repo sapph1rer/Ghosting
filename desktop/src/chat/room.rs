@@ -1,5 +1,5 @@
 //! A call in a group: a connection with each of the others, and everyone side by side.
-use super::ring::{answer_ui, bar_ui, big_face, dock_top, dock_ui, knob, my_film, paint, pill_ui, DOCK, GLASS, GREEN, NIGHT};
+use super::ring::{answer_ui, big_face, dock_top, dock_ui, knob, my_film, paint, pill_ui, DOCK, GLASS, GREEN, NIGHT};
 use super::*;
 use crate::rtc::{Rtc, Studio, AMONG};
 use crate::sound::Tone;
@@ -12,7 +12,7 @@ pub(super) struct Table {
     studio: Option<Studio>,
     camera: Option<Camera>,
     muted: bool,
-    small: bool,
+    pub(super) small: bool,
     tone: Option<Tone>,
     /// By account.
     films: HashMap<String, egui::TextureHandle>,
@@ -22,7 +22,7 @@ pub(super) struct Table {
 /// Wider than this isn't worth sending to several people at once.
 const WIDE: u32 = 640;
 
-fn state_text(r: &Room) -> String {
+pub(super) fn state_text(r: &Room) -> String {
     match r.live {
         Some(since) => {
             let s = now().saturating_sub(since);
@@ -172,10 +172,7 @@ impl Unlocked {
         let (name, state) = (title(&self.c.core, &r.chat), state_text(&r));
         let whole = ctx.content_rect();
         let (mut end, mut take, mut camera) = (false, None, false);
-        if table.small && !r.ringing {
-            let (open, stop) = bar_ui(ctx, &mut self.pictures, &self.c.core, &r.chat, &name, &state);
-            (table.small, end) = (!open, stop);
-        } else {
+        if !(table.small && !r.ringing) {
             egui::Area::new(egui::Id::unique("room")).order(egui::Order::Foreground).fixed_pos(whole.min).show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(whole.size(), Sense::click_and_drag()); // nothing below gets the clicks
                 ui.multiply_opacity(theme::appear(ctx, egui::Id::unique(("room", &r.chat)), 0.25));

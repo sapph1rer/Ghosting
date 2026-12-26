@@ -2,7 +2,7 @@
 
 How Ghosting protects what you say, which keys it uses and where they live, what it defends against, and where its limits are.
 
-- Describes: Ghosting 0.7.0
+- Describes: Ghosting 0.7.1
 - Source: [github.com/sapph1rer/Ghosting](https://github.com/sapph1rer/Ghosting)
 - For reviewers, with file names and open questions: [docs/AUDIT.md](https://github.com/sapph1rer/Ghosting/blob/main/docs/AUDIT.md)
 

@@ -4,7 +4,7 @@ Written for someone who has never seen the code. Every claim names the file it i
 Nobody outside the project has reviewed Ghosting yet. This document is a starting point, not evidence.
 The shorter version for everybody is the [whitepaper](whitepaper.en.md).
 
-- Version described: 0.7.0
+- Version described: 0.7.1
 - Languages: Rust (engine, relay, desktop), Kotlin (Android screens)
 - Rule of the project: standard protocols and well-known libraries only; no cipher or handshake of our own
 

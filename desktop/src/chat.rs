@@ -469,6 +469,7 @@ impl Unlocked {
         self.ctx = ui.ctx().clone();
         self.finish_work();
         self.shortcuts(ui.ctx(), &mut out);
+        self.call_bar(ui);
         self.rail(ui, &mut out, hello.lock_off);
         if self.settings_open {
             self.settings_page(ui, prefs, hello, &mut out);

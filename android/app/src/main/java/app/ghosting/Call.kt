@@ -652,6 +652,15 @@ private fun stateText(c: CallView, tick: Int): String = remember(c, tick) {
     }
 }
 
+@Composable
+private fun stateText(r: RoomView, tick: Int): String = remember(r, tick) {
+    when {
+        r.since != null -> playTime(((nowSecs() - minOf(r.since!!, nowSecs())) * 1000u).toInt())
+        r.people.isEmpty() -> tr("Calling…")
+        else -> tr("Connecting…")
+    }
+}
+
 /** On top of everything while there is a call. */
 @Composable
 fun CallLayer(s: AppState, activity: MainActivity) {
@@ -676,10 +685,7 @@ fun CallLayer(s: AppState, activity: MainActivity) {
     calls.room?.let { return RoomScreen(s, it, locked, take) }
     val c = calls.now ?: return
     val state = stateText(c, s.tick)
-    if (calls.small && c.step != CallStep.RINGING && !locked) {
-        SmallBar(calls, c.name, state, s.photo(c.peer, c.photo), false)
-        return
-    }
+    if (calls.small && c.step != CallStep.RINGING && !locked) return
     BackHandler { if (c.step != CallStep.RINGING) calls.shrink() }
     val (rtc, studio) = calls.rtc to calls.studio
     val film = rtc?.theirs?.takeIf { c.theirCamera && c.step == CallStep.LIVE }
@@ -725,14 +731,23 @@ fun CallLayer(s: AppState, activity: MainActivity) {
     }
 }
 
-/** The bar on top while the chats are used. */
+/** The call made small, in a row of its own above the page: it covers no title and no message. */
 @Composable
-private fun SmallBar(calls: Calls, name: String, state: String, photo: ImageBitmap?, group: Boolean) = Box(Modifier.fillMaxSize().statusBarsPadding().padding(10.dp), Alignment.TopCenter) {
-    Surface({ calls.small = false }, shape = CircleShape, color = DOCK, contentColor = Color.White, shadowElevation = 8.dp) {
-        Row(Modifier.padding(6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-            Avatar(name, 36.dp, group, photo)
-            Text(name, Modifier.weight(1f, false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-            Text(state, color = Color(0xFF7FD6A0), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+fun SmallBar(s: AppState) {
+    val calls = s.calls
+    val (r, c) = calls.room to calls.now
+    val (name, state) = if (r != null) r.name to stateText(r, s.tick) else if (c != null) c.name to stateText(c, s.tick) else return
+    val photo = if (r != null) s.photo(r.chat, r.photo) else c?.let { s.photo(it.peer, it.photo) }
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClickLabel = tr("Open")) { calls.small = false }.statusBarsPadding().padding(horizontal = 14.dp, vertical = 6.dp),
+            Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+        ) {
+            Avatar(name, 34.dp, r != null, photo)
+            Row(Modifier.weight(1f), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Text(name, Modifier.weight(1f, false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                Text(state, color = if (LocalDark.current) Color(0xFF7FD6A0) else Color(0xFF1B7A45), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+            }
             Knob(Icons.Filled.CallEnd, tr("Hang up"), RED, Color.White, 36.dp) { calls.end() }
         }
     }
@@ -889,15 +904,9 @@ private fun Picture(track: VideoTrack, egl: EglBase, secret: Boolean, modifier: 
 @Composable
 private fun RoomScreen(s: AppState, r: RoomView, locked: Boolean, take: (Boolean) -> Unit) {
     val calls = s.calls
-    val state = remember(r, s.tick) {
-        when {
-            r.since != null -> playTime(((nowSecs() - minOf(r.since!!, nowSecs())) * 1000u).toInt())
-            r.people.isEmpty() -> tr("Calling…")
-            else -> tr("Connecting…")
-        }
-    }
+    val state = stateText(r, s.tick)
     val photo = s.photo(r.chat, r.photo)
-    if (calls.small && !r.ringing && !locked) return SmallBar(calls, r.name, state, photo, true)
+    if (calls.small && !r.ringing && !locked) return
     BackHandler { if (!r.ringing) calls.shrink() }
     val studio = calls.studio
     Box(Modifier.fillMaxSize().background(NIGHT).clickable(remember { MutableInteractionSource() }, null) {}) {
