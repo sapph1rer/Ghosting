@@ -2,7 +2,11 @@
 
 What changed in every public version. The newest is first.
 
-## 0.8.0 · in the works
+## 0.8.0 · 26 December 2026
+
+Fixed
+
+- Calls on the PC had no sound in either direction: the app never switched on the microphone and the speaker (0.6.0 and 0.7.0).
 
 New
 
@@ -11,25 +15,13 @@ New
 - People on the Ghosting team have a dev tag beside their name. It is signed, so nobody can copy it.
 - Urgent announcements from us appear when you open the app. You can turn off each one for good, and nobody learns whether you have read it.
 - We answer reports on a dashboard. [What it can and can't do](https://ghostrelay.link/en/dashboard/) is public.
-
-Changed
-
-- Settings are tidier: fewer rows in clear groups, calm icons, and a word on the right only when something needs you. On the PC the keyboard shortcuts moved into General.
-
-## 0.7.1 · 26 December 2026
-
-Fixed
-
-- Calls on the PC had no sound in either direction: the app never switched on the microphone and the speaker (0.6.0 and 0.7.0).
-
-New
-
 - A call between two people that loses its connection makes a new one by itself, for up to a minute, with a new key. Both need this version.
 - Share pictures, links and files from other Android apps into Ghosting.
 - Sign out, in Settings. A linked device leaves your account by itself; on the main device the app first asks whether you have a backup. Everything on that device is erased.
 
 Changed
 
+- Settings are tidier: fewer rows in clear groups, calm icons, and a word on the right only when something needs you. On the PC the keyboard shortcuts moved into General.
 - A call made small looks new. On the phone it is a small window that you drag where you like, or behind the edge of the screen; it shows the other side's picture in a video call. On the PC it is a card below the chat list, so it covers no message. Both have buttons for the microphone and for hanging up, and rings that move with the other side's voice.
 
 ## 0.7.0 · 26 December 2026
