@@ -25,11 +25,20 @@ async function digits(key) {
   return String(h.getUint32(0) % 1_000_000).padStart(6, '0')
 }
 
-// ---------- the session: gone with this page ----------
+// ---------- the session ----------
 
-let secret, app, seen = 0, asked = 0, timer, view, pictures = {}, flash = 0, closed = false, sure = 0
+let secret, mine, app, seen = 0, asked = 0, timer, view, pictures = {}, flash = 0, closed = false, sure = 0
 
 const post = (to, body) => fetch('/desk/' + to, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+
+/** For a reload. Only this tab has it, and it is forgotten when the tab is closed or the session is over. */
+const keep = () => sessionStorage.setItem('desk', JSON.stringify([secret, mine, app, asked]))
+
+/** Until the app lets this browser in. */
+async function wait() {
+  $('digits').textContent = (await digits(mine)).replace(/(...)/, '$1 ')
+  show('wait')
+}
 
 $('login').addEventListener('submit', async e => {
   e.preventDefault()
@@ -38,12 +47,12 @@ $('login').addEventListener('submit', async e => {
   $('wrong').textContent = ''
   try {
     await loaded
-    const [mine, key] = got(wasm.keypair()).split(' ')
-    const r = await post('login', { user: $('user').value.trim(), password: $('password').value, key })
+    const [key, own] = got(wasm.keypair()).split(' ')
+    const r = await post('login', { user: $('user').value.trim(), password: $('password').value, key: own })
     if (r.ok) {
-      ;[secret, app, seen, asked, view, pictures, flash] = [mine, null, 0, 0, null, {}, 0]
-      $('digits').textContent = (await digits(key)).replace(/(...)/, '$1 ')
-      show('wait')
+      ;[secret, mine, app, seen, asked, view, pictures, flash] = [key, own, null, 0, 0, null, {}, 0]
+      keep()
+      await wait()
       look()
     } else {
       const wait = +r.headers.get('retry-after')
@@ -66,6 +75,7 @@ function show(what) {
 function leave(why = '') {
   clearTimeout(timer)
   ;[secret, app, view, pictures] = [null, null, null, {}]
+  sessionStorage.removeItem('desk')
   for (const id of ['cases', 'notes', 'people', 'bulletins']) $(id).replaceChildren()
   for (const f of document.forms) f.reset()
   $('wrong').textContent = why
@@ -83,7 +93,7 @@ async function look() {
         if (n <= seen) continue
         seen = n
         const w = JSON.parse(open(secret, 'dashboard-browser', sealed) ?? '{}')
-        if (w.hello) { app = w.hello.key; show('desk'); times() }
+        if (w.hello && !app) { app = w.hello.key; keep(); show('desk'); times() }
         if (w.view) { view = w.view; draw() }
         if (w.picture) { addPicture(w.picture) }
       }
@@ -95,6 +105,7 @@ async function look() {
 
 async function ask(what) {
   asked++
+  keep()
   const r = await post('ask', { n: asked, sealed: seal(app, 'dashboard-app', JSON.stringify({ n: asked, ask: what })) }).catch(() => null)
   if (!r?.ok) toast('ส่งไม่สำเร็จ ลองใหม่อีกครั้ง')
   setTimeout(look, 300)
@@ -131,6 +142,8 @@ function toast(s) {
 }
 
 function draw() {
+  // After a reload what it said last is old news.
+  flash ??= view.flash[0]
   if (view.flash[0] !== flash) { flash = view.flash[0]; if (view.flash[1]) toast(FLASH[view.flash[1]] ?? 'ทำรายการไม่สำเร็จ ลองใหม่อีกครั้ง') }
   $('orders').hidden = !view.orders.length
   $('orders').querySelector('ul').replaceChildren(...view.orders.map(o => el('li', {}, el('b', { textContent: ORDER[o.what] }), ' ', el('span', { textContent: o.text }))))
@@ -236,6 +249,14 @@ $('announce').onsubmit = async e => {
   if (await ask({ announce: { title: $('title').value, text: $('body').value, from: at('from'), until: at('until') } })) { e.target.reset(); times() }
 }
 
-// A reload forgets the key, so whatever session there was is of no use.
-post('out', {}).catch(() => {})
-show('login')
+const kept = JSON.parse(sessionStorage.getItem('desk'))
+if (kept) {
+  ;[secret, mine, app, asked] = kept
+  flash = null
+  if (app) { show('desk'); times() } else wait()
+  loaded.then(() => { if (app) ask('again'); look() }, () => leave('ต่อเซิร์ฟเวอร์ไม่ได้'))
+} else {
+  // Without its key, whatever session there was is of no use.
+  post('out', {}).catch(() => {})
+  show('login')
+}

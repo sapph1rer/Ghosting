@@ -37,6 +37,7 @@ pub struct Client {
     calling: Option<u64>,
     turn: Turn,
     pub tickets: Tickets,
+    ear: Option<desk::Ear>,
     /// The call, and which of its connections, that `call_setup` was already given out for.
     begun: Option<(String, u32)>,
     /// The connections of a group call that `room_setup` was already given out for.
@@ -373,6 +374,7 @@ impl Client {
             calling: None,
             turn: Turn::None,
             tickets: Tickets::default(),
+            ear: None,
             begun: None, linked: HashSet::new(), resume: now, asked: HashSet::new(), skip: HashSet::new(), _lock: lock }
     }
 
@@ -399,6 +401,7 @@ impl Client {
         self.core.dirty = true;
         // Dropping the old one closes its connection; anything half sent goes again and is recognised there.
         self.net = net::spawn(self.core.server.clone(), self.core.v2.proxy.clone(), self.notify.clone());
+        self.ear = None;
         (self.online, self.sending, self.getting, self.resume) = (false, None, None, Instant::now());
         self.asked.clear();
         if left_tor {
@@ -452,6 +455,7 @@ impl Client {
     /// The network changed or the phone woke up: a dead connection is noticed and replaced at once.
     pub fn check_connection(&self) {
         let _ = self.net.ws.send(net::Out::Check);
+        self.poke_ear();
     }
 
     /// For a file that may be too big for `content`.
@@ -617,6 +621,7 @@ impl Client {
                         self.online = true;
                         self.resume = Instant::now();
                         self.asked.clear();
+                        self.poke_ear();
                         if matches!(self.turn, Turn::Failed) {
                             self.turn = Turn::None;
                         }

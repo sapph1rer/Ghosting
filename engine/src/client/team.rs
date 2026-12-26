@@ -69,6 +69,8 @@ struct Said {
 enum Wish {
     Open(String),
     Shut,
+    /// The page was loaded anew and has nothing to show.
+    Again,
     Answer { ticket: String, text: String },
     Close { ticket: String, closed: bool },
     Delete(String),
@@ -434,6 +436,13 @@ impl Client {
         let order = match w {
             Wish::Open(id) => return self.dash_case(Some(&id)),
             Wish::Shut => return self.dash_case(None),
+            Wish::Again => {
+                if let Some(l) = &mut self.tickets.live {
+                    l.sent.clear();
+                    (l.stale, l.pictures) = (true, Default::default());
+                }
+                return;
+            }
             Wish::Answer { ticket, text } => {
                 let r = if self.tickets.case.as_ref().is_some_and(|c| c.id == ticket) { self.answer_case(&text) } else { Err("No longer available".into()) };
                 return r.unwrap_or_else(|e| self.tell(&e));

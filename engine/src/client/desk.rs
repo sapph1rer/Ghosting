@@ -8,10 +8,12 @@ use crate::net::{Outcome, Req};
 use proto::desk::{self, Add, After, Ask, Dash, Desk, Get, Inbox, Knock, Note, Pass, Signed, Thread, What, MAX_NOTE, MAX_PICTURE, MAX_PICTURES};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// How often to ask for answers, and the desk for new tickets, while nobody is looking.
-/// shortcut: asking instead of being told, fine for a few tickets a day; a phone that is locked hears of none until it is opened.
+/// How often to ask for answers, and the desk for new tickets, in case the `Ear` missed something.
+/// shortcut: a phone that is locked hears of none until it is opened, change that when somebody has to answer around the clock.
 const EVERY: Duration = Duration::from_secs(300);
 const DESK_EVERY: Duration = Duration::from_secs(120);
 /// While somebody sits at the dashboard.
@@ -86,6 +88,8 @@ pub struct OpenCase {
     pub notes: Vec<CaseNote>,
     pub loaded: bool,
     pub(super) to: String,
+    /// The newest note.
+    n: i64,
 }
 
 /// Worth telling the user.
@@ -97,6 +101,14 @@ pub enum News {
     Login,
     /// Something asked for there waits for a yes.
     Order,
+}
+
+/// A connection that hears when there is something new about my reports or at the desk. It carries no identity, like the
+/// questions that follow, and closes when dropped.
+pub(super) struct Ear {
+    names: Vec<String>,
+    heard: Arc<AtomicBool>,
+    line: tokio::sync::mpsc::UnboundedSender<()>,
 }
 
 /// What an answer from the relay belongs to.
@@ -201,7 +213,7 @@ impl Client {
         let first = Note { text: text.into(), kind: r.kind.clone(), info: info.chars().take(MAX_INFO).collect(), key: key.clone(), ..Default::default() };
         let notes = std::iter::once(first).chain(pictures.iter().map(|p| Note { picture: Some(vodozemac::base64_encode(p)), key: key.clone(), ..Default::default() }));
         for n in notes {
-            r.out.push(Add { ticket: r.id.clone(), id: random_id(), sealed: d.seal(&r.id, &n)? });
+            r.out.push(Add { ticket: r.id.clone(), id: random_id(), sealed: d.seal(&r.id, &n)?, more: false });
         }
         r.lines.push(Line { ts: now(), desk: false, text: text.into(), pictures: pictures.len() as u8 });
         (r.closed, r.gone, r.desk) = (false, false, d);
@@ -253,7 +265,7 @@ impl Client {
     }
 
     pub fn open_case(&mut self, id: Option<&str>) {
-        self.tickets.case = id.map(|id| OpenCase { id: id.into(), notes: vec![], loaded: false, to: String::new() });
+        self.tickets.case = id.map(|id| OpenCase { id: id.into(), notes: vec![], loaded: false, to: String::new(), n: 0 });
         if let Some(id) = id {
             self.ask_desk(What::Get { ticket: id.into() });
         }
@@ -289,10 +301,48 @@ impl Client {
 
     // ---------- to and from the relay ----------
 
+    /// Listens for whatever there is to hear about now.
+    fn listen(&mut self) {
+        let all = &self.core.v2.tickets;
+        // The relay doesn't know a report that is still to be sent.
+        if all.iter().any(Report::waiting) {
+            return;
+        }
+        let owner = self.core.v2.owned.as_ref().map(|o| o.key.door());
+        let doors = owner.into_iter().chain(self.pass().map(Pass::door)).map(String::from);
+        let names: Vec<String> = doors.chain(all.iter().filter(|r| !r.gone && !r.closed).map(|r| r.id.clone())).collect();
+        if self.ear.as_ref().map_or(&[][..], |e| &e.names) == names {
+            return;
+        }
+        self.ear = None;
+        if names.is_empty() {
+            return;
+        }
+        let heard = Arc::new(AtomicBool::new(false));
+        let (h, notify) = (heard.clone(), self.notify.clone());
+        let wake = Arc::new(move || {
+            h.store(true, Ordering::Relaxed);
+            notify();
+        });
+        self.ear = crate::net::watch(&self.core.server, self.core.v2.proxy.as_deref(), json(&names), wake).map(|line| Ear { names, heard, line });
+    }
+
+    /// Is it still alive? If it is waiting to connect again: now.
+    pub(super) fn poke_ear(&self) {
+        if let Some(e) = &self.ear {
+            let _ = e.line.send(());
+        }
+    }
+
     /// One thing at a time, after the state is on disk.
     pub(super) fn tend_tickets(&mut self) {
         if !self.online || self.tickets.busy || Instant::now() < self.tickets.resume {
             return;
+        }
+        self.listen();
+        if self.ear.as_ref().is_some_and(|e| e.heard.swap(false, Ordering::Relaxed)) {
+            let t = &mut self.tickets;
+            (t.looked, t.desk_looked, t.dash_looked) = (None, None, None);
         }
         self.tend_team();
         let is_desk = self.is_desk();
@@ -314,7 +364,7 @@ impl Client {
             t.jobs.push_back(Asked::Desk(What::List));
         }
         let (asked, path, body) = if let Some(r) = all.iter().find(|r| r.waiting()) {
-            (Asked::Sent(r.id.clone()), "ticket/add", json(&r.out[0]))
+            (Asked::Sent(r.id.clone()), "ticket/add", json(&Add { more: r.out.len() > 1, ..r.out[0].clone() }))
         } else {
             match t.jobs.pop_front() {
                 Some(Asked::Look(id)) => {
@@ -442,6 +492,11 @@ impl Client {
                 // keys there are, or a report sealed to one that is on its way to me would be lost.
                 let sure = seq == self.core.v2.board.seq && k.has_all(&self.core.v2.board);
                 junk.iter().filter(|_| sure).for_each(|t| self.delete_case(t));
+                // More was written in the one that is open.
+                let open = self.tickets.case.as_ref().filter(|c| c.loaded && self.tickets.cases.iter().any(|h| h.id == c.id && h.n > c.n));
+                if let Some(ticket) = open.map(|c| c.id.clone()) {
+                    self.ask_desk(What::Get { ticket });
+                }
                 let seen = self.core.v2.desk_seen;
                 let new: Vec<_> = self.tickets.cases.iter().filter(|c| c.n > seen && !c.answered).map(|c| News::Ticket(c.text.clone())).collect();
                 self.tickets.news.extend(new);
@@ -462,6 +517,7 @@ impl Client {
                     info: n.info,
                     picture: n.picture.and_then(|p| vodozemac::base64_decode(p).ok()),
                 }).collect();
+                c.n = t.notes.iter().map(|k| k.n).max().unwrap_or(0);
                 c.loaded = true;
             }
             What::Answer { ticket, .. } => {

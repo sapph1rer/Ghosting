@@ -58,7 +58,7 @@ Your messages, your name and picture if you set them, whether you have read thei
 
 - **Permissions**: camera, microphone, notifications and files are used only when you use what needs them. Pictures and sound go only where you send them.
 - **Updates**: the app reads one small file from ghostrelay.link when it opens and every 12 hours. It doesn't say who you are or which version you have.
-- **Report a problem** sends what you write, and the pictures you add, only when you press Send. The app's version, your system's version, the phone's model, the kind of connection and the last messages the app showed go along; you see them first and can leave them out. All of it is encrypted on your device for us, and your ID isn't in it. While you have an open report, the app asks for an answer every few minutes.
+- **Report a problem** sends what you write, and the pictures you add, only when you press Send. The app's version, your system's version, the phone's model, the kind of connection and the last messages the app showed go along; you see them first and can leave them out. All of it is encrypted on your device for us, and your ID isn't in it. While you have an open report, the app keeps a connection of its own for it, so you get the answer at once. It names the report, not you.
 - **Announcements and the dev tag**: the app asks for one signed list, the same for everybody, when it connects and every few minutes. The request doesn't say who you are, and nobody learns what you have read. See [our dashboard](/en/dashboard/).
 - There is no crash reporter, no advertising ID, and no Google push.
 

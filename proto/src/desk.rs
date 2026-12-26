@@ -357,6 +357,9 @@ pub struct Add {
     /// Random, so one that is sent twice after a lost answer is kept once.
     pub id: String,
     pub sealed: String,
+    /// The next one follows right away (a picture), so the desk needn't look yet.
+    #[serde(default)]
+    pub more: bool,
 }
 
 /// Body of POST /v2/ticket/get. The name of a ticket is random and known to nobody else.

@@ -327,6 +327,10 @@ impl Store {
         self.note(a, mine, Some(&a.sealed), None, true)
     }
 
+    pub fn has_ticket(&self, ticket: &str) -> Result<bool> {
+        self.db.prepare_cached("SELECT 1 FROM tickets WHERE id = ?1")?.exists([ticket])
+    }
+
     /// For the reporter, or all of it for the desk. None: no such ticket.
     pub fn thread(&self, ticket: &str, after: i64, desk: bool) -> Result<Option<Thread>> {
         let Some(closed) = self.db.query_row("SELECT closed FROM tickets WHERE id = ?1", [ticket], |r| r.get(0)).optional()? else { return Ok(None) };
@@ -420,7 +424,7 @@ mod tests {
     #[test]
     fn tickets_are_kept_once_and_go_away() {
         let mut s = Store::open(":memory:", 1 << 30).unwrap();
-        let add = |t: &str, id: &str, x: &str| Add { ticket: t.into(), id: id.into(), sealed: x.into() };
+        let add = |t: &str, id: &str, x: &str| Add { ticket: t.into(), id: id.into(), sealed: x.into(), more: false };
         assert_eq!(s.answer(&add("a", "1", "x"), "y").unwrap(), Put::Unknown);
         for _ in 0..2 {
             assert_eq!(s.report(&add("a", "1", "help"), None).unwrap(), Put::Ok);

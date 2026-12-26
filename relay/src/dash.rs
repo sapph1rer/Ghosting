@@ -210,6 +210,8 @@ async fn login(State(r): State<Shared>, Extension(ip): Extension<IpAddr>, h: Hea
         all.remove(oldest);
     }
     all.push(Session { id, token: digest(&token), key: l.key, open: false, made: now, browser: now, app: now, n: 0, said: VecDeque::new(), asks: VecDeque::new() });
+    drop(all);
+    r.tell_owner();
     Ok((set_cookie(&token, MOST.as_secs()), StatusCode::OK).into_response())
 }
 
@@ -250,6 +252,8 @@ async fn ask(State(r): State<Shared>, h: HeaderMap, Json(a): Json<Asked>) -> Res
     let mut all = r.dash.sessions();
     let s = all.iter_mut().find(|s| s.token == token && s.open).ok_or(StatusCode::UNAUTHORIZED)?;
     push(&mut s.asks, a.n, a.sealed);
+    drop(all);
+    r.tell_owner();
     Ok(StatusCode::OK)
 }
 
@@ -257,6 +261,7 @@ async fn out(State(r): State<Shared>, h: HeaderMap) -> Result<Response, StatusCo
     from_our_page(&h)?;
     let token = cookie(&h).unwrap_or_default();
     r.dash.sessions().retain(|s| s.token != token);
+    r.tell_owner();
     Ok((set_cookie("", 0), StatusCode::OK).into_response())
 }
 

@@ -41,6 +41,7 @@ Your app asks for the signed list of announcements when it connects and every fe
 - The login needs a name and a long password, of which the server keeps only a slow hash (Argon2id). Wrong tries have to wait longer and longer, up to an hour.
 - Then the owner's app shows six digits that have to match the ones in the browser. Without a yes there, nothing opens.
 - The keys that open reports and sign answers, tags and announcements stay in the app. The browser gets the reports from the app in envelopes our server can't open.
+- Reloading the page keeps you logged in. The key to the envelopes is kept in that one browser tab, and forgotten when you log out or close it.
 - After 15 minutes without the browser or the app, and after 12 hours in any case, the dashboard is locked.
 
 ## If somebody took over our server

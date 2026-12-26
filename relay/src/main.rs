@@ -42,6 +42,8 @@ const AT_ONCE: usize = 64;
 const OPEN: usize = 500;
 /// Room for more devices than anybody links.
 const MAX_LIST: usize = 32 << 10;
+/// Reports and doors that one app listens for: see `MAX_REPORTS` in the engine.
+const MAX_NAMES: usize = 60;
 /// Longer than the clients' 25 s ping.
 const SILENCE: Duration = Duration::from_secs(90);
 const WATCH_PING: Duration = Duration::from_secs(240);
@@ -73,6 +75,15 @@ impl Drop for Busy {
     }
 }
 
+/// An app that waits to hear that something happened to its reports, at the desk or at the dashboard.
+struct Ear {
+    /// What it showed to be let in at the desk. Checked again each time: the team changes.
+    door: Option<String>,
+    owner: bool,
+    tickets: Vec<String>,
+    tx: UnboundedSender<i64>,
+}
+
 struct Relay {
     store: Mutex<Store>,
     /// The last one takes envelopes that aren't stored. It is short: whatever doesn't fit is dropped.
@@ -82,6 +93,7 @@ struct Relay {
     limits: Mutex<HashMap<IpAddr, Limit>>,
     /// Locked phones waiting to hear that something came, by the hash of their token.
     watchers: Mutex<HashMap<String, (u64, UnboundedSender<i64>)>>,
+    ears: Mutex<HashMap<u64, Ear>>,
     /// Devices with a wake-up ping already scheduled.
     pinging: Mutex<HashSet<String>>,
     /// Pings go only to addresses that start with one of these, so nobody can aim the relay at other servers.
@@ -110,6 +122,7 @@ impl Relay {
             next: 0.into(),
             limits: Mutex::default(),
             watchers: Mutex::default(),
+            ears: Mutex::default(),
             pinging: Mutex::default(),
             push,
             ping_after: Duration::from_secs(10),
@@ -215,6 +228,26 @@ impl Relay {
         }
     }
 
+    fn tell_ears(&self, who: impl Fn(&Ear) -> bool) {
+        self.ears.lock().unwrap().values().filter(|e| who(e)).for_each(|e| {
+            let _ = e.tx.send(micros());
+        });
+    }
+
+    fn tell_desk(&self) {
+        let board = self.board.lock().unwrap().0.clone();
+        // The owner is always at the desk, but may have listened before the board that says so was here.
+        self.tell_ears(|e| e.owner || e.door.as_ref().is_some_and(|d| board.lets_in(d)));
+    }
+
+    fn tell_owner(&self) {
+        self.tell_ears(|e| e.owner);
+    }
+
+    fn tell_reporter(&self, ticket: &str) {
+        self.tell_ears(|e| e.tickets.iter().any(|t| t == ticket));
+    }
+
     async fn post_ping(&self, url: String) {
         let _ = tokio::task::spawn_blocking(move || {
             let a: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).max_redirects(0).user_agent("").build().into();
@@ -226,6 +259,11 @@ impl Relay {
     fn may_push(&self, url: &str) -> bool {
         url.len() < 500 && (url.starts_with(proto::WAKE_PREFIX) || self.push.iter().any(|p| url.starts_with(p)))
     }
+}
+
+/// Goes up with each thing told, also after the relay was started again: an app acts on a number once.
+fn micros() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64)
 }
 
 impl Limit {
@@ -550,7 +588,7 @@ async fn conn(mut ws: WebSocket, r: Shared, ip: IpAddr) {
 }
 
 async fn upgrade_wake(up: WebSocketUpgrade, State(r): State<Shared>, Extension(busy): Extension<Arc<Busy>>) -> Response {
-    up.max_message_size(1 << 10).on_upgrade(move |ws| async move {
+    up.max_message_size(8 << 10).on_upgrade(move |ws| async move {
         watch(ws, r).await;
         drop(busy);
     })
@@ -563,6 +601,9 @@ async fn watch(mut ws: WebSocket, r: Shared) {
         Ok(Some(Ok(Message::Text(t)))) if t.len() >= 32 => t,
         _ => return,
     };
+    if let Ok(names) = serde_json::from_str::<Vec<String>>(&token) {
+        return listen(ws, r, names).await;
+    }
     let me = proto::wake_endpoint(&token);
     let e = me.clone();
     // Unknown tokens are not kept waiting.
@@ -578,6 +619,33 @@ async fn watch(mut ws: WebSocket, r: Shared) {
     if w.get(&me).is_some_and(|(g, _)| *g == gen) {
         w.remove(&me);
     }
+}
+
+/// An app in use, by the reports it made and the doors it can open. It hears that there is something new, not what, and
+/// asks for that the usual way. Like those questions this connection doesn't say which device it is.
+async fn listen(mut ws: WebSocket, r: Shared, names: Vec<String>) {
+    if names.len() > MAX_NAMES {
+        return;
+    }
+    let (doors, tickets): (Vec<_>, Vec<_>) = {
+        let board = r.board.lock().unwrap();
+        let ours = proto::desk::Owner::ours();
+        let opens = |n: &String| board.0.lets_in(n) || ours.as_ref().is_some_and(|o| o.lets_in(n));
+        names.into_iter().partition(opens)
+    };
+    let Ok(tickets) = r.db(move |s| tickets.into_iter().filter_map(|t| s.has_ticket(&t).map(|h| h.then_some(t)).transpose()).collect::<rusqlite::Result<Vec<_>>>()).await else { return };
+    if doors.is_empty() && tickets.is_empty() {
+        return;
+    }
+    let (tx, mut rx) = unbounded_channel();
+    // Whatever came before it listened.
+    let _ = tx.send(micros());
+    let owner = proto::desk::Owner::ours().is_some_and(|o| doors.iter().any(|d| o.lets_in(d)));
+    let door = doors.into_iter().find(|d| r.board.lock().unwrap().0.lets_in(d));
+    let gen = r.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    r.ears.lock().unwrap().insert(gen, Ear { door, owner, tickets, tx });
+    watching(&mut ws, &mut rx).await;
+    r.ears.lock().unwrap().remove(&gen);
 }
 
 async fn watching(ws: &mut WebSocket, rx: &mut tokio::sync::mpsc::UnboundedReceiver<i64>) -> Option<()> {
@@ -802,7 +870,7 @@ mod tests {
         assert_eq!((rows(&relay, "tickets"), rows(&relay, "notes")), (1, 2));
 
         // What nobody can open doesn't stay in the way of the rest.
-        relay.store.lock().unwrap().report(&proto::desk::Add { ticket: "c".repeat(64), id: "x".into(), sealed: "junk".into() }, None).unwrap();
+        relay.store.lock().unwrap().report(&proto::desk::Add { ticket: "c".repeat(64), id: "x".into(), sealed: "junk".into(), more: false }, None).unwrap();
         assert_eq!(rows(&relay, "tickets"), 2);
 
         d.tickets = Default::default();
@@ -825,7 +893,7 @@ mod tests {
         assert!(n.len() == 2 && n[0].info == "Ghosting 0.8" && n[1].picture.as_ref().unwrap().len() == 300_000);
         d.answer_case("Fixed in <0.8>").unwrap();
         until("answered", &mut [&mut d], |c| c[0].tickets.case.as_ref().unwrap().notes.iter().any(|n| n.desk));
-        a.tickets = Default::default(); // as if five minutes had gone by
+        // It is told, long before it would ask by itself.
         until("the answer", &mut [&mut a], |c| c[0].core.v2.tickets[0].unread);
         assert!(a.core.v2.tickets[0].lines[1].text == "Fixed in <0.8>" && a.take_news() == [News::Answer(id.clone())]);
         d.close_case(&id, true);
@@ -846,7 +914,6 @@ mod tests {
         let look = || http.get(format!("{base}{page}")).call().unwrap().body_mut().read_to_string().unwrap();
         let html = look();
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;<br>{main}") && !html.contains("<script") && html.contains("lang=\"th\""));
-        d.tickets = Default::default();
         until("from the website", &mut [&mut d], |c| c[0].tickets.cases.iter().any(|t| t.web && t.kind == "idea"));
         let web = d.tickets.cases.iter().find(|t| t.web).unwrap().id.clone();
         d.open_case(Some(&web));
@@ -855,6 +922,7 @@ mod tests {
         until("shown on the page", &mut [&mut d], |_| look().contains("Good idea"));
         assert_eq!(form(&page, "lang=th&text=thanks", "same-origin").0, 303);
         assert!(look().contains("thanks"));
+        until("and in the one that is open", &mut [&mut d], |c| c[0].tickets.case.as_ref().unwrap().notes.iter().any(|n| n.text == "thanks"));
         let nobody = format!("/ticket/{}", "a".repeat(64));
         assert!(form(&nobody, "text=x", "same-origin").0 == 404 && form("/ticket/..%2F..%2Fetc", "text=x", "same-origin").0 == 404);
         assert_eq!(rows(&relay, "tickets"), 2);
@@ -918,7 +986,6 @@ mod tests {
         let page = http.get(format!("{base}/desk")).call().unwrap();
         assert!(page.headers()["content-security-policy"].to_str().unwrap().contains("default-src 'none'"));
 
-        d.look_dash();
         until("the app hears of it", &mut [&mut d], |c| c[0].tickets.logins.len() == 1);
         assert!(d.take_news().contains(&News::Login) && digits(&d.tickets.logins[0].1) == digits(&public));
         let id = d.tickets.logins[0].0.clone();
@@ -954,6 +1021,9 @@ mod tests {
         let ticket = d.tickets.cases[0].id.clone();
         ask(json!({"open": ticket}));
         browser(&mut [&mut d], "the report and its picture", &|v, p| v["case"]["loaded"] == true && v["case"]["notes"][0]["text"] == "no sound" && p == 1);
+        // After a reload the page has nothing, and gets it all once more.
+        ask(json!("again"));
+        browser(&mut [&mut d], "the picture again", &|v, p| v["case"]["loaded"] == true && p == 2);
         ask(json!({"answer": {"ticket": ticket, "text": "Fixed in 0.7.1"}}));
         browser(&mut [&mut d], "the answer", &|v, _| v["case"]["notes"].as_array().is_some_and(|n| n.last().unwrap()["desk"] == true));
 

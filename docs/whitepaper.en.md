@@ -129,6 +129,8 @@ Every report has an X-Wing key pair of its own, made on the reporter's device. I
 
 One public key is built into the app: the owner's (Ed25519). It signs the *board*, a numbered list with the desk's public keys, the fingerprints of the accounts on the team, and the announcements. Apps never go back to a board with a lower number. The desk's private keys reach the team inside ordinary end-to-end encrypted messages. When somebody leaves the team, the owner's app makes a new desk key and gives it to the others, so what is written from then on can't be opened by the person who left, not even together with our server.
 
+While you have an open report, the app keeps a second connection to the relay that names the report and nothing else, so an answer reaches you at once. The desk's devices do the same with a random secret that lets them in. The relay sends only a number over it, and the app then asks for what is new.
+
 The owner can also answer in a browser, on the [dashboard](/en/dashboard/). The server knows the password's hash, and nothing else: the owner's app opens the reports and passes them to the browser in the same HPKE envelopes, sealed to a key the browser made for this login. Six digits (from the SHA-256 of that key) on both screens show that no other key was put in between. The dev role and announcements are signed only after a yes in the app.
 
 A report written on the website is different: the server gets it as text and seals it. A server that somebody has taken over could read such reports from then on.

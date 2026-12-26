@@ -1,5 +1,5 @@
 //! Tickets: from the app, for the desk, and as plain web pages for people who have no working app.
-use crate::{status, Shared};
+use crate::{status, store::Put, Shared};
 use axum::{
     extract::{Path, State},
     http::{header, HeaderMap, HeaderName, StatusCode},
@@ -74,7 +74,12 @@ async fn keep(r: &Shared, ip: IpAddr, a: Add, theirs: Option<String>) -> Result<
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
     r.stored(ip, a.sealed.len());
-    Ok(status(r.db(move |s| s.report(&a, theirs.as_deref())).await?))
+    let more = a.more;
+    let put = r.db(move |s| s.report(&a, theirs.as_deref())).await?;
+    if put == Put::Ok && !more {
+        r.tell_desk();
+    }
+    Ok(status(put))
 }
 
 async fn read(State(r): State<Shared>, Json(g): Json<Get>) -> Result<Response, StatusCode> {
@@ -90,12 +95,16 @@ async fn at_desk(State(r): State<Shared>, Json(a): Json<Ask>) -> Result<Response
         }
         b.0.seq
     };
+    let changed = match &a.what {
+        What::Answer { ticket, .. } | What::Close { ticket, .. } | What::Delete { ticket } => Some(ticket.clone()),
+        What::List | What::Get { .. } => None,
+    };
     let done = |()| StatusCode::OK.into_response();
-    match a.what {
+    let answer = match a.what {
         What::List => r.db(|s| s.tickets()).await.map(|heads| Json(Inbox { seq, heads }).into_response()),
         What::Get { ticket } => Ok(Json(r.db(move |s| s.thread(&ticket, 0, true)).await?.ok_or(StatusCode::NOT_FOUND)?).into_response()),
         What::Answer { ticket, id, mine, theirs } => {
-            let a = Add { ticket, id, sealed: theirs };
+            let a = Add { ticket, id, sealed: theirs, more: false };
             if !valid(&a) || mine.len() > MAX_ENVELOPE {
                 return Err(StatusCode::BAD_REQUEST);
             }
@@ -103,7 +112,12 @@ async fn at_desk(State(r): State<Shared>, Json(a): Json<Ask>) -> Result<Response
         }
         What::Close { ticket, closed } => r.db(move |s| s.close(&ticket, closed)).await.map(done),
         What::Delete { ticket } => r.db(move |s| s.delete_ticket(&ticket)).await.map(done),
+    };
+    if let Some(t) = changed.filter(|_| answer.as_ref().is_ok_and(|a| a.status().is_success())) {
+        r.tell_reporter(&t);
+        r.tell_desk();
     }
+    answer
 }
 
 // ---------- the website ----------
@@ -181,7 +195,7 @@ async fn write(r: &Shared, ip: IpAddr, h: &HeaderMap, key: &str, f: &Filled) -> 
     let theirs = envelope::seal(&public, &ticket, &serde_json::to_vec(&n).expect("serialize")).map_err(broken)?;
     let mut id = [0u8; 16];
     getrandom::fill(&mut id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    match keep(r, ip, Add { ticket, id: format!("{:032x}", u128::from_ne_bytes(id)), sealed }, Some(theirs)).await? {
+    match keep(r, ip, Add { ticket, id: format!("{:032x}", u128::from_ne_bytes(id)), sealed, more: false }, Some(theirs)).await? {
         StatusCode::OK => Ok(()),
         other => Err(other),
     }
