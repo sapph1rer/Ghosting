@@ -19,6 +19,7 @@ Safer
 
 - The whole project was reviewed again. The code for linking a device now holds a secret, so not even our server could link it to another account.
 - Another app on the phone can no longer make Ghosting answer a call.
+- A call on a locked phone shows nothing but the call. Before, a chat, picture or menu left open could be seen on top of the lock (also in 0.6.0).
 - Members of a group can't pass off somebody else's messages as their own.
 - Nobody can fill up the server or your device with junk, and files that others send can't replace ones you have.
 - Old group keys are deleted after 7 days.

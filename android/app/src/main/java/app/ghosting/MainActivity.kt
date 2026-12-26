@@ -276,6 +276,13 @@ class AppState(ctx: Context) {
     var startMessage by mutableStateOf<String?>(null)
     /** The app is in the background or another window is in front: content is covered. */
     var inactive by mutableStateOf(false)
+    /** The phone is locked, with a call on top of the lock (or just ended): nothing but the call may be seen. */
+    var phoneLocked by mutableStateOf(false)
+        private set
+
+    fun lookAtLock(call: Boolean = calls.on) {
+        phoneLocked = (call || phoneLocked) && app.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+    }
 
     /** Called from Rust's network thread; the work itself runs on the main thread. */
     val listener = object : Listener {
@@ -369,7 +376,9 @@ class AppState(ctx: Context) {
         val new = g.takeIncoming().toSet()
         if (!visible) chats.filter { it.id in new }.let { if (it.isNotEmpty()) Notes.show(app, it) { c -> g.photo(c.id)?.let { b -> decodeImage(b, 320) } } }
         g.takeNotice()?.let { toast = rustText(it) }
+        val call = calls.on
         calls.tend(g)
+        lookAtLock(call || calls.on)
         tick++
     }
 
@@ -470,7 +479,7 @@ class MainActivity : FragmentActivity() {
     private var picking = false
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (state.lockOnScreenOff) state.autoLock()
+            if (intent.action == Intent.ACTION_USER_PRESENT) state.lookAtLock() else if (state.lockOnScreenOff) state.autoLock()
         }
     }
     private val handler = Handler(Looper.getMainLooper())
@@ -500,7 +509,7 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
-        ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_USER_PRESENT) }, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     @Deprecated("Every activity result launcher ends up here")
@@ -522,11 +531,11 @@ class MainActivity : FragmentActivity() {
         if (Calls.wantsAnswer(intent)) answer++
     }
 
-    /** Only a call may be seen without unlocking the phone. */
-    fun overLock(on: Boolean) {
+    /** Only a call may be seen without unlocking the phone: not the chats behind a call made small. */
+    fun overLock(on: Boolean, small: Boolean = false) {
         if (Build.VERSION.SDK_INT >= 27) {
-            setShowWhenLocked(on)
-            setTurnScreenOn(on)
+            setShowWhenLocked(on && !small)
+            setTurnScreenOn(on && !small)
         }
         if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
@@ -556,6 +565,7 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         handler.removeCallbacks(lockAway)
         state.visible = true
+        state.lookAtLock()
         state.calls.owed = false
         Notes.clear(this)
         // The posted lock does not run while the phone sleeps, so check the elapsed time too.
@@ -612,7 +622,8 @@ fun GhostApp(s: AppState, activity: MainActivity) {
     // Leaving from the first screen keeps the app running (until auto-lock) instead of closing and locking it.
     BackHandler { if (!s.back()) activity.moveTaskToBack(true) }
     val saved = rememberSaveableStateHolder()
-    AnimatedContent(
+    // An open dialog or sheet is a window of its own and would lie over the call, on a locked phone too.
+    if (!(s.phoneLocked && s.calls.on && !s.calls.small)) AnimatedContent(
         s.screen,
         // Switching tabs happens inside the first page, under a bar that stays put.
         contentKey = { if (it.isTab) "tabs" else it },
@@ -648,7 +659,7 @@ fun GhostApp(s: AppState, activity: MainActivity) {
         else if (photo != null) OnceViewer(photo, note) { s.secret = null }
     }
     CallLayer(s, activity)
-    if (!s.calls.on && activity.getSystemService(KeyguardManager::class.java).isKeyguardLocked) PrivacyCover()
+    if (!s.calls.on && s.phoneLocked) PrivacyCover()
     Toast(s)
 }
 

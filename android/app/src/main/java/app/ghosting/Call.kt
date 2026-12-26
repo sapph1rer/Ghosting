@@ -1,7 +1,6 @@
 package app.ghosting
 
 import android.Manifest
-import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -112,6 +111,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -384,6 +384,12 @@ class Calls(private val s: AppState, private val app: Context) {
         if (now?.step != CallStep.RINGING) return
         if (video) camera(true)
         s.act { it.takeCall() }
+    }
+
+    /** Not on a locked phone: the chats are behind it. */
+    fun shrink() {
+        s.lookAtLock()
+        if (!s.phoneLocked) small = true
     }
 
     fun end() = s.act { if (room != null) it.endRoom() else it.endCall() }
@@ -659,11 +665,14 @@ fun CallLayer(s: AppState, activity: MainActivity) {
         answered = activity.answer
         if (calls.now?.step == CallStep.RINGING || calls.room?.ringing == true) take(calls.now?.video ?: calls.room?.video ?: false)
     }
-    DisposableEffect(Unit) {
-        activity.overLock(true)
+    val focus = LocalFocusManager.current
+    DisposableEffect(calls.small) {
+        activity.overLock(true, calls.small)
+        // The keyboard would cover the buttons of the call.
+        if (!calls.small) focus.clearFocus()
         onDispose { activity.overLock(false) }
     }
-    val locked = activity.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+    val locked = s.phoneLocked
     calls.room?.let { return RoomScreen(s, it, locked, take) }
     val c = calls.now ?: return
     val state = stateText(c, s.tick)
@@ -671,7 +680,7 @@ fun CallLayer(s: AppState, activity: MainActivity) {
         SmallBar(calls, c.name, state, s.photo(c.peer, c.photo), false)
         return
     }
-    BackHandler { if (c.step != CallStep.RINGING && !locked) calls.small = true }
+    BackHandler { if (c.step != CallStep.RINGING) calls.shrink() }
     val (rtc, studio) = calls.rtc to calls.studio
     val film = rtc?.theirs?.takeIf { c.theirCamera && c.step == CallStep.LIVE }
     val ringing = c.step == CallStep.RINGING
@@ -698,7 +707,7 @@ fun CallLayer(s: AppState, activity: MainActivity) {
         AnimatedVisibility(!bare, Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
             Box(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                    if (!ringing && !locked) Knob(Icons.Filled.KeyboardArrowDown, tr("Minimize"), GLASS, Color.White, 44.dp) { calls.small = true } else Spacer(Modifier.size(44.dp))
+                    if (!ringing && !locked) Knob(Icons.Filled.KeyboardArrowDown, tr("Minimize"), GLASS, Color.White, 44.dp) { calls.shrink() } else Spacer(Modifier.size(44.dp))
                     Row(Modifier.weight(1f, false).padding(horizontal = 10.dp).height(40.dp).background(GLASS, CircleShape).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                         Icon(Icons.Filled.Lock, tr("End-to-end encrypted"), Modifier.size(14.dp), tint = Color.White.copy(alpha = 0.7f))
                         if (film == null) Text(tr("End-to-end encrypted"), color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelMedium, maxLines = 1)
@@ -889,7 +898,7 @@ private fun RoomScreen(s: AppState, r: RoomView, locked: Boolean, take: (Boolean
     }
     val photo = s.photo(r.chat, r.photo)
     if (calls.small && !r.ringing && !locked) return SmallBar(calls, r.name, state, photo, true)
-    BackHandler { if (!r.ringing && !locked) calls.small = true }
+    BackHandler { if (!r.ringing) calls.shrink() }
     val studio = calls.studio
     Box(Modifier.fillMaxSize().background(NIGHT).clickable(remember { MutableInteractionSource() }, null) {}) {
         if (r.people.isEmpty()) {
@@ -913,7 +922,7 @@ private fun RoomScreen(s: AppState, r: RoomView, locked: Boolean, take: (Boolean
             }
         }
         Row(Modifier.fillMaxWidth().systemBarsPadding().padding(16.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            if (!r.ringing && !locked) Knob(Icons.Filled.KeyboardArrowDown, tr("Minimize"), GLASS, Color.White, 44.dp) { calls.small = true } else Spacer(Modifier.size(44.dp))
+            if (!r.ringing && !locked) Knob(Icons.Filled.KeyboardArrowDown, tr("Minimize"), GLASS, Color.White, 44.dp) { calls.shrink() } else Spacer(Modifier.size(44.dp))
             Row(Modifier.weight(1f, false).padding(horizontal = 10.dp).height(40.dp).background(GLASS, CircleShape).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                 Icon(Icons.Filled.Lock, tr("End-to-end encrypted"), Modifier.size(14.dp), tint = Color.White.copy(alpha = 0.7f))
                 if (r.people.isEmpty()) Text(tr("End-to-end encrypted"), color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelMedium, maxLines = 1)
