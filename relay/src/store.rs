@@ -1,5 +1,6 @@
 //! What the relay keeps: sealed envelopes and attachments until they are fetched, and public keys.
 //! No sender, no exact time, no IP address. Everything has an expiry.
+use proto::desk::{Add, Head, Kept, Thread};
 use proto::{DeviceList, PreKeys, SignedKey, SignedList, MAX_BLOB};
 use rusqlite::{blob::ZeroBlob, params, Connection, OptionalExtension, Result, MAIN_DB};
 
@@ -15,6 +16,14 @@ const MAX_OTKS: i64 = 100;
 const BLOBS: i64 = 6;
 const MAIL: i64 = 9;
 const KEYS: i64 = 10;
+/// Tickets: how many, how many of them from the website, which has no app to slow anybody down, and how much is in one.
+const MAX_TICKETS: i64 = 2000;
+const MAX_WEB: i64 = 1000;
+const MAX_NOTES: i64 = 100;
+const MAX_TICKET_BYTES: i64 = 12 << 20;
+/// Deleted this long after the last note: a closed one, and any other.
+const CLOSED_HOURS: i64 = 30 * 24;
+const SILENT_HOURS: i64 = 180 * 24;
 /// One reading of the mailbox: as many envelopes as fit in this, at least one.
 const BATCH_BYTES: usize = 256 << 10;
 /// Of an attachment at a time in memory.
@@ -68,6 +77,8 @@ impl Store {
              CREATE TABLE IF NOT EXISTS lists(account TEXT PRIMARY KEY, version INT, list TEXT);
              CREATE TABLE IF NOT EXISTS queue(id INTEGER PRIMARY KEY AUTOINCREMENT, dev TEXT, at INT, payload TEXT);
              CREATE INDEX IF NOT EXISTS queue_dev ON queue(dev, id);
+             CREATE TABLE IF NOT EXISTS tickets(id TEXT PRIMARY KEY, web INT, closed INT DEFAULT 0, at INT);
+             CREATE TABLE IF NOT EXISTS notes(n INTEGER PRIMARY KEY AUTOINCREMENT, ticket TEXT, id TEXT, at INT, desk INT, size INT, mine TEXT, theirs TEXT, UNIQUE(ticket, id));
              CREATE TABLE IF NOT EXISTS blobs(id TEXT PRIMARY KEY, at INT, reads INT, done INT DEFAULT 0, data BLOB);",
         )?;
         // Databases from before receipts were marked.
@@ -273,6 +284,83 @@ impl Store {
         self.db.execute("DELETE FROM blobs WHERE id = ?1 AND done >= reads", [id]).map(|_| ())
     }
 
+    // ---------- tickets: `mine` is sealed to the desk, `theirs` to whoever wrote the ticket ----------
+
+    /// From the reporter. `theirs`: a copy for them, only for the website; the app keeps its own.
+    pub fn report(&mut self, a: &Add, theirs: Option<&str>) -> Result<Put> {
+        let web = theirs.is_some();
+        let new = self.db.query_row("SELECT 1 FROM tickets WHERE id = ?1", [&a.ticket], |_| Ok(())).optional()?.is_none();
+        if new {
+            let (all, from_web): (i64, i64) = self.db.query_row("SELECT count(*), coalesce(sum(web), 0) FROM tickets", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            if all >= MAX_TICKETS || web && from_web >= MAX_WEB {
+                return Ok(Put::Full);
+            }
+        }
+        self.note(a, &a.sealed, theirs, new.then_some(web), false)
+    }
+
+    fn note(&mut self, a: &Add, mine: &str, theirs: Option<&str>, new: Option<bool>, desk: bool) -> Result<Put> {
+        let size = (mine.len() + theirs.map_or(0, str::len)) as i64;
+        let (n, bytes): (i64, i64) =
+            self.db.query_row("SELECT count(*), coalesce(sum(size), 0) FROM notes WHERE ticket = ?1", [&a.ticket], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if n >= MAX_NOTES || bytes + size > MAX_TICKET_BYTES || self.full(BLOBS)? {
+            return Ok(Put::Full);
+        }
+        let t = self.db.transaction()?;
+        if let Some(web) = new {
+            t.execute("INSERT INTO tickets(id, web, at) VALUES(?1, ?2, ?3)", params![a.ticket, web, hour()])?;
+        }
+        if t.execute("INSERT OR IGNORE INTO notes(ticket, id, at, desk, size, mine, theirs) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![a.ticket, a.id, hour(), desk, size, mine, theirs])? > 0 {
+            // Writing again opens it again; an answer leaves it as it is.
+            t.execute("UPDATE tickets SET at = ?2, closed = closed AND ?3 WHERE id = ?1", params![a.ticket, hour(), desk])?;
+        }
+        t.commit()?;
+        Ok(Put::Ok)
+    }
+
+    /// An answer. `sealed` is the reporter's copy, `mine` the desk's.
+    pub fn answer(&mut self, a: &Add, mine: &str) -> Result<Put> {
+        if self.db.query_row("SELECT 1 FROM tickets WHERE id = ?1", [&a.ticket], |_| Ok(())).optional()?.is_none() {
+            return Ok(Put::Unknown);
+        }
+        self.note(a, mine, Some(&a.sealed), None, true)
+    }
+
+    /// For the reporter, or all of it for the desk. None: no such ticket.
+    pub fn thread(&self, ticket: &str, after: i64, desk: bool) -> Result<Option<Thread>> {
+        let Some(closed) = self.db.query_row("SELECT closed FROM tickets WHERE id = ?1", [ticket], |r| r.get(0)).optional()? else { return Ok(None) };
+        let mut s = self.db.prepare_cached(if desk {
+            "SELECT n, at, desk, mine FROM notes WHERE ticket = ?1 AND n > ?2 ORDER BY n"
+        } else {
+            "SELECT n, at, desk, theirs FROM notes WHERE ticket = ?1 AND n > ?2 AND theirs NOT NULL ORDER BY n"
+        })?;
+        let notes = s.query_map(params![ticket, after], |r| Ok(Kept { n: r.get(0)?, hour: r.get(1)?, desk: r.get(2)?, sealed: r.get(3)? }))?.collect::<Result<_>>()?;
+        Ok(Some(Thread { closed, notes }))
+    }
+
+    /// Newest first, a few at a time.
+    pub fn tickets(&self) -> Result<Vec<Head>> {
+        let mut s = self.db.prepare_cached(
+            "SELECT t.id, t.closed, t.web, l.n, l.at, l.desk, f.mine FROM tickets t
+             JOIN notes l ON l.n = (SELECT max(n) FROM notes WHERE ticket = t.id)
+             JOIN notes f ON f.n = (SELECT min(n) FROM notes WHERE ticket = t.id)
+             ORDER BY l.n DESC LIMIT 200",
+        )?;
+        let r = s.query_map([], |r| Ok(Head { ticket: r.get(0)?, closed: r.get(1)?, web: r.get(2)?, n: r.get(3)?, hour: r.get(4)?, answered: r.get(5)?, first: r.get(6)? }))?.collect();
+        r
+    }
+
+    pub fn close(&self, ticket: &str, closed: bool) -> Result<()> {
+        self.db.execute("UPDATE tickets SET closed = ?2, at = ?3 WHERE id = ?1", params![ticket, closed, hour()]).map(|_| ())
+    }
+
+    pub fn delete_ticket(&mut self, ticket: &str) -> Result<()> {
+        let t = self.db.transaction()?;
+        t.execute("DELETE FROM notes WHERE ticket = ?1", [ticket])?;
+        t.execute("DELETE FROM tickets WHERE id = ?1", [ticket])?;
+        t.commit()
+    }
+
     pub fn expire(&self) -> Result<()> {
         self.expire_at(hour())
     }
@@ -280,6 +368,8 @@ impl Store {
     fn expire_at(&self, hour: i64) -> Result<()> {
         self.db.execute("DELETE FROM queue WHERE at < ?1", [hour - KEEP_HOURS])?;
         self.db.execute("DELETE FROM blobs WHERE at < ?1", [hour - KEEP_HOURS])?;
+        self.db.execute("DELETE FROM tickets WHERE at < ?1 OR closed AND at < ?2", [hour - SILENT_HOURS, hour - CLOSED_HOURS])?;
+        self.db.execute("DELETE FROM notes WHERE ticket NOT IN (SELECT id FROM tickets)", [])?;
         self.db.execute("DELETE FROM devs WHERE seen < ?1", [hour - FORGET_HOURS])?;
         self.db.execute("DELETE FROM otks WHERE dev NOT IN (SELECT id FROM devs)", [])?;
         self.db.execute("DELETE FROM pqs WHERE dev NOT IN (SELECT id FROM devs)", [])?;
@@ -314,6 +404,50 @@ mod tests {
         for end in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{p}{end}"));
         }
+    }
+
+    #[test]
+    fn tickets_are_kept_once_and_go_away() {
+        let mut s = Store::open(":memory:", 1 << 30).unwrap();
+        let add = |t: &str, id: &str, x: &str| Add { ticket: t.into(), id: id.into(), sealed: x.into() };
+        assert_eq!(s.answer(&add("a", "1", "x"), "y").unwrap(), Put::Unknown);
+        for _ in 0..2 {
+            assert_eq!(s.report(&add("a", "1", "help"), None).unwrap(), Put::Ok);
+        }
+        assert_eq!(s.report(&add("b", "1", "web"), Some("web, for them")).unwrap(), Put::Ok);
+        let n = s.tickets().unwrap();
+        assert!(n.len() == 2 && n[0].ticket == "b" && n[0].web && !n[1].web && n[1].first == "help" && !n[1].answered);
+        assert!(s.thread("a", 0, false).unwrap().unwrap().notes.is_empty(), "the app keeps its own words");
+        s.answer(&add("a", "2", "for them"), "for me").unwrap();
+        let (them, me) = (s.thread("a", 0, false).unwrap().unwrap(), s.thread("a", 0, true).unwrap().unwrap());
+        assert!(them.notes.len() == 1 && them.notes[0].desk && them.notes[0].sealed == "for them" && s.thread("a", them.notes[0].n, false).unwrap().unwrap().notes.is_empty());
+        assert!(me.notes.iter().map(|k| (k.desk, k.sealed.as_str())).eq([(false, "help"), (true, "for me")]));
+        let l = s.tickets().unwrap();
+        assert!(l[0].ticket == "a" && l[0].answered && l[0].first == "help" && !l[1].answered);
+
+        s.close("a", true).unwrap();
+        assert!(s.thread("a", 0, false).unwrap().unwrap().closed);
+        s.answer(&add("a", "3", "bye"), "bye.").unwrap();
+        assert!(s.thread("a", 0, false).unwrap().unwrap().closed, "an answer doesn't open it");
+        s.report(&add("a", "4", "again"), None).unwrap();
+        assert!(!s.thread("a", 0, false).unwrap().unwrap().closed);
+        s.close("a", true).unwrap();
+        s.expire_at(hour() + CLOSED_HOURS + 1).unwrap();
+        assert!(s.thread("a", 0, true).unwrap().is_none() && s.count("notes") == 1);
+        s.expire_at(hour() + SILENT_HOURS + 1).unwrap();
+        assert_eq!((s.count("tickets"), s.count("notes")), (0, 0));
+
+        for i in 0..MAX_WEB {
+            assert_eq!(s.report(&add(&i.to_string(), "1", "x"), Some("x.")).unwrap(), Put::Ok);
+        }
+        assert_eq!(s.report(&add("one more", "1", "x"), Some("x.")).unwrap(), Put::Full);
+        assert_eq!(s.report(&add("from the app", "1", "x"), None).unwrap(), Put::Ok, "the website can't keep the app out");
+        for i in 0..MAX_NOTES {
+            s.report(&add("from the app", &i.to_string(), "x"), None).unwrap();
+        }
+        assert_eq!(s.report(&add("from the app", "z", "x"), None).unwrap(), Put::Full);
+        s.delete_ticket("from the app").unwrap();
+        assert_eq!(s.count("notes"), MAX_WEB);
     }
 
     #[test]

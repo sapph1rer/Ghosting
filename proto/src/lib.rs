@@ -1,5 +1,8 @@
 //! Wire protocol between client and relay. The relay only ever sees these
 //! types; message `payload`s are opaque end-to-end ciphertext.
+pub mod desk;
+pub mod envelope;
+
 use serde::{Deserialize, Serialize};
 use vodozemac::{Ed25519PublicKey, Ed25519Signature};
 

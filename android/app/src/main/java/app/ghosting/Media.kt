@@ -106,6 +106,20 @@ fun profilePhoto(f: PickedFile): ByteArray {
     }
 }
 
+/** Small enough for a report (`proto::desk::MAX_PICTURE`), and without metadata. */
+fun reportPicture(f: PickedFile): ByteArray {
+    val b = uprightPhoto(f.bytes) ?: error(tr("Couldn't read the file"))
+    return listOf(1600, 1200, 900, 600).firstNotNullOfOrNull { side ->
+        val k = minOf(1f, side.toFloat() / maxOf(b.width, b.height))
+        val flat = Bitmap.createBitmap((b.width * k).toInt().coerceAtLeast(1), (b.height * k).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        Canvas(flat).run {
+            drawColor(android.graphics.Color.WHITE)
+            drawBitmap(b, null, android.graphics.Rect(0, 0, flat.width, flat.height), Paint(Paint.FILTER_BITMAP_FLAG))
+        }
+        ByteArrayOutputStream().also { flat.compress(Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray().takeIf { it.size <= 370_000 }
+    } ?: error(tr("These pictures are too big"))
+}
+
 /** The first picture of a video, read from memory. */
 fun videoStill(file: FileReader): Bitmap? {
     val r = MediaMetadataRetriever()

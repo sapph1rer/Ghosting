@@ -1,4 +1,4 @@
-"""Fills in the website: page.html is around every page, home.html is the front page, the rest is made from docs/*.md.
+"""Fills in the website: page.html is around every page, home.html is the front page, support.html the form for reports, the rest is made from docs/*.md.
    [[English||ไทย]] holds both languages.
    python web/build.py <folder with the release: update.json, files, third-party.txt> <new folder for the site>"""
 import hashlib, html, json, pathlib, re, shutil, sys
@@ -112,6 +112,7 @@ frame = (here / "page.html").read_text("utf-8")
 home = (here / "home.html").read_text("utf-8")
 for side, lang in enumerate(("en", "th")):
     pages = {"": ("[[Ghosting: a private messenger for Windows and Android||Ghosting: แอปแชทส่วนตัวสำหรับ Windows และ Android]]", "[[End-to-end encrypted chats, groups and files. No phone number, no e-mail, no ads.||แชท กลุ่ม และไฟล์ที่เข้ารหัสจากต้นทางถึงปลายทาง ไม่ใช้เบอร์โทร ไม่ใช้อีเมล ไม่มีโฆษณา]]", home)}
+    pages["support/"] = ("[[Support||แจ้งปัญหา]] · Ghosting", "[[Report a problem or ask a question. No account and no e-mail address needed.||แจ้งปัญหาหรือถามคำถามได้ ไม่ต้องมีบัญชี ไม่ต้องใส่อีเมล]]", (here / "support.html").read_text("utf-8"))
     changes = (root / ("CHANGELOG.md" if lang == "en" else "docs/changelog.th.md")).read_text("utf-8").replace("\r\n", "\n")
     texts = {n: (root / f"docs/{n}.{lang}.md").read_text("utf-8").replace("\r\n", "\n") for n in ("whitepaper", "privacy", "terms", "verify")}
     for name, text in (texts | {"releases": releases(lang, changes)}).items():

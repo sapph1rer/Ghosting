@@ -39,3 +39,5 @@
 "Quit" to arrayOf("ออกจากแอป", "Выйти", "Salir")
 "Kept on this computer and sent when Ghosting is open at that time or later." to arrayOf("เก็บไว้ในคอมนี้ ส่งเมื่อถึงเวลาและ Ghosting เปิดอยู่", "Хранятся на компьютере и уходят в это время или позже, когда Ghosting открыт.", "Se guardan en este equipo y se envían a esa hora o después, con Ghosting abierto.")
 "Story of %s" to arrayOf("สตอรี่ของ %s", "История: %s", "Historia de %s")
+"Create the support inbox" to arrayOf("สร้างกล่องรับเรื่อง", "Создать ящик поддержки", "Crear la bandeja de soporte")
+"Only for whoever runs Ghosting. Its public half has to be built into the apps and the relay." to arrayOf("สำหรับผู้ดูแล Ghosting เท่านั้น ส่วนสาธารณะของกุญแจต้องใส่ไว้ในแอปและ relay", "Только для тех, кто управляет Ghosting. Открытая часть ключа встраивается в приложения и relay.", "Solo para quien administra Ghosting. Su parte pública tiene que ir dentro de las apps y del relay.")

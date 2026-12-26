@@ -106,6 +106,6 @@ mod tests {
             assert_eq!(unpad_file(p).unwrap().len(), n);
         }
         assert_eq!(pad_file(&vec![1; 1_000_000]).len(), pad_file(&vec![1; 1_001_000]).len());
-        assert!(pad_file(&vec![0; 15 << 20]).len() + 28 <= proto::MAX_BLOB);
+        assert!(pad_file(&vec![0; 15 << 20]).len() + 28 <= crate::MAX_BLOB);
     }
 }

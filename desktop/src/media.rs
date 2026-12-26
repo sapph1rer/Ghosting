@@ -134,6 +134,17 @@ pub fn clean_image(name: &str, bytes: Vec<u8>) -> Option<(String, Vec<u8>)> {
     Some((photo_name(ext), out))
 }
 
+/// Small enough for a report, and without EXIF.
+pub fn for_report(bytes: &[u8]) -> Option<Vec<u8>> {
+    let img = decode(bytes)?;
+    [1600, 1200, 900, 600].into_iter().find_map(|side| {
+        let small = if img.width().max(img.height()) > side { img.thumbnail(side, side) } else { img.clone() };
+        let mut out = Cursor::new(Vec::new());
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).encode_image(&small.to_rgb8()).ok()?;
+        Some(out.into_inner()).filter(|b| b.len() <= proto::desk::MAX_PICTURE)
+    })
+}
+
 pub fn texture(ctx: &egui::Context, name: String, rgba: &image::RgbaImage) -> TextureHandle {
     let img = ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw());
     ctx.load_texture(name, img, TextureOptions::LINEAR)
@@ -341,5 +352,11 @@ mod tests {
         assert!(name.starts_with("photo_") && name.ends_with(".jpg"));
         assert!(!out.windows(6).any(|w| w == b"SECRET"));
         assert!(clean_image("x.png", b"not a picture".to_vec()).is_none());
+        // The worst there is: noise.
+        let mut n = 1u32;
+        let noise = image::RgbImage::from_fn(2000, 1500, |_, _| { n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); image::Rgb([(n >> 24) as u8, (n >> 16) as u8, (n >> 8) as u8]) });
+        let mut png = Cursor::new(Vec::new());
+        noise.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        assert!(decode(&for_report(png.get_ref()).unwrap()).is_some());
     }
 }

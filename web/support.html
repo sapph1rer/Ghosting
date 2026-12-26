@@ -1,0 +1,21 @@
+<main id="main" class="wrap ticket">
+<h1>[[Support||แจ้งปัญหา]]</h1>
+<p class="lead">[[Found a bug, or have a question or an idea? Write to us. No account and no e-mail address needed.||เจอบั๊ก มีคำถาม หรืออยากเสนออะไร เขียนมาได้เลย ไม่ต้องมีบัญชี ไม่ต้องใส่อีเมล]]</p>
+<form method="post" action="/ticket">
+<input type="hidden" name="lang" value="[[en||th]]">
+<label for="kind">[[What is it about?||เรื่องอะไร]]</label>
+<select id="kind" name="kind">
+<option value="bug">[[Something is broken||ใช้งานไม่ได้]]</option>
+<option value="idea">[[Idea||ข้อเสนอแนะ]]</option>
+<option value="security">[[Security||ความปลอดภัย]]</option>
+<option value="other">[[Other||อื่นๆ]]</option>
+</select>
+<label for="text">[[What happened, and what did you do before it?||เกิดอะไรขึ้น และก่อนหน้านั้นทำอะไรอยู่]]</label>
+<textarea id="text" name="text" rows="9" maxlength="10000" required aria-describedby="hint"></textarea>
+<p id="hint" class="small">[[Your Windows or Android version helps. Leave out passwords and recovery phrases.||บอกรุ่นของ Windows หรือ Android ด้วยจะช่วยได้มาก อย่าใส่รหัสผ่านหรือวลีกู้คืน]]</p>
+<div hidden><label for="website">[[Leave this empty||เว้นช่องนี้ไว้]]</label><input id="website" name="website" tabindex="-1" autocomplete="off"></div>
+<p class="send"><button class="button">[[Send||ส่ง]]</button></p>
+</form>
+<p class="note">[[You get a page of your own with a secret address, where the answer appears. This form is encrypted by our server as soon as it arrives. In the app, <strong>Settings › Report a problem</strong> encrypts it on your device, and you can add pictures.||ส่งแล้วคุณจะได้หน้าส่วนตัวที่มีที่อยู่ลับ คำตอบจะขึ้นที่นั่น ฟอร์มนี้เซิร์ฟเวอร์ของเราเข้ารหัสให้ทันทีที่ได้รับ ถ้าแจ้งในแอปที่ <strong>ตั้งค่า › แจ้งปัญหา</strong> จะเข้ารหัสตั้งแต่ในเครื่องคุณ และแนบรูปได้ด้วย]]</p>
+<p class="small">[[Or by e-mail:||หรือทางอีเมล:]] <a href="mailto:orion_you34@proton.me">orion_you34@proton.me</a></p>
+</main>

@@ -459,6 +459,8 @@ enum Body {
     DeviceNames(HashMap<String, String>),
     /// To my own devices: this one signs out. The main one takes it off the list.
     Bye,
+    /// To my own devices: they can answer reports too.
+    Desk(proto::desk::DeskKey),
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -726,6 +728,14 @@ pub struct Saved {
     /// Chat history on its way to this new device.
     #[serde(default)]
     history: Vec<FileRef>,
+    /// Reports of problems I made, newest first.
+    #[serde(default)]
+    pub tickets: Vec<crate::client::Report>,
+    /// I'm the support desk that answers them; and the newest ticket it knows of.
+    #[serde(default)]
+    pub desk: Option<proto::desk::DeskKey>,
+    #[serde(default)]
+    pub desk_seen: i64,
     /// Chat background, kept like an attachment.
     #[serde(default)]
     pub wallpaper: Option<FileRef>,
@@ -1150,6 +1160,7 @@ impl Core {
         }
         let me = self.me().to_string();
         self.deliver(&[me], control(Body::DeviceNames(self.v2.names.clone())));
+        self.share_desk();
         self.dirty = true;
         Ok(id.to_string())
     }
@@ -1457,6 +1468,13 @@ impl Core {
     // ---------- sending ----------
 
     /// Run `job` for every device of every account (our own other devices included).
+    /// The desk's key goes to all my devices.
+    pub(crate) fn share_desk(&mut self) {
+        if let (Some(k), Some(me)) = (self.v2.desk.clone(), self.me.clone()) {
+            self.deliver(&[me], control(Body::Desk(k)));
+        }
+    }
+
     fn deliver(&mut self, accounts: &[String], job: Job) {
         for a in accounts {
             if self.lists.get(a).is_some_and(|k| now().saturating_sub(k.fetched) < LIST_TTL) {
@@ -2238,6 +2256,13 @@ impl Core {
             Body::Bye => {
                 if mine && self.is_primary() {
                     self.revoke_device(device)?;
+                }
+                return Ok(());
+            }
+            Body::Desk(k) => {
+                if mine && self.v2.desk.is_none() {
+                    self.v2.desk = Some(k);
+                    self.dirty = true;
                 }
                 return Ok(());
             }
@@ -3332,6 +3357,7 @@ mod tests {
                 serde_json::json!({ "Provision": { "contacts": [], "groups": [group] } }),
                 serde_json::json!({ "Receipt": { "ids": [w(), w()] } }),
                 serde_json::json!({ "DeviceNames": { (w()): w() } }),
+                serde_json::json!({ "Desk": { "seal": w(), "sign": w(), "door": w() } }),
                 serde_json::json!({ "Room": { "group": gid, "id": w(), "part": { "Here": { "seat": w(), "video": true, "camera": true, "live": n == 1 } } } }),
                 serde_json::json!({ "Room": { "group": w(), "id": w(), "part": { "Left": { "seat": w(), "others": [w(), w()] } } } }),
                 serde_json::json!({ "Room": { "group": gid, "id": w(), "part": { "Offer": { "link": w(), "seat": w(), "to": w(), "sdp": w(), "key": w(), "camera": true } } } }),

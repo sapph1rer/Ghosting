@@ -28,6 +28,8 @@ pub enum Req {
     Done { n: u64, id: String },
     Get(String),
     Turn,
+    /// About tickets.
+    Post { asked: crate::client::Asked, path: &'static str, body: String },
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -49,6 +51,7 @@ pub enum Event {
     Item(u64, Outcome),
     /// None = it expired or was deleted. Err = try again later.
     File(String, Result<Option<Vec<u8>>, ()>),
+    Post(crate::client::Asked, Result<String, Outcome>),
     /// None: no calls through this relay.
     Turn(Option<proto::Turn>),
 }
@@ -354,6 +357,14 @@ fn request(a: &ureq::Agent, base: &str, r: Req) -> Option<Event> {
             let r = a.post(url("blob/put")).header(proto::BLOB_HEADER, id).send(&data[..]);
             // A full store empties again, so for uploads "later" means everything behind waits too.
             Event::Item(n, r.map_or(Outcome::Offline, |r| outcome(r.status().as_u16())))
+        }
+        Req::Post { asked, path, body } => {
+            let got = a.post(url(path)).header("content-type", "application/json").send(body).map_err(|_| Outcome::Offline);
+            Event::Post(asked, got.and_then(|mut r| match outcome(r.status().as_u16()) {
+                // A ticket is no bigger than this: see `MAX_TICKET_BYTES` in the relay.
+                Outcome::Ok => r.body_mut().with_config().limit(32 << 20).read_to_string().map_err(|_| Outcome::Offline),
+                other => Err(other),
+            }))
         }
         Req::Turn => {
             let r = a.post(url("turn")).send_empty().ok().filter(|r| r.status() == 200);

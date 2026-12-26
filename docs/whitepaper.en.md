@@ -2,7 +2,7 @@
 
 How Ghosting protects what you say, which keys it uses and where they live, what it defends against, and where its limits are.
 
-- Describes: Ghosting 0.7.1
+- Describes: Ghosting 0.8.0
 - Source: [github.com/sapph1rer/Ghosting](https://github.com/sapph1rer/Ghosting)
 - For reviewers, with file names and open questions: [docs/AUDIT.md](https://github.com/sapph1rer/Ghosting/blob/main/docs/AUDIT.md)
 
@@ -123,6 +123,12 @@ With a 0.5.x app, messages use Olm (3DH and Double Ratchet) inside the same post
 
 The app reads a small note from our website about the newest version. It installs a file only if its version, size and SHA-256 are in a note signed with the update key. That key isn't on the server. [Releases](/en/releases/) explains how to check a download yourself.
 
+### 4.8 Reports of problems
+
+Every report has an X-Wing key pair of its own, made on the reporter's device. Its name at the relay is the SHA-256 of the public half, so nobody can start a report under somebody else's name without that key. What you write is sealed with HPKE to the support desk's key, which is built into the app; answers are sealed to the report's key and signed by the desk with Ed25519, so our server can neither read a report from the app nor invent an answer. The desk's private keys are in the operator's own Ghosting account and not on the server.
+
+A report written on the website is different: the server gets it as text and seals it. A server that somebody has taken over could read such reports from then on.
+
 ## 5. Threat model
 
 | Who | Can't | Still can |
@@ -160,4 +166,4 @@ The app reads a small note from our website about the newest version. It install
 
 ## 8. Found something?
 
-Please write to [orion_you34@proton.me](mailto:orion_you34@proton.me) before you publish it. Say what you found and how to repeat it. We answer as soon as we can, tell you when it is fixed, and name you in the changelog if you like. We won't take legal action against anyone who looks for problems in good faith, on their own accounts and devices, without harming others or slowing the service down.
+Please write to [orion_you34@proton.me](mailto:orion_you34@proton.me) before you publish it, or choose "Security" under Settings > Report a problem. Say what you found and how to repeat it. We answer as soon as we can, tell you when it is fixed, and name you in the changelog if you like. We won't take legal action against anyone who looks for problems in good faith, on their own accounts and devices, without harming others or slowing the service down.

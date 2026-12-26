@@ -149,3 +149,19 @@ pre { font: 13px/1.7 Consolas, "Roboto Mono", monospace; color: var(--text); bac
 footer ul { list-style: none; }
 footer li { padding: 3px 0; }
 @media (max-width: 860px) { .doc { grid-template-columns: minmax(0, 1fr); gap: 28px; padding-top: 32px; } .toc { display: none; } }
+
+/* The form for reports, and the page with the answers (relay/src/ticket.html). */
+.ticket { padding-block: 56px 96px; max-width: 760px; }
+.ticket h1 { font-size: clamp(2.1rem, 4.4vw, 3.2rem); }
+.ticket form { display: grid; gap: 10px; margin: 2rem 0; }
+.ticket label { margin-top: 12px; }
+.ticket :is(select, textarea) { width: 100%; font: inherit; color: var(--text); background: var(--panel); border: 1px solid #6b727a; border-radius: 14px; padding: 13px 16px; }
+.ticket textarea { resize: vertical; }
+.ticket button { font: inherit; font-weight: 600; border: 0; cursor: pointer; }
+.ticket .send { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; margin-top: 12px; }
+.ticket ol { list-style: none; padding: 0; margin: 2rem 0; display: grid; gap: 14px; }
+.ticket li { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 16px 20px; }
+.ticket li.desk { background: var(--raised); border-color: #4a5058; }
+.ticket li p { color: var(--text); overflow-wrap: anywhere; }
+.ticket .note { margin: 0 0 1.2rem; }
+.ticket .note strong { color: var(--text); }

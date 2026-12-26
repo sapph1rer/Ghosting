@@ -17,6 +17,9 @@ if (git -C $root status --porcelain) { throw 'Commit your changes first: the rel
 $commit = git -C $root rev-parse HEAD
 if (-not (Select-String -Path "$root\CHANGELOG.md" -SimpleMatch "## $version " -Quiet)) { throw "CHANGELOG.md says nothing about $version." }
 
+# Without it the apps can't report problems: the owner's app makes it (ghosting.exe --desk, Settings > Support inbox).
+if ((Get-Content "$root\proto\desk.json" -Raw).Trim() -eq 'null') { throw 'proto\desk.json is empty. Create the support inbox first and copy its file there.' }
+
 # A debug build: a release build of the engine needs the public key that this tool makes.
 cargo build --manifest-path "$root\Cargo.toml" -p engine --example sign
 if ($LASTEXITCODE) { throw 'The signing tool failed to build.' }

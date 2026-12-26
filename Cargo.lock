@@ -2859,7 +2859,6 @@ dependencies = [
  "async-trait",
  "futures-util",
  "getrandom 0.3.4",
- "hpke",
  "libsignal-protocol",
  "lopdf",
  "proto",
@@ -3535,7 +3534,7 @@ dependencies = [
 
 [[package]]
 name = "ghosting"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "arboard",
  "chrono",
@@ -3545,6 +3544,7 @@ dependencies = [
  "image",
  "libwebrtc",
  "nokhwa",
+ "proto",
  "qrcode",
  "rfd",
  "rodio",
@@ -6661,6 +6661,8 @@ dependencies = [
 name = "proto"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.3.4",
+ "hpke",
  "serde",
  "serde_json",
  "sha2 0.10.9",

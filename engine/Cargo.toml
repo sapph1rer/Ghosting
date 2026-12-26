@@ -15,7 +15,6 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 aes-gcm = "0.10"
 argon2 = "0.5"
 sha2 = "0.10"
-hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "mlkem", "chacha", "hkdfsha2", "x25519"] }
 zeroize = "1"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "socks-proxy"] }
 tokio-socks = "0.5"

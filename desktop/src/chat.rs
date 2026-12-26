@@ -364,7 +364,7 @@ fn day_label(ts: u64) -> String {
 }
 
 /// Chat-list time: clock today, date before.
-fn list_time(ts: u64) -> String {
+pub fn list_time(ts: u64) -> String {
     if ts == 0 {
         String::new()
     } else if days_ago(ts) == 0 {

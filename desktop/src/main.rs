@@ -9,6 +9,7 @@ mod settings;
 mod rtc;
 mod sound;
 mod theme;
+mod tickets;
 mod tray;
 mod update;
 mod video;
@@ -138,13 +139,14 @@ fn default_profile() -> PathBuf {
 fn main() -> eframe::Result {
     // `ghosting <profile.db>` lets you run two accounts side by side while testing.
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let path = args.iter().find(|a| *a != tray::QUIET).map_or_else(default_profile, PathBuf::from);
+    let path = args.iter().find(|a| !a.starts_with("--")).map_or_else(default_profile, PathBuf::from);
     let path = std::path::absolute(&path).unwrap_or(path);
     // Beside the profile, wherever that is.
     engine::tor::home(path.with_extension("tor"));
     let Some(bell) = tray::Bell::new(&path) else { return Ok(()) };
     let _ = tray::PROFILE.set(path.clone());
     let quiet = args.iter().any(|a| a == tray::QUIET);
+    tickets::founding(args.iter().any(|a| a == tickets::DESK));
     theme::MOTION.store(platform::wants_motion(), std::sync::atomic::Ordering::Relaxed);
     let prefs = Prefs::parse(&std::fs::read_to_string(path.with_extension("prefs")).unwrap_or_default());
     let logo = image::load_from_memory(chat::LOGO).expect("our own picture").into_rgba8();
@@ -507,6 +509,13 @@ impl eframe::App for App {
             if let Err(e) = platform::notify(&title, &body, face, move || call(tray::Call::Show(Some(id.clone())))) {
                 u.toast(format!("{}{e}", tr("Couldn't show a notification: ")));
             }
+        }
+        for (title, body) in u.ticket_news() {
+            if self.prefs.notify == Notices::Off || focused && u.settings_open {
+                continue;
+            }
+            let (call, shown) = (self.call.clone(), self.prefs.notify == Notices::Message);
+            let _ = platform::notify(&title, if shown { &body } else { tr("New message") }, None, move || call(tray::Call::Show(None)));
         }
         let title = if unread == 0 { "Ghosting".to_string() } else { format!("({unread}) Ghosting") };
         if ctx.input(|i| i.viewport().title.as_deref() != Some(title.as_str())) {

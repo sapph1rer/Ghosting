@@ -1054,6 +1054,36 @@ internal open class UniffiVTableCallbackInterfaceProgress(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1105,6 +1135,8 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_add_members(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`ids`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_answer_case(`ptr`: Pointer,`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_backup(`ptr`: Pointer,`messages`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_blocked(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1129,9 +1161,17 @@ internal interface UniffiLib : Library {
     ): Byte
     fun uniffi_ghosting_ffi_fn_method_ghost_can_edit_group(`ptr`: Pointer,`chat`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    fun uniffi_ghosting_ffi_fn_method_ghost_case_notes(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_case_picture(`ptr`: Pointer,`at`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_cases(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_chats(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_check_connection(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_close_case(`ptr`: Pointer,`id`: RustBuffer.ByValue,`closed`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_close_poll(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`poll`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -1145,6 +1185,8 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_default_ttl(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_delete_case(`ptr`: Pointer,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_delete_chat(`ptr`: Pointer,`chat`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_delete_folder(`ptr`: Pointer,`at`: Int,uniffi_out_err: UniffiRustCallStatus, 
@@ -1169,6 +1211,8 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_folders(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_forget_report(`ptr`: Pointer,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_forward(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`msg`: RustBuffer.ByValue,`to`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_has_duress(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1179,6 +1223,8 @@ internal interface UniffiLib : Library {
     ): Byte
     fun uniffi_ghosting_ffi_fn_method_ghost_invite(`ptr`: Pointer,`chat`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_is_desk(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     fun uniffi_ghosting_ffi_fn_method_ghost_is_group_owner(`ptr`: Pointer,`chat`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     fun uniffi_ghosting_ffi_fn_method_ghost_is_primary(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1195,6 +1241,10 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_link_device(`ptr`: Pointer,`code`: RustBuffer.ByValue,`history`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_look_desk(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_look_reports(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_mark_read(`ptr`: Pointer,`chat`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_me(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1203,6 +1253,8 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_online(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    fun uniffi_ghosting_ffi_fn_method_ghost_open_case(`ptr`: Pointer,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_open_file(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`msg`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
     fun uniffi_ghosting_ffi_fn_method_ghost_open_key(`ptr`: Pointer,`password`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1223,6 +1275,8 @@ internal interface UniffiLib : Library {
     ): Byte
     fun uniffi_ghosting_ffi_fn_method_ghost_react(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`msg`: RustBuffer.ByValue,`emoji`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_read_report(`ptr`: Pointer,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_remove_duress(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_remove_member(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1232,6 +1286,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_fn_method_ghost_rename(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_report(`ptr`: Pointer,`app`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_reports(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_revoke_device(`ptr`: Pointer,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -1261,6 +1317,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_send_poll(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`question`: RustBuffer.ByValue,`options`: RustBuffer.ByValue,`multi`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_send_report(`ptr`: Pointer,`to`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`info`: RustBuffer.ByValue,`pictures`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_send_text(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`reply`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_server(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1330,6 +1388,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_fn_method_ghost_take_later(`ptr`: Pointer,`id`: RustBuffer.ByValue,`now`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_take_notice(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_take_report_news(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_take_room(`ptr`: Pointer,`video`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -1539,6 +1599,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_add_members(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_answer_case(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_backup(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_blocked(
@@ -1563,9 +1625,17 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_can_edit_group(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_case_notes(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_case_picture(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_cases(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_chats(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_check_connection(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_close_case(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_close_poll(
     ): Short
@@ -1578,6 +1648,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_checksum_method_ghost_data_key(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_default_ttl(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_delete_case(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_delete_chat(
     ): Short
@@ -1603,6 +1675,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_folders(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_forget_report(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_forward(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_has_duress(
@@ -1612,6 +1686,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_checksum_method_ghost_hide_profile(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_invite(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_is_desk(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_is_group_owner(
     ): Short
@@ -1629,6 +1705,10 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_link_device(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_look_desk(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_look_reports(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_mark_read(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_me(
@@ -1636,6 +1716,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_checksum_method_ghost_messages(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_online(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_open_case(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_open_file(
     ): Short
@@ -1657,6 +1739,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_react(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_read_report(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_remove_duress(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_remove_member(
@@ -1666,6 +1750,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_checksum_method_ghost_rename(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_report(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_reports(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_revoke_device(
     ): Short
@@ -1694,6 +1780,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_checksum_method_ghost_send_later(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_send_poll(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_send_report(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_send_text(
     ): Short
@@ -1764,6 +1852,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_checksum_method_ghost_take_later(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_take_notice(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_take_report_news(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_take_room(
     ): Short
@@ -1875,6 +1965,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_add_members() != 33103.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_answer_case() != 22046.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_backup() != 63798.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1911,10 +2004,22 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_can_edit_group() != 40944.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_case_notes() != 16858.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_case_picture() != 12937.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_cases() != 32893.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_chats() != 46722.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_check_connection() != 38263.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_close_case() != 12663.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_close_poll() != 22323.toShort()) {
@@ -1933,6 +2038,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_default_ttl() != 4610.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_delete_case() != 34687.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_delete_chat() != 11767.toShort()) {
@@ -1971,6 +2079,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_folders() != 15902.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_forget_report() != 23487.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_forward() != 29767.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1984,6 +2095,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_invite() != 8992.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_is_desk() != 14506.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_is_group_owner() != 44499.toShort()) {
@@ -2010,6 +2124,12 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_link_device() != 62059.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_look_desk() != 55748.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_look_reports() != 20432.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_mark_read() != 13878.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2020,6 +2140,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_online() != 38612.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_open_case() != 22370.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_open_file() != 20224.toShort()) {
@@ -2052,6 +2175,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_react() != 28070.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_read_report() != 1406.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_remove_duress() != 2295.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2065,6 +2191,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_report() != 25423.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_reports() != 31186.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_revoke_device() != 35274.toShort()) {
@@ -2107,6 +2236,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_send_poll() != 45692.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_send_report() != 24830.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_send_text() != 52249.toShort()) {
@@ -2212,6 +2344,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_take_notice() != 1733.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_take_report_news() != 10638.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_take_room() != 38156.toShort()) {
@@ -2952,6 +3087,8 @@ public interface GhostInterface {
     
     fun `addMembers`(`chat`: kotlin.String, `ids`: List<kotlin.String>)
     
+    fun `answerCase`(`text`: kotlin.String)
+    
     fun `backup`(`messages`: kotlin.Boolean): kotlin.ByteArray
     
     fun `blocked`(): List<PersonView>
@@ -2985,12 +3122,26 @@ public interface GhostInterface {
     
     fun `canEditGroup`(`chat`: kotlin.String): kotlin.Boolean
     
+    /**
+     * Nothing until the open one is here.
+     */
+    fun `caseNotes`(): List<NoteView>?
+    
+    /**
+     * The picture of a note of the open one, by its place.
+     */
+    fun `casePicture`(`at`: kotlin.UInt): kotlin.ByteArray?
+    
+    fun `cases`(): List<ReportView>
+    
     fun `chats`(): List<ChatView>
     
     /**
      * The network changed or the phone woke up: check the connection now.
      */
     fun `checkConnection`()
+    
+    fun `closeCase`(`id`: kotlin.String, `closed`: kotlin.Boolean)
     
     fun `closePoll`(`chat`: kotlin.String, `poll`: kotlin.String)
     
@@ -3015,6 +3166,8 @@ public interface GhostInterface {
      * The timer for chats I start.
      */
     fun `defaultTtl`(): kotlin.ULong?
+    
+    fun `deleteCase`(`id`: kotlin.String)
     
     fun `deleteChat`(`chat`: kotlin.String)
     
@@ -3052,6 +3205,8 @@ public interface GhostInterface {
     
     fun `folders`(): List<FolderView>
     
+    fun `forgetReport`(`id`: kotlin.String)
+    
     /**
      * To other chats, as new messages of mine that don't say where they came from.
      */
@@ -3067,6 +3222,11 @@ public interface GhostInterface {
     fun `hideProfile`(): kotlin.Boolean
     
     fun `invite`(`chat`: kotlin.String): kotlin.String?
+    
+    /**
+     * Whether this account answers the reports.
+     */
+    fun `isDesk`(): kotlin.Boolean
     
     fun `isGroupOwner`(`chat`: kotlin.String): kotlin.Boolean
     
@@ -3093,6 +3253,13 @@ public interface GhostInterface {
      */
     fun `linkDevice`(`code`: kotlin.String, `history`: kotlin.Boolean)
     
+    fun `lookDesk`()
+    
+    /**
+     * Somebody looks at them: ask for answers now.
+     */
+    fun `lookReports`()
+    
     fun `markRead`(`chat`: kotlin.String)
     
     fun `me`(): kotlin.String?
@@ -3100,6 +3267,8 @@ public interface GhostInterface {
     fun `messages`(`chat`: kotlin.String): List<MsgView>
     
     fun `online`(): kotlin.Boolean
+    
+    fun `openCase`(`id`: kotlin.String?)
     
     /**
      * For films and for saving, where the whole file at once would be too much.
@@ -3139,6 +3308,8 @@ public interface GhostInterface {
      */
     fun `react`(`chat`: kotlin.String, `msg`: kotlin.String, `emoji`: kotlin.String)
     
+    fun `readReport`(`id`: kotlin.String)
+    
     fun `removeDuress`()
     
     fun `removeMember`(`chat`: kotlin.String, `id`: kotlin.String)
@@ -3148,6 +3319,8 @@ public interface GhostInterface {
     fun `rename`(`chat`: kotlin.String, `name`: kotlin.String)
     
     fun `report`(`app`: kotlin.String): kotlin.String
+    
+    fun `reports`(): List<ReportView>
     
     fun `revokeDevice`(`id`: kotlin.String)
     
@@ -3191,6 +3364,11 @@ public interface GhostInterface {
     fun `sendLater`(`chat`: kotlin.String, `text`: kotlin.String, `at`: kotlin.ULong)
     
     fun `sendPoll`(`chat`: kotlin.String, `question`: kotlin.String, `options`: List<kotlin.String>, `multi`: kotlin.Boolean)
+    
+    /**
+     * Without `to` a new report, with it more about that one. Gives its id.
+     */
+    fun `sendReport`(`to`: kotlin.String?, `kind`: kotlin.String, `text`: kotlin.String, `info`: kotlin.String, `pictures`: List<kotlin.ByteArray>): kotlin.String
     
     fun `sendText`(`chat`: kotlin.String, `text`: kotlin.String, `reply`: kotlin.String?)
     
@@ -3306,6 +3484,11 @@ public interface GhostInterface {
     fun `takeLater`(`id`: kotlin.String, `now`: kotlin.Boolean)
     
     fun `takeNotice`(): kotlin.String?
+    
+    /**
+     * For notifications: (an answer to me, new reports at the desk) since the last call.
+     */
+    fun `takeReportNews`(): List<kotlin.UInt>
     
     fun `takeRoom`(`video`: kotlin.Boolean)
     
@@ -3452,6 +3635,18 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     uniffiRustCallWithError(GhostException) { _status ->
     UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_add_members(
         it, FfiConverterString.lower(`chat`),FfiConverterSequenceString.lower(`ids`),_status)
+}
+    }
+    
+    
+
+    
+    @Throws(GhostException::class)override fun `answerCase`(`text`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(GhostException) { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_answer_case(
+        it, FfiConverterString.lower(`text`),_status)
 }
     }
     
@@ -3607,6 +3802,48 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     }
     
 
+    
+    /**
+     * Nothing until the open one is here.
+     */override fun `caseNotes`(): List<NoteView>? {
+            return FfiConverterOptionalSequenceTypeNoteView.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_case_notes(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The picture of a note of the open one, by its place.
+     */override fun `casePicture`(`at`: kotlin.UInt): kotlin.ByteArray? {
+            return FfiConverterOptionalByteArray.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_case_picture(
+        it, FfiConverterUInt.lower(`at`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `cases`(): List<ReportView> {
+            return FfiConverterSequenceTypeReportView.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_cases(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
     override fun `chats`(): List<ChatView> {
             return FfiConverterSequenceTypeChatView.lift(
     callWithPointer {
@@ -3628,6 +3865,17 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_check_connection(
         it, _status)
+}
+    }
+    
+    
+
+    override fun `closeCase`(`id`: kotlin.String, `closed`: kotlin.Boolean)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_close_case(
+        it, FfiConverterString.lower(`id`),FfiConverterBoolean.lower(`closed`),_status)
 }
     }
     
@@ -3715,6 +3963,17 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     }
     )
     }
+    
+
+    override fun `deleteCase`(`id`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_delete_case(
+        it, FfiConverterString.lower(`id`),_status)
+}
+    }
+    
     
 
     override fun `deleteChat`(`chat`: kotlin.String)
@@ -3866,6 +4125,17 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     }
     
 
+    override fun `forgetReport`(`id`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_forget_report(
+        it, FfiConverterString.lower(`id`),_status)
+}
+    }
+    
+    
+
     
     /**
      * To other chats, as new messages of mine that don't say where they came from.
@@ -3926,6 +4196,21 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_invite(
         it, FfiConverterString.lower(`chat`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether this account answers the reports.
+     */override fun `isDesk`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_is_desk(
+        it, _status)
 }
     }
     )
@@ -4037,6 +4322,31 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     
     
 
+    override fun `lookDesk`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_look_desk(
+        it, _status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Somebody looks at them: ask for answers now.
+     */override fun `lookReports`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_look_reports(
+        it, _status)
+}
+    }
+    
+    
+
     override fun `markRead`(`chat`: kotlin.String)
         = 
     callWithPointer {
@@ -4082,6 +4392,17 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     }
     )
     }
+    
+
+    override fun `openCase`(`id`: kotlin.String?)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_open_case(
+        it, FfiConverterOptionalString.lower(`id`),_status)
+}
+    }
+    
     
 
     
@@ -4224,6 +4545,17 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     
     
 
+    override fun `readReport`(`id`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_read_report(
+        it, FfiConverterString.lower(`id`),_status)
+}
+    }
+    
+    
+
     
     @Throws(GhostException::class)override fun `removeDuress`()
         = 
@@ -4277,6 +4609,18 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_report(
         it, FfiConverterString.lower(`app`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `reports`(): List<ReportView> {
+            return FfiConverterSequenceTypeReportView.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_reports(
+        it, _status)
 }
     }
     )
@@ -4459,6 +4803,22 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
 }
     }
     
+    
+
+    
+    /**
+     * Without `to` a new report, with it more about that one. Gives its id.
+     */
+    @Throws(GhostException::class)override fun `sendReport`(`to`: kotlin.String?, `kind`: kotlin.String, `text`: kotlin.String, `info`: kotlin.String, `pictures`: List<kotlin.ByteArray>): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(GhostException) { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_send_report(
+        it, FfiConverterOptionalString.lower(`to`),FfiConverterString.lower(`kind`),FfiConverterString.lower(`text`),FfiConverterString.lower(`info`),FfiConverterSequenceByteArray.lower(`pictures`),_status)
+}
+    }
+    )
+    }
     
 
     override fun `sendText`(`chat`: kotlin.String, `text`: kotlin.String, `reply`: kotlin.String?)
@@ -4902,6 +5262,21 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_take_notice(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * For notifications: (an answer to me, new reports at the desk) since the last call.
+     */override fun `takeReportNews`(): List<kotlin.UInt> {
+            return FfiConverterSequenceUInt.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_take_report_news(
         it, _status)
 }
     }
@@ -6067,6 +6442,56 @@ public object FfiConverterTypeMsgView: FfiConverterRustBuffer<MsgView> {
 
 
 
+/**
+ * One note of a report: what I wrote, or what the desk answered.
+ */
+data class NoteView (
+    var `ts`: kotlin.ULong, 
+    var `desk`: kotlin.Boolean, 
+    var `text`: kotlin.String, 
+    /**
+     * Only the desk sees these: what the app said about itself, and whether there is a picture.
+     */
+    var `info`: kotlin.String, 
+    var `pictures`: kotlin.UByte
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNoteView: FfiConverterRustBuffer<NoteView> {
+    override fun read(buf: ByteBuffer): NoteView {
+        return NoteView(
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUByte.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NoteView) = (
+            FfiConverterULong.allocationSize(value.`ts`) +
+            FfiConverterBoolean.allocationSize(value.`desk`) +
+            FfiConverterString.allocationSize(value.`text`) +
+            FfiConverterString.allocationSize(value.`info`) +
+            FfiConverterUByte.allocationSize(value.`pictures`)
+    )
+
+    override fun write(value: NoteView, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`ts`, buf)
+            FfiConverterBoolean.write(value.`desk`, buf)
+            FfiConverterString.write(value.`text`, buf)
+            FfiConverterString.write(value.`info`, buf)
+            FfiConverterUByte.write(value.`pictures`, buf)
+    }
+}
+
+
+
 data class PersonView (
     var `id`: kotlin.String, 
     var `name`: kotlin.String, 
@@ -6255,6 +6680,75 @@ public object FfiConverterTypeReactionView: FfiConverterRustBuffer<ReactionView>
             FfiConverterString.write(value.`emoji`, buf)
             FfiConverterUInt.write(value.`count`, buf)
             FfiConverterBoolean.write(value.`mine`, buf)
+    }
+}
+
+
+
+/**
+ * A report of mine, or one in the desk's list (that one has no `notes`).
+ */
+data class ReportView (
+    var `id`: kotlin.String, 
+    var `kind`: kotlin.String, 
+    var `text`: kotlin.String, 
+    var `ts`: kotlin.ULong, 
+    var `notes`: List<NoteView>, 
+    var `closed`: kotlin.Boolean, 
+    /**
+     * Still on its way to the desk.
+     */
+    var `waiting`: kotlin.Boolean, 
+    /**
+     * Something here I haven't seen or, at the desk, haven't answered.
+     */
+    var `fresh`: kotlin.Boolean, 
+    var `web`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeReportView: FfiConverterRustBuffer<ReportView> {
+    override fun read(buf: ByteBuffer): ReportView {
+        return ReportView(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterSequenceTypeNoteView.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ReportView) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterString.allocationSize(value.`text`) +
+            FfiConverterULong.allocationSize(value.`ts`) +
+            FfiConverterSequenceTypeNoteView.allocationSize(value.`notes`) +
+            FfiConverterBoolean.allocationSize(value.`closed`) +
+            FfiConverterBoolean.allocationSize(value.`waiting`) +
+            FfiConverterBoolean.allocationSize(value.`fresh`) +
+            FfiConverterBoolean.allocationSize(value.`web`)
+    )
+
+    override fun write(value: ReportView, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterString.write(value.`text`, buf)
+            FfiConverterULong.write(value.`ts`, buf)
+            FfiConverterSequenceTypeNoteView.write(value.`notes`, buf)
+            FfiConverterBoolean.write(value.`closed`, buf)
+            FfiConverterBoolean.write(value.`waiting`, buf)
+            FfiConverterBoolean.write(value.`fresh`, buf)
+            FfiConverterBoolean.write(value.`web`, buf)
     }
 }
 
@@ -7216,6 +7710,66 @@ public object FfiConverterOptionalTypeMsgState: FfiConverterRustBuffer<MsgState?
 /**
  * @suppress
  */
+public object FfiConverterOptionalSequenceTypeNoteView: FfiConverterRustBuffer<List<NoteView>?> {
+    override fun read(buf: ByteBuffer): List<NoteView>? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterSequenceTypeNoteView.read(buf)
+    }
+
+    override fun allocationSize(value: List<NoteView>?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterSequenceTypeNoteView.allocationSize(value)
+        }
+    }
+
+    override fun write(value: List<NoteView>?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterSequenceTypeNoteView.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceUInt: FfiConverterRustBuffer<List<kotlin.UInt>> {
+    override fun read(buf: ByteBuffer): List<kotlin.UInt> {
+        val len = buf.getInt()
+        return List<kotlin.UInt>(len) {
+            FfiConverterUInt.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.UInt>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterUInt.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.UInt>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterUInt.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.String>> {
     override fun read(buf: ByteBuffer): List<kotlin.String> {
         val len = buf.getInt()
@@ -7234,6 +7788,34 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterString.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceByteArray: FfiConverterRustBuffer<List<kotlin.ByteArray>> {
+    override fun read(buf: ByteBuffer): List<kotlin.ByteArray> {
+        val len = buf.getInt()
+        return List<kotlin.ByteArray>(len) {
+            FfiConverterByteArray.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.ByteArray>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterByteArray.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.ByteArray>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterByteArray.write(it, buf)
         }
     }
 }
@@ -7496,6 +8078,34 @@ public object FfiConverterSequenceTypeMsgView: FfiConverterRustBuffer<List<MsgVi
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeNoteView: FfiConverterRustBuffer<List<NoteView>> {
+    override fun read(buf: ByteBuffer): List<NoteView> {
+        val len = buf.getInt()
+        return List<NoteView>(len) {
+            FfiConverterTypeNoteView.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<NoteView>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeNoteView.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<NoteView>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeNoteView.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypePersonView: FfiConverterRustBuffer<List<PersonView>> {
     override fun read(buf: ByteBuffer): List<PersonView> {
         val len = buf.getInt()
@@ -7570,6 +8180,34 @@ public object FfiConverterSequenceTypeReactionView: FfiConverterRustBuffer<List<
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeReactionView.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeReportView: FfiConverterRustBuffer<List<ReportView>> {
+    override fun read(buf: ByteBuffer): List<ReportView> {
+        val len = buf.getInt()
+        return List<ReportView>(len) {
+            FfiConverterTypeReportView.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<ReportView>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeReportView.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<ReportView>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeReportView.write(it, buf)
         }
     }
 }

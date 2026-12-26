@@ -1,4 +1,7 @@
 //! One unlocked profile: engine state + encrypted file + relay connection.
+mod desk;
+pub use desk::{Asked, Case, CaseNote, Line, News, OpenCase, Report, Tickets};
+
 use crate::chat::{prepare, Core, FileRef, FileState, Item, MsgBody, Queued, STORIES};
 use crate::net::{self, Event, Net, Outcome, Req};
 use crate::store::{self, Vault};
@@ -30,6 +33,7 @@ pub struct Client {
     /// The same for a call, which has a line of its own; and the way for its sound and picture.
     calling: Option<u64>,
     turn: Turn,
+    pub tickets: Tickets,
     /// The call, and which of its connections, that `call_setup` was already given out for.
     begun: Option<(String, u32)>,
     /// The connections of a group call that `room_setup` was already given out for.
@@ -365,6 +369,7 @@ impl Client {
         Client { core, vault, path, net, notify, wiped: false, leaving: None, online: false, retried: now, hurried: now, sending: None, getting: None,
             calling: None,
             turn: Turn::None,
+            tickets: Tickets::default(),
             begun: None, linked: HashSet::new(), resume: now, asked: HashSet::new(), skip: HashSet::new(), _lock: lock }
     }
 
@@ -399,12 +404,12 @@ impl Client {
         Ok(())
     }
 
-    /// The start of an e-mail about a problem. The user reads, changes and sends it themself.
+    /// What goes along with a report, if the user leaves it switched on.
     pub fn report(&self, app: &str) -> String {
         let way = if self.uses_tor() { "Tor" } else if self.core.v2.proxy.is_some() { "proxy" } else { "direct" };
         let state = if self.online { "online" } else { "offline" };
         let recent: String = self.core.recent().map(|n| format!("\n- {n}")).collect();
-        format!("\n\n\n---\n{app}\nConnection: {state}, {way}{}{recent}", if recent.is_empty() { "" } else { "\nLast messages from the app:" })
+        format!("{app}\nConnection: {state}, {way}{}{recent}", if recent.is_empty() { "" } else { "\nLast messages from the app:" })
     }
 
     /// Everything goes through the app's own Tor.
@@ -651,6 +656,7 @@ impl Client {
                     }
                     self.core.item_done(n, r);
                 }
+                Event::Post(asked, got) => self.ticket_answer(asked, got),
                 Event::File(id, r) => {
                     self.getting = None;
                     match r {
@@ -749,6 +755,7 @@ impl Client {
                 self.getting = Some(f.id.clone());
             }
         }
+        self.tend_tickets();
     }
 
     /// Everything is there to begin with sound and picture: my call goes out, or I answered. Once per call,

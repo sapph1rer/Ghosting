@@ -83,7 +83,9 @@ sealed interface Screen {
     data object Backup : Screen
     data object Appearance : Screen
     data object Network : Screen
-    data object Report : Screen
+    /** `id`: the one being read. */
+    data class Report(val id: String? = null) : Screen
+    data class Desk(val id: String? = null) : Screen
     /** `msg`: scroll to this message. */
     data class Conversation(val id: String, val msg: String? = null) : Screen
     data class Info(val id: String) : Screen
@@ -378,6 +380,8 @@ class AppState(ctx: Context) {
         primary = g.isPrimary()
         val new = g.takeIncoming().toSet()
         if (!visible) chats.filter { it.id in new }.let { if (it.isNotEmpty()) Notes.show(app, it) { c -> g.photo(c.id)?.let { b -> decodeImage(b, 320) } } }
+        val (answers, cases) = g.takeReportNews()
+        if (!visible && answers + cases > 0u) Notes.report(app, answers, cases)
         g.takeNotice()?.let { toast = rustText(it) }
         val call = calls.on
         calls.tend(g)
@@ -459,7 +463,9 @@ class AppState(ctx: Context) {
     fun back(): Boolean {
         screen = when (val s = screen) {
             Screen.Chats -> return false
-            Screen.Devices, Screen.Notifications, Screen.Privacy, Screen.Backup, Screen.Appearance, Screen.Network, Screen.Report -> Screen.Settings
+            Screen.Devices, Screen.Notifications, Screen.Privacy, Screen.Backup, Screen.Appearance, Screen.Network -> Screen.Settings
+            is Screen.Report -> if (s.id != null) Screen.Report() else Screen.Settings
+            is Screen.Desk -> if (s.id != null) Screen.Desk() else Screen.Settings
             Screen.NewGroup, Screen.AddContact -> from
             is Screen.Info -> Screen.Conversation(s.id)
             is Screen.Safety -> Screen.Info(s.id)
@@ -593,6 +599,8 @@ class MainActivity : FragmentActivity() {
 private fun depth(s: Screen) = when (s) {
     Screen.Chats, Screen.Contacts, Screen.Settings, Screen.Profile -> 0
     Screen.NewGroup, Screen.AddContact, is Screen.Info, is Screen.Theme -> 2
+    is Screen.Report -> if (s.id == null) 1 else 2
+    is Screen.Desk -> if (s.id == null) 1 else 2
     is Screen.Safety -> 3
     else -> 1
 }
@@ -652,7 +660,8 @@ fun GhostApp(s: AppState, activity: MainActivity) {
             Screen.Backup -> BackupScreen(s, activity)
             Screen.Appearance -> AppearanceScreen(s)
             Screen.Network -> NetworkScreen(s)
-            Screen.Report -> ReportScreen(s)
+            is Screen.Report -> if (sc.id == null) ReportScreen(s) else ReportThread(s, sc.id)
+            is Screen.Desk -> if (sc.id == null) DeskScreen(s) else CaseScreen(s, sc.id)
             is Screen.Conversation -> ConversationScreen(s, sc.id, sc.msg)
             is Screen.Info -> ChatInfoScreen(s, sc.id)
             is Screen.Safety -> SafetyScreen(s, sc.id)

@@ -98,6 +98,33 @@ pub struct FolderView {
     pub chats: Vec<String>,
 }
 
+/// One note of a report: what I wrote, or what the desk answered.
+#[derive(uniffi::Record)]
+pub struct NoteView {
+    pub ts: u64,
+    pub desk: bool,
+    pub text: String,
+    /// Only the desk sees these: what the app said about itself, and whether there is a picture.
+    pub info: String,
+    pub pictures: u8,
+}
+
+/// A report of mine, or one in the desk's list (that one has no `notes`).
+#[derive(uniffi::Record)]
+pub struct ReportView {
+    pub id: String,
+    pub kind: String,
+    pub text: String,
+    pub ts: u64,
+    pub notes: Vec<NoteView>,
+    pub closed: bool,
+    /// Still on its way to the desk.
+    pub waiting: bool,
+    /// Something here I haven't seen or, at the desk, haven't answered.
+    pub fresh: bool,
+    pub web: bool,
+}
+
 #[derive(uniffi::Record)]
 pub struct LaterView {
     pub id: String,
@@ -758,6 +785,101 @@ impl Ghost {
 
     pub fn report(&self, app: String) -> String {
         self.c().report(&app)
+    }
+
+    /// Without `to` a new report, with it more about that one. Gives its id.
+    pub fn send_report(&self, to: Option<String>, kind: String, text: String, info: String, pictures: Vec<Vec<u8>>) -> R<String> {
+        Ok(self.c().send_report(to.as_deref(), &kind, &text, &info, &pictures)?)
+    }
+
+    pub fn reports(&self) -> Vec<ReportView> {
+        let c = self.c();
+        let note = |l: &engine::client::Line| NoteView { ts: l.ts, desk: l.desk, text: l.text.clone(), info: String::new(), pictures: l.pictures };
+        let view = |r: &engine::client::Report| ReportView {
+            id: r.id.clone(),
+            kind: r.kind.clone(),
+            text: r.title().into(),
+            ts: r.lines.last().map_or(0, |l| l.ts),
+            notes: r.lines.iter().map(note).collect(),
+            closed: r.closed,
+            waiting: r.waiting(),
+            fresh: r.unread,
+            web: false,
+        };
+        c.core.v2.tickets.iter().map(view).collect()
+    }
+
+    /// Somebody looks at them: ask for answers now.
+    pub fn look_reports(&self) {
+        self.c().look_reports()
+    }
+
+    pub fn read_report(&self, id: String) {
+        self.c().read_report(&id)
+    }
+
+    pub fn forget_report(&self, id: String) {
+        self.c().forget_report(&id)
+    }
+
+    /// Whether this account answers the reports.
+    pub fn is_desk(&self) -> bool {
+        self.c().core.v2.desk.is_some()
+    }
+
+    pub fn look_desk(&self) {
+        self.c().look_desk()
+    }
+
+    pub fn cases(&self) -> Vec<ReportView> {
+        let c = self.c();
+        let view = |c: &engine::client::Case| ReportView {
+            id: c.id.clone(),
+            kind: c.kind.clone(),
+            text: c.text.clone(),
+            ts: c.ts,
+            notes: vec![],
+            closed: c.closed,
+            waiting: false,
+            fresh: !c.answered && !c.closed,
+            web: c.web,
+        };
+        c.tickets.cases.iter().map(view).collect()
+    }
+
+    pub fn open_case(&self, id: Option<String>) {
+        self.c().open_case(id.as_deref())
+    }
+
+    /// Nothing until the open one is here.
+    pub fn case_notes(&self) -> Option<Vec<NoteView>> {
+        let c = self.c();
+        let note = |n: &engine::client::CaseNote| NoteView { ts: n.ts, desk: n.desk, text: n.text.clone(), info: n.info.clone(), pictures: n.picture.is_some() as u8 };
+        c.tickets.case.as_ref().filter(|c| c.loaded).map(|c| c.notes.iter().map(note).collect())
+    }
+
+    /// The picture of a note of the open one, by its place.
+    pub fn case_picture(&self, at: u32) -> Option<Vec<u8>> {
+        self.c().tickets.case.as_ref()?.notes.get(at as usize)?.picture.clone()
+    }
+
+    pub fn answer_case(&self, text: String) -> R<()> {
+        Ok(self.c().answer_case(&text)?)
+    }
+
+    pub fn close_case(&self, id: String, closed: bool) {
+        self.c().close_case(&id, closed)
+    }
+
+    pub fn delete_case(&self, id: String) {
+        self.c().delete_case(&id)
+    }
+
+    /// For notifications: (an answer to me, new reports at the desk) since the last call.
+    pub fn take_report_news(&self) -> Vec<u32> {
+        let news = self.c().take_news();
+        let answers = news.iter().filter(|n| matches!(n, engine::client::News::Answer(_))).count();
+        vec![answers as u32, (news.len() - answers) as u32]
     }
 
     pub fn server(&self) -> String {

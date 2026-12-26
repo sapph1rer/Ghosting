@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Emergency
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Language
@@ -216,7 +217,9 @@ fun SettingsScreen(s: AppState) {
         }
         Section {
             UpdateRow(s)
-            SettingRow(Icons.Filled.BugReport, tr("Report a problem"), tile = Tile.orange) { s.screen = Screen.Report }
+            val (answers, cases) = remember(s.tick) { (s.ghost?.reports()?.count { it.fresh } ?: 0) to s.ghost?.takeIf { it.isDesk() }?.cases()?.count { it.fresh } }
+            SettingRow(Icons.Filled.BugReport, tr("Report a problem"), if (answers > 0) tr("New answer") else null, Tile.orange) { s.screen = Screen.Report() }
+            if (cases != null) SettingRow(Icons.Filled.Inbox, tr("Support inbox"), cases.takeIf { it > 0 }?.toString(), Tile.teal) { s.screen = Screen.Desk() }
         }
         Section {
             SettingRow(Icons.AutoMirrored.Filled.Logout, tr("Sign out"), tile = Tile.red, color = MaterialTheme.colorScheme.error) { leaving = true }
@@ -592,29 +595,6 @@ private fun ThemeCard(mode: ThemeMode, on: Boolean, modifier: Modifier, onClick:
         val mid = when (mode) { ThemeMode.LIGHT -> size.width; ThemeMode.DARK -> 0f; ThemeMode.SYSTEM -> size.width / 2 }
         half(0f, mid, day.back, day.theirs, day.mine)
         half(mid, size.width, night.back, night.theirs, night.mine)
-    }
-}
-
-/** Where reports of problems go. */
-private const val SUPPORT = "orion_you34@proton.me"
-
-@Composable
-fun ReportScreen(s: AppState) {
-    val g = s.ghost ?: return
-    val ctx = LocalContext.current
-    var text by remember { mutableStateOf(g.report("Ghosting ${BuildConfig.VERSION_NAME}, Android ${Build.VERSION.RELEASE}, ${Build.MODEL}")) }
-    Page(tr("Report a problem"), s) {
-        Section(note = tr("Only what you see here is sent, and only when you send it.")) {
-            Box(Modifier.padding(16.dp)) {
-                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text(tr("What went wrong?")) }, minLines = 10, shape = RoundedCornerShape(14.dp))
-            }
-        }
-        BigButton(tr("Write an email")) {
-            val mail = Intent(Intent.ACTION_SENDTO, "mailto:$SUPPORT?subject=Ghosting&body=${Uri.encode(text)}".toUri())
-            runCatching { ctx.startActivity(mail) }.onFailure { s.toast = tr("No mail app found. Copy it instead.") }
-        }
-        TextButton({ SecureClipboard.copy(ctx, "$SUPPORT\n\n$text", 60); s.toast = tr("Copied") }, Modifier.fillMaxWidth()) { Text(tr("Copy")) }
-        Text(SUPPORT, Modifier.fillMaxWidth(), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

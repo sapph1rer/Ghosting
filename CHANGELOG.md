@@ -2,6 +2,13 @@
 
 What changed in every public version. The newest is first.
 
+## 0.8.0 · in the works
+
+New
+
+- Report a problem without leaving the app: write, add pictures and send, all on one page. The answer comes back to the same place. Everything is encrypted on your device, and your ID isn't in it.
+- The website has a form for it too. No account is needed; you get a secret page where the answer appears.
+
 ## 0.7.1 · 26 December 2026
 
 Fixed

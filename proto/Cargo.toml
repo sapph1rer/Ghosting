@@ -8,3 +8,5 @@ sha2 = "0.10"
 serde = { workspace = true }
 serde_json = { workspace = true }
 vodozemac = { workspace = true }
+hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "mlkem", "chacha", "hkdfsha2", "x25519"] }
+getrandom = { workspace = true }

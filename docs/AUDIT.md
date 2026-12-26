@@ -4,7 +4,7 @@ Written for someone who has never seen the code. Every claim names the file it i
 Nobody outside the project has reviewed Ghosting yet. This document is a starting point, not evidence.
 The shorter version for everybody is the [whitepaper](whitepaper.en.md).
 
-- Version described: 0.7.1
+- Version described: 0.8.0
 - Languages: Rust (engine, relay, desktop), Kotlin (Android screens)
 - Rule of the project: standard protocols and well-known libraries only; no cipher or handshake of our own
 
@@ -14,11 +14,12 @@ The shorter version for everybody is the [whitepaper](whitepaper.en.md).
 |---|---|---|---|
 | 1 | `engine/src/pq.rs` | 400 | How libsignal's identity key is bound to our device id; storage for its keys |
 | 2 | `engine/src/chat.rs`: `on_payload`, `accept`, `accept_list`, `on_group_key`, `apply_group` | 600 | Everything an attacker can send ends up here |
-| 3 | `engine/src/envelope.rs` | 110 | The outer, sender-hiding layer |
+| 3 | `proto/src/envelope.rs` | 110 | The outer, sender-hiding layer |
 | 4 | `engine/src/store.rs` | 300 | Password, recovery phrase, emergency password, file format |
 | 5 | `engine/src/chat/call.rs`, `desktop/src/rtc.rs`, `android/.../Call.kt` | 1200 | Calls: signalling, keys, WebRTC settings |
 | 6 | `relay/src/` | 1400 | What the server stores; anonymous endpoints; rate limits |
-| 7 | `engine/src/clean.rs`, `engine/src/update.rs`, `engine/src/tor.rs` | 1070 | Parsers of untrusted files; signed updates; built-in Tor |
+| 7 | `proto/src/desk.rs`, `relay/src/ticket.rs`, `engine/src/client/desk.rs` | 800 | Reports of problems: a key per report, sealed to a key built into the app, answers signed; the only pages our server makes itself |
+| 8 | `engine/src/clean.rs`, `engine/src/update.rs`, `engine/src/tor.rs` | 1070 | Parsers of untrusted files; signed updates; built-in Tor |
 
 ## 2. What is protected, and from whom
 
@@ -47,6 +48,8 @@ other end, global traffic correlation, and floods larger than the server's line.
 | File key | AES-256-GCM | Inside the message | One per file |
 | Call key | 32 random bytes | Inside the call's offer | Encrypts every frame of sound and picture |
 | Data key | AES-256-GCM | In memory while unlocked | The local profile; wrapped by password, phrase, Windows Hello / DPAPI, Android Keystore |
+| Report key | X-Wing | Reporter's device, or the address of a page on the website | One per report; its hash is the report's name at the relay |
+| Desk keys | X-Wing + Ed25519 + 32 random bytes | The operator's Ghosting account, on all its devices and in its backup | Open reports, sign answers, and get the list from the relay, which knows only the hash of the third |
 | Update key | Ed25519, password-encrypted | Developer's computer only | Signs `update.json` |
 
 ## 4. A message, step by step
@@ -137,7 +140,9 @@ systemd unit gives the program no home, no capabilities, no core dumps and no sw
 11. The Windows installer is not code-signed. Updates are: Ed25519 over version, size and SHA-256 (`engine/src/update.rs`).
     The checksums of each release are signed with the same key in OpenSSH's format (`engine/examples/sign.rs`, `releases/`); the two kinds of
     message begin differently, so one can't pass for the other. Builds are not reproducible yet.
-12. **Identity is checked by people** (`safety_number`, `same_identity` in `engine/src/chat.rs`): 60 digits from SHA-512 over both account keys.
+12. **Reports written on the website reach the server as text** and are sealed there. Their page's address holds the key, so the server
+    sees it again whenever the page is opened. Reports from the app are sealed on the device.
+13. **Identity is checked by people** (`safety_number`, `same_identity` in `engine/src/chat.rs`): 60 digits from SHA-512 over both account keys.
     Until they do, whoever swapped an ID on its way to the user stays unnoticed.
 
 ## 9. Dependencies

@@ -290,12 +290,6 @@ pub fn system() -> String {
     }
 }
 
-/// A new e-mail in the mail program. False: there is none.
-pub fn mail(to: &str, subject: &str, body: &str) -> bool {
-    let escape = |s: &str| s.bytes().fold(String::new(), |o, b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { o + &(b as char).to_string() } else { format!("{o}%{b:02X}") });
-    open(format!("mailto:{to}?subject={}&body={}", escape(subject), escape(&body.replace('\n', "\r\n"))))
-}
-
 /// Hands an address to the program for it. False: there is none. Windows would also start a file or a program from here, so
 /// it has to be one that `engine::links` made or that we wrote ourselves.
 pub fn open(url: String) -> bool {

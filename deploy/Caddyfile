@@ -18,9 +18,30 @@
 	}
 }
 
+(safe) {
+	header {
+		Content-Security-Policy "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		Cross-Origin-Opener-Policy same-origin
+		Cross-Origin-Resource-Policy same-site
+		-Server
+	}
+}
+
 ghostrelay.link {
 	@relay path /ws /wake /v2/*
 	handle @relay {
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	# Reports written on the website, and the page with their answers.
+	@ticket path /ticket /ticket/*
+	handle @ticket {
+		import safe
 		reverse_proxy 127.0.0.1:8080
 	}
 
@@ -28,17 +49,7 @@ ghostrelay.link {
 	handle {
 		root * /var/www/ghosting
 		encode gzip
-		header {
-			Content-Security-Policy "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-			Strict-Transport-Security "max-age=31536000"
-			X-Content-Type-Options nosniff
-			X-Frame-Options DENY
-			Referrer-Policy no-referrer
-			Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
-			Cross-Origin-Opener-Policy same-origin
-			Cross-Origin-Resource-Policy same-site
-			-Server
-		}
+		import safe
 		header /img/* Cache-Control "public, max-age=86400"
 		header /fonts/* Cache-Control "public, max-age=2592000"
 		header /style.css Cache-Control "public, max-age=2592000"

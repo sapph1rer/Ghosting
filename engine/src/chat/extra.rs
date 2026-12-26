@@ -62,6 +62,8 @@ struct Backup {
     invites: HashMap<String, Invite>,
     #[serde(default)]
     folders: Vec<Folder>,
+    #[serde(default)]
+    desk: Option<proto::desk::DeskKey>,
     server: String,
     proxy: Option<String>,
 }
@@ -1119,6 +1121,7 @@ impl Core {
             default_ttl: self.v2.default_ttl,
             invites: self.v2.invites.clone(),
             folders: self.v2.folders.clone(),
+            desk: self.v2.desk.clone(),
             server: self.server.clone(),
             proxy: self.v2.proxy.clone(),
         };
@@ -1135,7 +1138,7 @@ impl Core {
         d.account_key = Some(b.account_key);
         d.me = Some(me);
         d.chats = b.chats;
-        d.saved = Saved { restore: Some(b.restore), names: b.names, profile: b.profile, profiles: b.profiles, gone: b.gone, blocked: b.blocked, hide_profile: b.hide_profile, default_ttl: b.default_ttl, invites: b.invites, folders: b.folders, proxy: b.proxy, backup_key: Some(b64(key)), ..Default::default() };
+        d.saved = Saved { restore: Some(b.restore), names: b.names, profile: b.profile, profiles: b.profiles, gone: b.gone, blocked: b.blocked, hide_profile: b.hide_profile, default_ttl: b.default_ttl, invites: b.invites, folders: b.folders, desk: b.desk, proxy: b.proxy, backup_key: Some(b64(key)), ..Default::default() };
         let mut c = Self::from_disk(d);
         c.v2.names.insert(c.device.clone(), c.device_name.clone());
         c.dirty = true;

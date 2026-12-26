@@ -1,10 +1,11 @@
 [package]
 name = "ghosting"
-version = "0.7.1"
+version = "0.8.0"
 edition = "2021"
 
 [dependencies]
 engine = { workspace = true }
+proto = { workspace = true }
 vodozemac = { workspace = true }
 eframe = "0.38"
 rfd = "0.15"

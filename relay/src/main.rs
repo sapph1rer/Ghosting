@@ -1,6 +1,7 @@
 //! Ghosting relay: a mailbox for sealed envelopes. It knows which device picks up mail, never who sent it.
 //! No logs, no IP addresses on disk; everything is deleted once fetched, or after two weeks.
 mod store;
+mod ticket;
 
 use axum::{
     Extension,
@@ -56,6 +57,7 @@ struct Limit {
     at: Instant,
     busy: usize,
     open: usize,
+    notes: f32,
 }
 
 /// Counts as one thing its address does at the same time, until it is dropped.
@@ -120,7 +122,7 @@ impl Relay {
         if m.len() > 10_000 {
             forget(&mut m);
         }
-        let l = m.entry(whole(ip)).or_insert_with(|| Limit { left: BURST, room: STORE_BURST, at: Instant::now(), busy: 0, open: 0 });
+        let l = m.entry(whole(ip)).or_insert_with(|| Limit { left: BURST, room: STORE_BURST, at: Instant::now(), busy: 0, open: 0, notes: ticket::NOTES });
         l.refill();
         f(l)
     }
@@ -142,6 +144,15 @@ impl Relay {
 
     fn stored(&self, ip: IpAddr, bytes: usize) {
         self.limited(ip, |l| l.room -= bytes as f32);
+    }
+
+    /// The same for notes in tickets, which somebody has to read.
+    fn may_note(&self, ip: IpAddr) -> bool {
+        self.limited(ip, |l| {
+            let ok = l.notes >= 1.0;
+            l.notes -= ok as u8 as f32;
+            ok
+        })
     }
 
     /// None: this address is doing too much at the same time. `open`: a connection that stays.
@@ -214,6 +225,7 @@ impl Limit {
         let past = self.at.elapsed().as_secs_f32();
         self.left = (self.left + past * REFILL).min(BURST);
         self.room = (self.room + past * STORE_REFILL).min(STORE_BURST);
+        self.notes = (self.notes + past / ticket::NOTE_EVERY).min(ticket::NOTES);
         self.at = Instant::now();
     }
 }
@@ -237,6 +249,7 @@ fn app(relay: Shared) -> Router {
         .route("/v2/blob/reads", post(blob_reads))
         .route("/v2/blob/done", post(blob_done))
         .route("/v2/blob/get", post(blob_get))
+        .merge(ticket::routes())
         .layer(DefaultBodyLimit::max(MAX_ENVELOPE + 1024))
         .route("/v2/blob/put", post(blob_put)) // counts for itself
         .layer(middleware::from_fn_with_state(relay.clone(), limit))
@@ -274,7 +287,7 @@ async fn main() {
 fn forget(limits: &mut HashMap<IpAddr, Limit>) {
     limits.retain(|_, l| {
         l.refill();
-        l.left < BURST || l.room < STORE_BURST || l.busy + l.open > 0
+        l.left < BURST || l.room < STORE_BURST || l.notes < ticket::NOTES || l.busy + l.open > 0
     });
 }
 
@@ -725,6 +738,78 @@ mod tests {
         b.pump();
         assert_eq!(std::fs::read_dir(dir.join("b.files")).unwrap().count(), 0, "file went with its chat");
         drop((a, b));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// From the app and from the website to the desk and back, with a relay that can read none of the app's.
+    #[test]
+    fn a_report_is_answered_in_the_app_and_on_the_website() {
+        use engine::client::News;
+        let (url, relay, dir) = start(vec![]);
+        let (mut a, mut d) = (create(&dir, "a.db", &url, false), create(&dir, "desk.db", &url, false));
+        // Written offline: it waits.
+        let id = a.send_report(None, "bug", "  no sound in calls\n", "Ghosting 0.8", &[vec![7; 300_000]]).unwrap();
+        assert!(a.core.v2.tickets[0].waiting() && a.send_report(None, "bug", " ", "", &[]).is_err());
+        until("sent", &mut [&mut a], |c| !c[0].core.v2.tickets[0].waiting());
+        assert_eq!((rows(&relay, "tickets"), rows(&relay, "notes")), (1, 2));
+
+        // What nobody can open doesn't stay in the way of the rest.
+        relay.store.lock().unwrap().report(&proto::desk::Add { ticket: "c".repeat(64), id: "x".into(), sealed: "junk".into() }, None).unwrap();
+        assert_eq!(rows(&relay, "tickets"), 2);
+
+        d.found_desk().unwrap();
+        until("junk goes", &mut [&mut d], |_| rows(&relay, "tickets") == 1);
+        until("in the list", &mut [&mut d], |c| c[0].tickets.cases.len() == 1);
+        assert!(d.take_news() == [News::Ticket("no sound in calls".into())] && d.tickets.cases[0].kind == "bug" && !d.tickets.cases[0].web);
+        d.open_case(Some(&id));
+        until("opened", &mut [&mut d], |c| c[0].tickets.case.as_ref().unwrap().loaded);
+        let n = &d.tickets.case.as_ref().unwrap().notes;
+        assert!(n.len() == 2 && n[0].info == "Ghosting 0.8" && n[1].picture.as_ref().unwrap().len() == 300_000);
+        d.answer_case("Fixed in <0.8>").unwrap();
+        until("answered", &mut [&mut d], |c| c[0].tickets.case.as_ref().unwrap().notes.iter().any(|n| n.desk));
+        a.tickets = Default::default(); // as if five minutes had gone by
+        until("the answer", &mut [&mut a], |c| c[0].core.v2.tickets[0].unread);
+        assert!(a.core.v2.tickets[0].lines[1].text == "Fixed in <0.8>" && a.take_news() == [News::Answer(id.clone())]);
+        d.close_case(&id, true);
+        until("closed", &mut [&mut d], |c| c[0].tickets.cases[0].closed);
+
+        // The website: a form, a page of one's own, and nothing for programs or other sites.
+        let base = url.replace("ws://", "http://").replace("/ws", "");
+        let http: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).build().into();
+        let form = |to: &str, body: &str, site: &str| {
+            let r = http.post(format!("{base}{to}")).header("content-type", "application/x-www-form-urlencoded").header("sec-fetch-site", site).send(body).unwrap();
+            (r.status().as_u16(), r.headers().get("location").map(|l| l.to_str().unwrap().to_string()).unwrap_or_default())
+        };
+        for (body, site) in [("text=x&website=spam", "same-origin"), ("text=x", "cross-site"), ("text=+", "same-origin")] {
+            assert_eq!(form("/ticket", body, site).0, 400, "{body}");
+        }
+        let (code, page) = form("/ticket", "lang=th&kind=idea&text=%3Cscript%3Ealert(1)%3C%2Fscript%3E%0D%0A%7Bmain%7D", "same-origin");
+        assert!(code == 303 && page.starts_with("/ticket/") && page.ends_with("?th"));
+        let look = || http.get(format!("{base}{page}")).call().unwrap().body_mut().read_to_string().unwrap();
+        let html = look();
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;<br>{main}") && !html.contains("<script") && html.contains("lang=\"th\""));
+        d.tickets = Default::default();
+        until("from the website", &mut [&mut d], |c| c[0].tickets.cases.iter().any(|t| t.web && t.kind == "idea"));
+        let web = d.tickets.cases.iter().find(|t| t.web).unwrap().id.clone();
+        d.open_case(Some(&web));
+        until("opened too", &mut [&mut d], |c| c[0].tickets.case.as_ref().unwrap().loaded);
+        d.answer_case("Good idea").unwrap();
+        until("shown on the page", &mut [&mut d], |_| look().contains("Good idea"));
+        assert_eq!(form(&page, "lang=th&text=thanks", "same-origin").0, 303);
+        assert!(look().contains("thanks"));
+        let nobody = format!("/ticket/{}", "a".repeat(64));
+        assert!(form(&nobody, "text=x", "same-origin").0 == 404 && form("/ticket/..%2F..%2Fetc", "text=x", "same-origin").0 == 404);
+        assert_eq!(rows(&relay, "tickets"), 2);
+
+        // Without the desk's key there is no list.
+        let ask = |door: &str| post(&http, &format!("{base}/v2/desk"), "", format!("{{\"door\":\"{door}\",\"what\":\"List\"}}").as_bytes());
+        assert_eq!(ask("x"), 403);
+        d.delete_case(&web);
+        until("deleted", &mut [&mut d], |_| rows(&relay, "tickets") == 1 && rows(&relay, "notes") == 3);
+
+        // Somebody who never stops is asked to.
+        assert!((0..40).any(|_| form("/ticket", "text=x", "same-origin").0 == 429));
+        drop((a, d));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1246,7 +1331,7 @@ mod tests {
         .chain([vec![0xFF; 100], "[".repeat(50_000).into_bytes()])
         .collect();
         let refill = || relay.limits.lock().unwrap().clear();
-        for path in ["keys", "devices", "send", "blob/reads", "blob/done", "blob/get", "blob/put", "nothing"] {
+        for path in ["keys", "devices", "send", "blob/reads", "blob/done", "blob/get", "blob/put", "ticket/add", "ticket/get", "desk", "nothing"] {
             for body in &bodies {
                 for blob in ["", "../../etc/passwd", &"a".repeat(64)] {
                     let ask = || post(&http, &format!("{base}{path}"), blob, body);

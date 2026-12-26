@@ -29,10 +29,9 @@ pub enum Page {
     Network,
     Shortcuts,
     Report,
+    /// Only for whoever has the support desk's key.
+    Desk,
 }
-
-/// Where reports of problems go.
-const SUPPORT: &str = "orion_you34@proton.me";
 
 #[derive(Default)]
 pub struct SettingsForm {
@@ -40,7 +39,7 @@ pub struct SettingsForm {
     pub proxy: String,
     pub name: String,
     pub link_code: String,
-    pub report: String,
+    pub tickets: crate::tickets::TicketForm,
     pub err: String,
     /// Whether Windows starts the app, once asked.
     pub starts: Option<bool>,
@@ -127,6 +126,7 @@ impl Unlocked {
             Page::Network => tr("Connection"),
             Page::Shortcuts => tr("Keyboard shortcuts"),
             Page::Report => tr("Report a problem"),
+            Page::Desk => tr("Support inbox"),
         }
     }
 
@@ -157,6 +157,7 @@ impl Unlocked {
                 ui.add_space(12.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 let devices = self.c.core.devices().len().to_string();
+                let (waiting, answers) = (self.desk_waiting(), self.c.core.v2.tickets.iter().filter(|r| r.unread).count());
                 use egui::ThemePreference as T;
                 let look = tr(match prefs.theme {
                     T::System => "System",
@@ -173,15 +174,17 @@ impl Unlocked {
                     (Page::Appearance, icon::PALETTE, tile::VIOLET, look),
                     (Page::Network, icon::HARD_DRIVES, tile::GREY, if self.c.online { tr("Connected") } else { tr("Connecting…") }),
                     (Page::Shortcuts, icon::KEYBOARD, tile::BLUE, ""),
-                    (Page::Report, icon::BUG, tile::ORANGE, ""),
+                    (Page::Report, icon::BUG, tile::ORANGE, if answers > 0 { tr("New answer") } else { "" }),
+                    (Page::Desk, icon::TRAY, tile::TEAL, waiting.as_str()),
                 ] {
-                    if page == Page::General && !crate::tray::HERE {
+                    if page == Page::General && !crate::tray::HERE || page == Page::Desk && !self.desk_row() {
                         continue;
                     }
                     if theme::nav_row(ui, (glyph, color), self.page_title(page), value, self.form.page == page, false).clicked() {
                         self.form.page = page;
                         self.form.err.clear();
-                        self.form.report.clear();
+                        self.form.tickets = Default::default();
+                        self.c.open_case(None);
                     }
                 }
                 self.update.row(ui, self.c.core.v2.proxy.clone());
@@ -254,6 +257,7 @@ impl Unlocked {
             }
             Page::Network => self.network_page(ui),
             Page::Report => self.report_page(ui),
+            Page::Desk => self.desk_page(ui),
             Page::Shortcuts => theme::section(ui, None, None, |ui| {
                 for (keys, what) in [
                     ("Ctrl + N", tr("New chat")),
@@ -551,31 +555,6 @@ impl Unlocked {
                 });
             });
         }
-    }
-
-    fn report_page(&mut self, ui: &mut egui::Ui) {
-        if self.form.report.is_empty() {
-            self.form.report = self.c.report(&format!("Ghosting {}, {}", env!("CARGO_PKG_VERSION"), crate::platform::system()));
-        }
-        theme::section(ui, None, Some(tr("Only what you see here is sent, and only when you send it.")), |ui| {
-            theme::inset(ui, |ui| {
-                let hint = tr("What went wrong?");
-                ui.add(egui::TextEdit::multiline(&mut self.form.report).hint_text(hint).desired_rows(12).desired_width(f32::INFINITY).margin(Margin::symmetric(14, 10)))
-            });
-        });
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            let half = (ui.available_width() - 90.0).max(120.0);
-            if theme::primary_button(ui, tr("Write an email"), half).clicked() && !crate::platform::mail(SUPPORT, "Ghosting", &self.form.report) {
-                self.toast(tr("No mail app found. Copy it instead.").into());
-            }
-            if theme::pill_button(ui, tr("Copy"), false).clicked() {
-                crate::platform::copy(&format!("{SUPPORT}\n\n{}", self.form.report));
-                self.toast(tr("Copied").into());
-            }
-        });
-        ui.add_space(8.0);
-        ui.label(RichText::new(SUPPORT).small().color(theme::of(ui).muted));
     }
 
     fn network_page(&mut self, ui: &mut egui::Ui) {
