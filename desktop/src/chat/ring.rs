@@ -4,10 +4,16 @@ use crate::rtc::{Rtc, Studio, ALONE};
 use crate::sound::Tone;
 use engine::chat::{Call, Step};
 
+/// Without a connection for so long a new one is made. It may come back by itself, but by then a new one is as fast.
+const DOWN: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub(super) struct Ring {
     id: String,
-    /// The connection before the microphone, so it ends first.
-    rtc: Option<(Rtc, Studio)>,
+    /// The connection before the microphone, so it ends first. None: it broke, and the next one isn't there yet.
+    rtc: Option<Rtc>,
+    studio: Option<Studio>,
+    /// Which connection of the call that is, or the next one.
+    round: u32,
     camera: Option<Camera>,
     /// What the other side was last told about my camera.
     told: bool,
@@ -25,12 +31,12 @@ pub(super) struct Ring {
 
 impl Ring {
     fn new(c: &Call) -> Self {
-        Ring { id: c.id.clone(), rtc: None, camera: None, told: c.out && c.video, muted: false, small: false, tone: None, their_film: None, my_film: None, haze: None, used: 0.0 }
+        Ring { id: c.id.clone(), rtc: None, studio: None, round: c.round, camera: None, told: c.out && c.video, muted: false, small: false, tone: None, their_film: None, my_film: None, haze: None, used: 0.0 }
     }
 
     fn mute(&mut self, on: bool) {
         self.muted = on;
-        if let Some((_, studio)) = &self.rtc {
+        if let Some(studio) = &self.studio {
             studio.mute(on);
         }
     }
@@ -45,6 +51,7 @@ pub(super) fn paint(tex: &mut Option<egui::TextureHandle>, ctx: &egui::Context, 
 
 fn state_text(c: &Call) -> String {
     match c.step {
+        _ if c.lost.is_some() => tr("Reconnecting…").into(),
         Step::Ringing if c.video => tr("Incoming video call").into(),
         Step::Ringing => tr("Incoming call").into(),
         Step::Calling(false) => tr("Calling…").into(),
@@ -216,13 +223,21 @@ impl Unlocked {
         }
         let setup = self.c.call_setup();
         let ring = self.ring.as_mut()?;
+        if std::mem::replace(&mut ring.round, c.round) != c.round {
+            ring.rtc = None;
+        }
         if let Some(s) = setup {
             let server = libwebrtc::peer_connection_factory::IceServer { urls: s.turn.urls, username: s.turn.user, password: s.turn.pass };
-            match Studio::open(ctx.clone()).and_then(|m| Ok((Rtc::new(&m, Some(server), &s.key, s.offer, ALONE)?, m))) {
-                Ok(r) => {
-                    r.1.mute(ring.muted);
-                    ring.rtc = Some(r);
+            let open = || -> Result<(), String> {
+                if ring.studio.is_none() {
+                    ring.studio = Some(Studio::open(ctx.clone())?);
+                    ring.mute(ring.muted);
                 }
+                ring.rtc = Some(Rtc::new(ring.studio.as_ref().expect("just opened"), Some(server), &s.key, s.offer, ALONE)?);
+                Ok(())
+            };
+            match open() {
+                Ok(()) => {}
                 Err(e) => {
                     self.c.core.call_failed();
                     self.toast(engine_text(&e));
@@ -239,10 +254,10 @@ impl Unlocked {
         if ring.tone.as_ref().map(|t| t.incoming) != want {
             ring.tone = want.and_then(Tone::start);
         }
-        if let Some((rtc, _)) = &ring.rtc {
-            let (sdp, up, failed, frame) = {
+        if let Some(rtc) = &ring.rtc {
+            let (sdp, up, failed, frame, down) = {
                 let mut s = rtc.state.lock().unwrap();
-                (s.sdp.take(), s.up, s.failed, s.frame.take())
+                (s.sdp.take(), s.up, s.failed, s.frame.take(), s.down)
             };
             if let Some(sdp) = sdp {
                 self.c.core.call_sdp(sdp);
@@ -258,8 +273,12 @@ impl Unlocked {
                 paint(&mut ring.their_film, ctx, "their_film", f);
             }
             if failed {
-                self.c.core.call_failed();
+                ring.rtc = None;
+                self.c.call_failed();
                 return None;
+            }
+            if down.is_some_and(|t| t.elapsed() > DOWN) && self.c.call_lost() {
+                ring.rtc = None;
             }
         }
         if !c.their_camera {
@@ -274,7 +293,7 @@ impl Unlocked {
                 if f.width() > 1280 {
                     f = image::imageops::thumbnail(&f, 1280, 1280 * f.height() / f.width());
                 }
-                if let Some((_, studio)) = &ring.rtc {
+                if let Some(studio) = &ring.studio {
                     studio.show(f.width(), f.height(), f.as_raw());
                 }
                 paint(&mut ring.my_film, ctx, "my_film", egui::ColorImage::from_rgb([f.width() as usize, f.height() as usize], f.as_raw()));
@@ -309,8 +328,8 @@ impl Unlocked {
         let (id, state, live, film, muted, loud) = match (&core.room, &core.call, &self.table, &self.ring) {
             (Some(r), _, Some(t), _) if t.small && !r.ringing => (r.chat.clone(), super::room::state_text(r), r.live.is_some(), t.a_film(), t.muted, t.loud()),
             (None, Some(c), _, Some(r)) if r.small && c.step != Step::Ringing => {
-                let loud = r.rtc.as_ref().map_or(0.0, |(rtc, _)| rtc.loud());
-                (c.peer.clone(), state_text(c), matches!(c.step, Step::Live(_)), r.their_film.clone(), r.muted, loud)
+                let loud = r.rtc.as_ref().map_or(0.0, |rtc| rtc.loud());
+                (c.peer.clone(), state_text(c), matches!(c.step, Step::Live(_)) && c.lost.is_none(), r.their_film.clone(), r.muted, loud)
             }
             _ => return,
         };
@@ -388,7 +407,7 @@ impl Unlocked {
                 let film = ring.their_film.as_ref().zip(ring.haze.as_ref());
                 let ringing = c.step == Step::Ringing;
                 // Over a picture the buttons go away until the mouse or a key is used.
-                let idle = film.is_some() && ui.input(|i| i.pointer.time_since_last_movement() > 3.0 && i.time - ring.used > 3.0);
+                let idle = film.is_some() && c.lost.is_none() && ui.input(|i| i.pointer.time_since_last_movement() > 3.0 && i.time - ring.used > 3.0);
                 if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { .. } | egui::Event::PointerButton { .. }))) {
                     ring.used = ui.input(|i| i.time);
                 }
@@ -399,7 +418,7 @@ impl Unlocked {
                     let size = t.resolution_vec2();
                     egui::Image::new(t).paint_at(ui, Rect::from_center_size(rect.center(), size * (rect.width() / size.x).min(rect.height() / size.y)));
                 } else {
-                    let wait = matches!(c.step, Step::Ringing | Step::Calling(_) | Step::Connecting);
+                    let wait = c.lost.is_some() || !matches!(c.step, Step::Live(_));
                     big_face(ui, &mut self.pictures, &self.c.core, &c.peer, rect, (&name, &state), wait);
                 }
                 if let Some(t) = &ring.my_film {

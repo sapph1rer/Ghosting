@@ -12,7 +12,7 @@ use libwebrtc::video_frame::{I420Buffer, VideoFormatType, VideoRotation};
 use libwebrtc::video_source::{native::NativeVideoSource, VideoResolution};
 use libwebrtc::video_stream::native::NativeVideoStream;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio_stream::StreamExt;
 
 /// Enough for a clear picture at 720p; our server carries it twice.
@@ -26,6 +26,8 @@ pub struct Shared {
     pub sdp: Option<String>,
     pub up: bool,
     pub failed: bool,
+    /// Since when nothing comes through, though it may come back by itself.
+    pub down: Option<Instant>,
     /// Newest picture of the other side.
     pub frame: Option<ColorImage>,
     /// How loud the other side is, 0 to 1, and whether that is being asked for.
@@ -109,6 +111,11 @@ impl Studio {
         if platform && !factory.acquire_platform_adm() {
             return Err("Couldn't use the microphone or the speaker".into());
         }
+        if platform {
+            // Both are off until asked for: the call would be silent, without any error.
+            factory.set_adm_recording_enabled(true);
+            factory.set_adm_playout_enabled(true);
+        }
         let mic = match mic {
             Mic::Device => factory.create_device_audio_track("mic"),
             #[cfg(any(test, debug_assertions))]
@@ -173,6 +180,7 @@ impl Rtc {
         config.continual_gathering_policy = ContinualGatheringPolicy::GatherOnce;
         // None: only in a test, both sides on this computer.
         config.ice_transport_type = if server.is_some() { IceTransportsType::Relay } else { IceTransportsType::All };
+        let relayed = server.is_some();
         config.ice_servers = server.into_iter().collect();
         let wrong = |e: RtcError| e.message;
         let pc = factory.create_peer_connection(config).map_err(wrong)?;
@@ -211,6 +219,7 @@ impl Rtc {
             s.up = now == PeerConnectionState::Connected;
             // "Disconnected" often comes back by itself; "failed" never.
             s.failed |= now == PeerConnectionState::Failed;
+            s.down = if now == PeerConnectionState::Disconnected { s.down.or(Some(Instant::now())) } else { None };
             drop(s);
             c.request_repaint();
         })));
@@ -240,7 +249,7 @@ impl Rtc {
             }
         })));
 
-        let (p, s, c, relayed) = (pc.clone(), state.clone(), ctx.clone(), platform);
+        let (p, s, c) = (pc.clone(), state.clone(), ctx.clone());
         run.spawn(async move {
             let agree = async {
                 let mine = match offer {
@@ -435,6 +444,67 @@ mod tests {
         assert!(orange(&seen) && loud > 3000, "back: {seen:?} {loud}");
         let (_c, _s, seen, loud) = call([&[7; 32], &[8; 32]], None, false);
         assert!(!orange(&seen) && loud < 500, "{seen:?} {loud}");
+    }
+
+    /// WebRTC leaves both off by default, and then nobody hears anything. Opens neither of them yet.
+    #[test]
+    fn the_real_microphone_and_speaker_are_switched_on() {
+        let Ok(s) = Studio::new(Context::default(), Mic::Device) else { return eprintln!("no sound devices here") };
+        assert!(s.factory.adm_recording_enabled() && s.factory.adm_playout_enabled());
+    }
+
+    /// Real devices, by a part of their names. GHOSTING_CABLE: a virtual cable, whose playing end is heard at its recording
+    /// end; GHOSTING_SPEAKER: where a call may play. Nobody is recorded that way, and nothing is heard with virtual ones.
+    #[test]
+    #[ignore = "needs virtual sound devices"]
+    fn sound_goes_through_real_devices() {
+        use rodio::cpal::{self, traits::{DeviceTrait, HostTrait, StreamTrait}};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let (cable, speaker) = (std::env::var("GHOSTING_CABLE").unwrap(), std::env::var("GHOSTING_SPEAKER").unwrap());
+        let host = cpal::default_host();
+        let out = |name: &str| host.output_devices().unwrap().find(|d| d.to_string().contains(name)).expect("device");
+
+        let real = Studio::new(Context::default(), Mic::Device).unwrap();
+        let f = &real.factory;
+        let mic = (0..f.recording_devices() as u16).find(|i| f.recording_device_name(*i).contains(&cable)).expect("cable");
+        let play = (0..f.playout_devices() as u16).find(|i| f.playout_device_name(*i).contains(&speaker)).expect("speaker");
+        assert!(f.set_recording_device(mic) && f.set_playout_device(play));
+        let made = libwebrtc::audio_source::native::NativeAudioSource::new(Default::default(), 48000, 1, 100);
+        let other = Studio::new(Context::default(), Mic::Made(made.clone())).unwrap();
+
+        let a = Rtc::new(&real, None, &[7; 32], None, ALONE).unwrap();
+        let offer = until("offer", || a.state.lock().unwrap().sdp.take());
+        let b = Rtc::new(&other, None, &[7; 32], Some(offer), ALONE).unwrap();
+        a.answered(&until("answer", || b.state.lock().unwrap().sdp.take()));
+        until("connection", || (a.state.lock().unwrap().up && b.state.lock().unwrap().up).then_some(()));
+        other.run.spawn(hum(made));
+
+        // Into the cable: what someone says.
+        let into = out(&cable);
+        let config = into.default_output_config().unwrap();
+        let (ch, rate, mut n) = (config.channels() as usize, config.sample_rate() as f32, 0f32);
+        let say = into.build_output_stream(config.config(), move |d: &mut [f32], _: &_| {
+            for frame in d.chunks_mut(ch) {
+                n += 1.0;
+                // In bursts and unlike what comes out of the speaker, or it is taken for noise or for an echo.
+                let on = (n / rate * 4.0) as u32 % 2 == 0;
+                frame.fill(if on { (n * 700.0 * 6.2832 / rate).sin() * 0.4 } else { 0.0 });
+            }
+        }, |_| {}, None).unwrap();
+        say.play().unwrap();
+        // What the speaker plays.
+        let from = out(&speaker);
+        let config = from.default_output_config().unwrap();
+        let heard = Arc::new(AtomicU32::new(0));
+        let h = heard.clone();
+        let ear = from.build_input_stream(config.config(), move |d: &[f32], _: &_| {
+            let most = d.iter().fold(0f32, |a, b| a.max(b.abs()));
+            h.fetch_max((most * 1000.0) as u32, Ordering::Relaxed);
+        }, |_| {}, None).unwrap();
+        ear.play().unwrap();
+        std::thread::sleep(Duration::from_secs(5));
+        let (said, played) = (b.state.lock().unwrap().loud, heard.load(Ordering::Relaxed));
+        assert!(said > 1000 && played > 20, "microphone {said}, speaker {played}");
     }
 
     /// Three people, each connected to both others; everyone sees and hears the one who sends.

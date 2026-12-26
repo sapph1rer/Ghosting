@@ -185,6 +185,9 @@ impl Unlocked {
                     }
                 }
                 self.update.row(ui, self.c.core.v2.proxy.clone());
+                if theme::nav_row(ui, (icon::SIGN_OUT, tile::RED), tr("Sign out"), "", false, false).clicked() {
+                    self.dialog = Dialog::SignOut { sure: false };
+                }
                 ui.add_space(10.0);
                 ui.vertical_centered(|ui| ui.label(RichText::new(concat!("Ghosting ", env!("CARGO_PKG_VERSION"))).small().color(p.muted)));
             });

@@ -103,6 +103,8 @@ a hostile relay can withhold the post-quantum bundle and so force Olm for a firs
 - Every encoded frame is encrypted with AES-GCM (WebRTC's FrameCryptor) under a random key from the offer. FrameCryptor derives a
   **128-bit** key from it with PBKDF2 and a fixed salt.
 - Opus runs at a constant bit rate, because packet sizes of a variable one can give away spoken words.
+- A call between two that drops is set up anew inside the same call (`Part::Again`/`Back`/`Lost`): only the caller offers, each time with a new
+  random key and new WebRTC connection, over the same encrypted messages. After 60 s without a connection the call ends.
 - Groups, up to four people (`engine/src/chat/room.rs`): everyone has a connection of this kind with each of the others, each with a key of its own
   that only those two get. There is no key for the whole call, so none has to change when somebody leaves. "I'm in the call" goes to the
   group's members; offers only from people in the group, to someone who is in the call. Whoever is taken out of the group is cut off by each of the others.

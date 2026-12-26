@@ -12,8 +12,13 @@ getrandom = "0.3"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "sync", "time"] }
 
 # argon2 / crypto are painfully slow unoptimised; keep debug builds usable
+# and without full debug info, which took tens of GB; line numbers stay in our own code
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 [profile.release]
 strip = true

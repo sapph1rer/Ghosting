@@ -25,6 +25,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.util.Log
@@ -266,7 +267,7 @@ class Studio(private val ctx: Context, private val group: Boolean) {
  * The sound and picture between two people, the same way as desktop/src/rtc.rs: everything goes through our TURN server, so
  * the other side never learns this phone's address, and every frame is encrypted once more with a key from the chat.
  */
-class Rtc(studio: Studio, s: CallSetupView, most: Int, private val onSdp: (String) -> Unit, private val onUp: () -> Unit, private val onFail: () -> Unit) {
+class Rtc(studio: Studio, s: CallSetupView, most: Int, private val onSdp: (String) -> Unit, private val onUp: () -> Unit, private val onDown: () -> Unit = {}, private val onFail: () -> Unit) {
     private val main = Handler(Looper.getMainLooper())
     private val factory = studio.factory
     private val pc: PeerConnection
@@ -275,6 +276,7 @@ class Rtc(studio: Studio, s: CallSetupView, most: Int, private val onSdp: (Strin
         private set
     private var sent = false
     private var closed = false
+    private var down = 0L
 
     init {
         val keys = FrameCryptorFactory.createFrameCryptorKeyProvider(true, "ghosting call".toByteArray(), 0, ByteArray(0), -1, 16, true, FrameCryptorKeyDerivationAlgorithm.PBKDF2)
@@ -290,6 +292,12 @@ class Rtc(studio: Studio, s: CallSetupView, most: Int, private val onSdp: (Strin
             override fun onConnectionChange(state: PeerConnection.PeerConnectionState) = later {
                 if (state == PeerConnection.PeerConnectionState.CONNECTED) onUp()
                 if (state == PeerConnection.PeerConnectionState.FAILED) onFail()
+                // It may come back by itself, but after so long a new connection is as fast.
+                if (state == PeerConnection.PeerConnectionState.DISCONNECTED) {
+                    val since = SystemClock.elapsedRealtime()
+                    down = since
+                    main.postDelayed({ if (!closed && down == since) onDown() }, 5000)
+                } else down = 0
             }
             override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {}
             override fun onTrack(t: RtpTransceiver) {
@@ -461,11 +469,19 @@ class Calls(private val s: AppState, private val app: Context) {
             camera = c.out && c.video
             speaker = c.video
         }
+        // It broke: the next connection takes the place of this one. The microphone and the camera stay.
+        else if (c.round != was.round) letGo()
         now = c
         g.callSetup()?.let { setup ->
             audio.mode = AudioManager.MODE_IN_COMMUNICATION
             route()
-            rtc = runCatching { Rtc(Studio(app, false).also { studio = it }, setup, ALONE, { sdp -> s.act { it.callSdp(sdp) } }, { s.act { it.callLive() } }, { s.act { it.callFailed() } }) }
+            letGo()
+            rtc = runCatching {
+                Rtc(
+                    studio ?: Studio(app, false).also { studio = it }, setup, ALONE, { sdp -> s.act { it.callSdp(sdp) } }, { s.act { it.callLive() } },
+                    onDown = { s.act { if (it.callLost()) letGo() } }, onFail = { letGo(); s.act { it.callFailed() } },
+                )
+            }
                 .onFailure { Log.w(TAG, "start", it); main.post { s.act { it.callFailed() } } }.getOrNull()
             studio?.mute(muted)
             if (camera) studio?.film(true)
@@ -506,7 +522,7 @@ class Calls(private val s: AppState, private val app: Context) {
         val studio = studio ?: return
         while (true) {
             val (link, setup) = g.roomSetup() ?: break
-            runCatching { Rtc(studio, setup, AMONG, { sdp -> s.act { it.roomSdp(link, sdp) } }, { s.act { it.roomLive(link) } }, { s.act { it.roomFailed(link) } }) }
+            runCatching { Rtc(studio, setup, AMONG, { sdp -> s.act { it.roomSdp(link, sdp) } }, { s.act { it.roomLive(link) } }, onFail = { s.act { it.roomFailed(link) } }) }
                 .onSuccess { links[link] = it }.onFailure { Log.w(TAG, "link", it); main.post { s.act { it.roomFailed(link) } } }
         }
         g.roomAnswers().forEach { links[it.link]?.answered(it.sdp) }
@@ -526,12 +542,13 @@ class Calls(private val s: AppState, private val app: Context) {
 
     private val main = Handler(Looper.getMainLooper())
 
+    private fun letGo() { rtc?.close(); rtc = null }
+
     private fun over() {
-        rtc?.close()
+        letGo()
         links.values.forEach { it.close() }
         links.clear()
         studio?.close()
-        rtc = null
         studio = null
         shown = null
         ringing(false)
@@ -677,7 +694,7 @@ fun callPermission(s: AppState, go: (Boolean) -> Unit): (Boolean) -> Unit {
 
 @Composable
 private fun stateText(c: CallView, tick: Int): String = remember(c, tick) {
-    when (c.step) {
+    if (c.lost) tr("Reconnecting…") else when (c.step) {
         CallStep.RINGING -> tr(if (c.video) "Incoming video call" else "Incoming call")
         CallStep.CALLING -> tr("Calling…")
         CallStep.THERE -> tr("Ringing…")
@@ -719,7 +736,7 @@ fun CallLayer(s: AppState, activity: MainActivity) {
     calls.room?.let { return RoomScreen(s, it, locked, take) }
     val c = calls.now ?: return
     val state = stateText(c, s.tick)
-    if (calls.small && c.step != CallStep.RINGING && !locked) return Mini(calls, c.name, state, s.photo(c.peer, c.photo), false, c.step == CallStep.LIVE, calls.rtc?.theirs?.takeIf { c.theirCamera && c.step == CallStep.LIVE })
+    if (calls.small && c.step != CallStep.RINGING && !locked) return Mini(calls, c.name, state, s.photo(c.peer, c.photo), false, c.step == CallStep.LIVE && !c.lost, calls.rtc?.theirs?.takeIf { c.theirCamera && c.step == CallStep.LIVE })
     BackHandler { if (c.step != CallStep.RINGING) calls.shrink() }
     val (rtc, studio) = calls.rtc to calls.studio
     val film = rtc?.theirs?.takeIf { c.theirCamera && c.step == CallStep.LIVE }
@@ -739,7 +756,7 @@ fun CallLayer(s: AppState, activity: MainActivity) {
             Box(Modifier.fillMaxSize().background(NIGHT.copy(alpha = 0.72f)))
         }
         if (film == null) Column(Modifier.align(BiasAlignment(0f, -0.38f)).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Rings(c.step != CallStep.LIVE) { Avatar(c.name, 136.dp, photo = photo) }
+            Rings(c.step != CallStep.LIVE || c.lost) { Avatar(c.name, 136.dp, photo = photo) }
             Text(c.name, color = Color.White, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(state, Modifier.padding(top = 6.dp), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.titleMedium)
         }

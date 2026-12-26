@@ -4,6 +4,16 @@ What changed in every public version. The newest is first.
 
 ## 0.7.1 · 26 December 2026
 
+Fixed
+
+- Calls on the PC had no sound in either direction: the app never switched on the microphone and the speaker (0.6.0 and 0.7.0).
+
+New
+
+- A call between two people that loses its connection makes a new one by itself, for up to a minute, with a new key. Both need this version.
+- Share pictures, links and files from other Android apps into Ghosting.
+- Sign out, in Settings. A linked device leaves your account by itself; on the main device the app first asks whether you have a backup. Everything on that device is erased.
+
 Changed
 
 - A call made small looks new. On the phone it is a small window that you drag where you like, or behind the edge of the screen; it shows the other side's picture in a video call. On the PC it is a card below the chat list, so it covers no message. Both have buttons for the microphone and for hanging up, and rings that move with the other side's voice.

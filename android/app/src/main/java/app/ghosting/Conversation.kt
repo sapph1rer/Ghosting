@@ -1,6 +1,8 @@
 package app.ghosting
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.system.Os
@@ -143,10 +145,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.ghosting_ffi.ChatView
+import uniffi.ghosting_ffi.Ghost
 import uniffi.ghosting_ffi.MsgKind
 import uniffi.ghosting_ffi.MsgView
 import uniffi.ghosting_ffi.PersonView
@@ -229,11 +233,7 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
     fun load(uris: List<Uri>, photo: Boolean) {
         if (uris.isNotEmpty()) s.work { g ->
             uris.map { uri ->
-                runCatching {
-                    // Pictures are cleaned here; everything else goes to Rust without passing through Java.
-                    if (photo && app.contentResolver.getType(uri)?.startsWith("video/") != true) cleanImage(readPicked(app, uri)).let { g.sendFile(id, it.name, it.bytes, 0u) }
-                    else sendPicked(app, g, id, uri)
-                }
+                runCatching { sendUri(app, g, id, uri, photo && app.contentResolver.getType(uri)?.startsWith("video/") != true) }
             }.forEach { it.getOrThrow() }
         }
     }
@@ -644,14 +644,59 @@ private fun BlockedCard(name: String, onUnblock: () -> Unit) = Surface(
 fun BlockDialog(name: String, onClose: () -> Unit, onBlock: () -> Unit) =
     Confirm(tr("Block %s?", name), tr("You won't get their messages, and they can't add you to groups. They aren't told."), tr("Block"), onClose, onBlock)
 
-/** To any chats I can write in. */
 @Composable
-private fun ForwardDialog(s: AppState, from: String, m: MsgView, onClose: () -> Unit) {
+private fun ForwardDialog(s: AppState, from: String, m: MsgView, onClose: () -> Unit) = PickChats(s, tr("Forward to"), null, tr("Forward"), onClose) { picks ->
+    s.work({ s.toast = tr("Forwarded") }) { if (s.me in picks) it.openNotes(); it.forward(from, m.id, picks) }
+}
+
+/** What another app handed over. Only text and addresses: nothing is read before a chat is chosen. */
+class Shared(val text: String, val files: List<Uri>) {
+    companion object {
+        fun of(ctx: Context, i: Intent): Shared? {
+            // Opened again from the list of recent apps: that was dealt with.
+            if (i.action != Intent.ACTION_SEND && i.action != Intent.ACTION_SEND_MULTIPLE || i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
+            return runCatching {
+                val files = if (i.action == Intent.ACTION_SEND) listOfNotNull(IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, Uri::class.java))
+                else IntentCompat.getParcelableArrayListExtra(i, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                // A path, or a provider of ours, would make this app read out its own files.
+                val fine = files.filter { it.scheme == "content" && it.host?.startsWith(ctx.packageName) != true }
+                val text = i.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+                Shared(text, fine).takeIf { text.isNotEmpty() || fine.isNotEmpty() }
+            }.getOrNull() // what doesn't fit is an app that means no good
+        }
+    }
+}
+
+@Composable
+fun ShareDialog(s: AppState, what: Shared) {
+    val app = LocalContext.current.applicationContext
+    val note = listOfNotNull(what.files.size.takeIf { it > 0 }?.let { tr("%d files", it) }, what.text.ifEmpty { null }).joinToString("\n")
+    PickChats(s, tr("Send to"), note, tr("Send"), { s.shared = null }) { picks ->
+        s.work({ s.toast = tr("Sent"); picks.singleOrNull()?.let { s.screen = Screen.Conversation(it) } }) { g ->
+            if (s.me in picks) g.openNotes()
+            picks.flatMap { id ->
+                what.files.map { uri -> runCatching { sendUri(app, g, id, uri, app.contentResolver.getType(uri)?.startsWith("image/") == true) } } +
+                    listOfNotNull(what.text.ifEmpty { null }?.let { runCatching { g.sendText(id, it, null) } })
+            }.forEach { it.getOrThrow() }
+        }
+    }
+}
+
+/** Pictures are cleaned here; everything else goes to Rust without passing through Java. */
+private fun sendUri(app: Context, g: Ghost, id: String, uri: Uri, photo: Boolean) {
+    if (photo) cleanImage(readPicked(app, uri)).let { g.sendFile(id, it.name, it.bytes, 0u) } else sendPicked(app, g, id, uri)
+}
+
+/** Any chats I can write in. */
+@Composable
+private fun PickChats(s: AppState, title: String, note: String?, yes: String, onClose: () -> Unit, onYes: (List<String>) -> Unit) {
     var picks by remember { mutableStateOf(setOf<String>()) }
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text(tr("Forward to")) },
+        title = { Text(title) },
         text = {
+            Column {
+            note?.let { Text(it, Modifier.padding(bottom = 10.dp), maxLines = 4, overflow = TextOverflow.Ellipsis) }
             LazyColumn(Modifier.heightIn(max = 380.dp)) {
                 s.me?.let { me ->
                     item {
@@ -667,8 +712,9 @@ private fun ForwardDialog(s: AppState, from: String, m: MsgView, onClose: () -> 
                     PersonRow(c.name, s.photo(c.id, c.photo), Modifier.semantics { selected = on }, trailing = { Tick(on) }) { picks = if (on) picks - c.id else picks + c.id }
                 }
             }
+            }
         },
-        confirmButton = { TextButton({ onClose(); s.work({ s.toast = tr("Forwarded") }) { if (s.me in picks) it.openNotes(); it.forward(from, m.id, picks.toList()) } }, enabled = picks.isNotEmpty()) { Text(tr("Forward")) } },
+        confirmButton = { TextButton({ onClose(); onYes(picks.toList()) }, enabled = picks.isNotEmpty()) { Text(yes) } },
         dismissButton = { TextButton(onClose) { Text(tr("Cancel")) } },
     )
 }

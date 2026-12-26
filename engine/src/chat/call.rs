@@ -7,6 +7,8 @@ use super::*;
 const RING: u64 = 45;
 /// Both agreed, but no connection.
 const CONNECT: u64 = 30;
+/// So long a broken connection is made anew, again and again.
+const AGAIN: u64 = 60;
 /// An offer that waited longer on the relay only says that someone tried. Clocks may differ a little.
 const STALE: u64 = 60;
 /// With all its addresses and codecs an SDP is about 6 KB.
@@ -15,10 +17,11 @@ const MAX_SDP: usize = 24 << 10;
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) enum Part {
     /// `key`: 32 random bytes (base64) for sound and picture.
-    Offer { sdp: String, key: String, video: bool },
+    /// `again`: my app can make a broken connection anew. The same in the answer; older ones don't say it.
+    Offer { sdp: String, key: String, video: bool, #[serde(default)] again: bool },
     /// It rings here.
     Ringing,
-    Answer { sdp: String },
+    Answer { sdp: String, #[serde(default)] again: bool },
     Busy,
     /// Also: no, thank you.
     End,
@@ -27,6 +30,12 @@ pub(super) enum Part {
     /// To my own devices: I took it, or refused it, here.
     Taken,
     Camera { on: bool },
+    /// The connection broke. Whoever called makes the next one: number `n`, with a key of its own.
+    Again { n: u32, sdp: String, key: String },
+    /// The answer to it.
+    Back { n: u32, sdp: String },
+    /// From who was called: number `n` broke here.
+    Lost { n: u32 },
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -54,6 +63,12 @@ pub struct Call {
     pub their_camera: bool,
     /// What the other side said, for the app to hand to WebRTC once.
     pub theirs: Option<String>,
+    /// Since when a call that was live is without a connection.
+    pub lost: Option<u64>,
+    /// Which connection this is, from 0. With a new number the app lets go of the old one.
+    pub round: u32,
+    /// Theirs can do that too.
+    again: bool,
     since: u64,
 }
 
@@ -89,6 +104,9 @@ impl Core {
             key: b64(random::<32>()),
             their_camera: false,
             theirs: None,
+            lost: None,
+            round: 0,
+            again: false,
             since: now(),
         });
         Ok(())
@@ -104,13 +122,21 @@ impl Core {
     /// WebRTC has my half ready.
     pub fn call_sdp(&mut self, sdp: String) {
         let Some(c) = &self.call else { return };
-        let part = if c.out { Part::Offer { sdp, key: c.key.clone(), video: c.video } } else { Part::Answer { sdp } };
+        let part = match (c.out, c.round) {
+            (true, 0) => Part::Offer { sdp, key: c.key.clone(), video: c.video, again: true },
+            (false, 0) => Part::Answer { sdp, again: true },
+            (true, n) => Part::Again { n, sdp, key: c.key.clone() },
+            (false, n) => Part::Back { n, sdp },
+        };
         self.tell_peer(part);
     }
 
     pub fn call_live(&mut self) {
         if let Some(c) = self.call.as_mut().filter(|c| c.step == Step::Connecting) {
             c.step = Step::Live(now());
+        }
+        if let Some(c) = &mut self.call {
+            c.lost = None;
         }
     }
 
@@ -166,7 +192,7 @@ impl Core {
 
     pub(super) fn on_call(&mut self, from: &str, ts: u64, id: String, part: Part) {
         let mine = Some(from) == self.me.as_deref();
-        if let Part::Offer { sdp, key, video } = part {
+        if let Part::Offer { sdp, key, video, again } = part {
             // Someone I haven't accepted doesn't get to ring, nor to learn that I'm here.
             if mine || sdp.len() > MAX_SDP || b64d(&key).map_or(0, |k| k.len()) != 32 || !self.chats.get(from).is_some_and(|c| c.group.is_none() && c.accepted) {
                 return;
@@ -191,7 +217,7 @@ impl Core {
                 }
                 None => {}
             }
-            self.call = Some(Call { id: id.clone(), peer: from.into(), out: false, video, step: Step::Ringing, key, their_camera: video, theirs: Some(sdp), since: now() });
+            self.call = Some(Call { id: id.clone(), peer: from.into(), out: false, video, step: Step::Ringing, key, their_camera: video, theirs: Some(sdp), lost: None, round: 0, again, since: now() });
             return self.say(from, id, Part::Ringing);
         }
         let me = self.me().to_string();
@@ -200,8 +226,17 @@ impl Core {
             Part::Taken if mine && c.step == Step::Ringing => self.call = None,
             _ if mine => {}
             Part::Ringing if matches!(c.step, Step::Calling(_)) => c.step = Step::Calling(true),
-            Part::Answer { sdp } if c.out && matches!(c.step, Step::Calling(_)) && sdp.len() <= MAX_SDP => {
-                (c.step, c.since, c.theirs) = (Step::Connecting, now(), Some(sdp));
+            Part::Answer { sdp, again } if c.out && matches!(c.step, Step::Calling(_)) && sdp.len() <= MAX_SDP => {
+                (c.step, c.since, c.theirs, c.again) = (Step::Connecting, now(), Some(sdp), again);
+            }
+            // Only newer ones: what comes twice or late changes nothing.
+            Part::Again { n, sdp, key } if !c.out && n > c.round && matches!(c.step, Step::Live(_)) && sdp.len() <= MAX_SDP && b64d(&key).map_or(0, |k| k.len()) == 32 => {
+                (c.round, c.key, c.theirs) = (n, key, Some(sdp));
+                c.lost.get_or_insert_with(now);
+            }
+            Part::Back { n, sdp } if c.out && n == c.round && c.lost.is_some() && sdp.len() <= MAX_SDP => c.theirs = Some(sdp),
+            Part::Lost { n } if c.out && n == c.round => {
+                self.renew();
             }
             Part::Busy if matches!(c.step, Step::Calling(_)) => self.close_call("Busy"),
             Part::Camera { on } => c.their_camera = on,
@@ -221,6 +256,10 @@ impl Core {
     /// Nobody waits forever.
     pub(super) fn sweep_call(&mut self) {
         let Some(c) = &self.call else { return };
+        if c.lost.is_some_and(|t| now().saturating_sub(t) > AGAIN) {
+            self.tell_peer(Part::Failed);
+            return self.close_call("The call didn't connect");
+        }
         let long = now().saturating_sub(c.since);
         match c.step {
             Step::Ringing if long > RING + 5 => self.close_call("Missed call"),
@@ -236,14 +275,38 @@ impl Core {
         }
     }
 
-    /// WebRTC gave up.
+    /// A call that was live goes on over a new connection. False: it can't.
+    fn renew(&mut self) -> bool {
+        let Some(c) = self.call.as_mut().filter(|c| c.again && matches!(c.step, Step::Live(_))) else { return false };
+        c.lost.get_or_insert_with(now);
+        if c.out {
+            (c.round, c.key, c.theirs) = (c.round.saturating_add(1), b64(random::<32>()), None);
+        } else {
+            let n = c.round;
+            self.tell_peer(Part::Lost { n });
+        }
+        true
+    }
+
+    /// Nothing has come through for some seconds. It may still come back by itself, so only where a new one is sure.
+    /// True: the app lets go of this connection.
+    pub fn call_lost(&mut self) -> bool {
+        self.renew()
+    }
+
+    /// WebRTC gave up. The app lets go of this connection.
     pub fn call_failed(&mut self) {
+        if self.renew() {
+            return;
+        }
         self.tell_peer(Part::Failed);
         self.close_call("The call didn't connect");
     }
 
     #[cfg(test)]
     pub(super) fn call_ages(&mut self, secs: u64) {
-        self.call.as_mut().unwrap().since -= secs;
+        let c = self.call.as_mut().unwrap();
+        c.since -= secs;
+        c.lost = c.lost.map(|t| t - secs);
     }
 }

@@ -274,6 +274,8 @@ class AppState(ctx: Context) {
     var toast by mutableStateOf<String?>(null)
     /** Shown on the start screen (e.g. this device was revoked). */
     var startMessage by mutableStateOf<String?>(null)
+    /** Another app wants to send this; it waits for the app to be unlocked. */
+    var shared by mutableStateOf<Shared?>(null)
     /** The app is in the background or another window is in front: content is covered. */
     var inactive by mutableStateOf(false)
     /** The phone is locked, with a call on top of the lock (or just ended): nothing but the call may be seen. */
@@ -363,10 +365,11 @@ class AppState(ctx: Context) {
     fun refresh() {
         val g = ghost ?: return
         if (!g.pump()) {
+            val left = g.leaving()
             lock()
             exists = profileExists(path)
             forgetProfile()
-            startMessage = "This device was removed from the account. Its data has been erased."
+            startMessage = if (left) "You signed out. Everything on this device has been erased." else "This device was removed from the account. Its data has been erased."
             return
         }
         chats = g.chats()
@@ -492,6 +495,7 @@ class MainActivity : FragmentActivity() {
         state = AppState.live?.takeIf { it.staysOpen } ?: AppState(this)
         AppState.live = state
         if (savedInstanceState == null && Calls.wantsAnswer(intent)) answer++
+        if (savedInstanceState == null) state.shared = Shared.of(this, intent)
         state.applySecureFlag(this)
         // Ignore taps that pass through another app's overlay (tapjacking).
         window.decorView.filterTouchesWhenObscured = true
@@ -529,6 +533,7 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (Calls.wantsAnswer(intent)) answer++
+        Shared.of(this, intent)?.let { state.shared = it }
     }
 
     /** Only a call may be seen without unlocking the phone: not the chats behind a call made small. */
@@ -658,6 +663,7 @@ fun GhostApp(s: AppState, activity: MainActivity) {
         if (film != null) VideoDialog(film, null, note) { s.secret = null }
         else if (photo != null) OnceViewer(photo, note) { s.secret = null }
     }
+    if (!s.phoneLocked && !s.calls.on) s.shared?.let { ShareDialog(s, it) }
     CallLayer(s, activity)
     if (!s.calls.on && s.phoneLocked) PrivacyCover()
     Toast(s)

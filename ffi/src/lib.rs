@@ -145,6 +145,10 @@ pub struct CallView {
     /// When it became live.
     pub since: u64,
     pub their_camera: bool,
+    /// Live, but the connection broke and a new one is being made.
+    pub lost: bool,
+    /// With a new number the app lets go of the old connection.
+    pub round: u32,
 }
 
 /// For WebRTC: the way through our server, the key for sound and picture, and their half when I'm the one who answers.
@@ -727,7 +731,7 @@ impl Ghost {
         Ok(self.c().open_key(&password)?.to_vec())
     }
 
-    /// Process network events, save, send. False = this device was revoked and wiped.
+    /// Process network events, save, send. False = this device was revoked or signed out, and wiped.
     pub fn pump(&self) -> bool {
         self.c().pump()
     }
@@ -1000,7 +1004,7 @@ impl Ghost {
             Step::Live(t) => (CallStep::Live, t),
         };
         let p = person(&c.core, &k.peer);
-        Some(CallView { id: k.id.clone(), peer: p.id, name: p.name, photo: p.photo, out: k.out, video: k.video, step, since, their_camera: k.their_camera })
+        Some(CallView { id: k.id.clone(), peer: p.id, name: p.name, photo: p.photo, out: k.out, video: k.video, step, since, their_camera: k.their_camera, lost: k.lost.is_some(), round: k.round })
     }
 
     pub fn start_call(&self, chat: String, video: bool) -> R<()> {
@@ -1034,8 +1038,13 @@ impl Ghost {
         self.c().core.call_live();
     }
 
+    /// Nothing comes through for some seconds. True: a new connection is on its way, let go of this one.
+    pub fn call_lost(&self) -> bool {
+        self.c().call_lost()
+    }
+
     pub fn call_failed(&self) {
-        self.c().core.call_failed();
+        self.c().call_failed();
     }
 
     pub fn call_camera(&self, on: bool) {
@@ -1263,9 +1272,13 @@ impl Ghost {
         Ok(self.c().core.revoke_device(&id)?)
     }
 
-    /// Delete this profile from the phone.
-    pub fn wipe(&self) {
-        self.c().wipe()
+    /// Leave the account and delete everything on this phone: `pump` does it in a moment, then it returns false.
+    pub fn sign_out(&self) {
+        self.c().sign_out()
+    }
+
+    pub fn leaving(&self) -> bool {
+        self.c().leaving.is_some()
     }
 }
 

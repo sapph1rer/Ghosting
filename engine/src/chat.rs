@@ -457,6 +457,8 @@ enum Body {
     Read { ids: Vec<String> },
     /// What my own devices are called; the public list doesn't say.
     DeviceNames(HashMap<String, String>),
+    /// To my own devices: this one signs out. The main one takes it off the list.
+    Bye,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -1163,6 +1165,20 @@ impl Core {
         self.publish_list(devices);
         self.dirty = true;
         Ok(())
+    }
+
+    /// This device signs out; its data goes once the outbox is empty.
+    pub fn bye(&mut self) {
+        self.end_call();
+        self.end_room();
+        if let Some(me) = self.me.clone().filter(|_| !self.is_primary()) {
+            self.deliver(&[me], control(Body::Bye));
+        }
+        self.dirty = true;
+    }
+
+    pub fn all_sent(&self) -> bool {
+        self.v2.outbox.is_empty()
     }
 
     /// Take a signed list if it is newer than what we have; forget removed devices.
@@ -2219,6 +2235,12 @@ impl Core {
                 }
                 return Ok(());
             }
+            Body::Bye => {
+                if mine && self.is_primary() {
+                    self.revoke_device(device)?;
+                }
+                return Ok(());
+            }
             Body::DeviceNames(names) => {
                 if mine {
                     self.v2.names = names;
@@ -2610,6 +2632,53 @@ mod tests {
         assert!(a.call.is_none() && b2.call.is_none());
         assert!(said(&a, &bid, "Call: 0:00", true) && said(&b2, &aid, "Call: 0:00", true));
 
+        // A connection that breaks is made again by who called, with a new key, whoever notices first.
+        a.start_call(&bid, false).unwrap();
+        a.call_sdp("offer".into());
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        b2.take_call();
+        b2.call_sdp("answer".into());
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        a.call_live();
+        b2.call_live();
+        let at = |x: &Core| x.call.as_ref().map(|c| (c.round, c.lost.is_some(), c.key.clone())).unwrap();
+        let first = at(&a).2;
+        assert!(b2.call_lost());
+        a.call_failed();
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        assert!(at(&a).0 == 1 && at(&a).1 && at(&b2).1, "both noticed: one new connection, not two");
+        a.call_sdp("offer 1".into());
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        assert!(at(&a) == at(&b2) && at(&a).2 != first && b2.call.as_mut().unwrap().theirs.take().unwrap() == "offer 1");
+        b2.call_sdp("answer 1".into());
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        assert_eq!(a.call.as_ref().unwrap().theirs.as_deref(), Some("answer 1"));
+        a.call_live();
+        b2.call_live();
+        assert!(!at(&a).1 && !at(&b2).1 && matches!(a.call.as_ref().unwrap().step, Step::Live(_)));
+        // Only the one who was called notices.
+        b2.call_failed();
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        assert!(at(&a).0 == 2 && at(&a).1);
+        // Not forever.
+        a.call_ages(70);
+        a.sweep();
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        assert!(a.call.is_none() && b2.call.is_none());
+
+        // An older app doesn't know how: there it is over, as before.
+        a.start_call(&bid, false).unwrap();
+        a.call_sdp("offer".into());
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        b2.take_call();
+        let id = a.call.as_ref().unwrap().id.clone();
+        a.on_call(&bid, now(), id, serde_json::from_str(r#"{"Answer":{"sdp":"answer"}}"#).unwrap());
+        a.call_live();
+        assert!(!a.call_lost() && a.call.is_some());
+        a.call_failed();
+        r.pump(&mut [&mut a, &mut b, &mut b2]);
+        assert!(a.call.is_none() && b2.call.is_none());
+
         // Nobody picks up; and one that waited too long on the relay only says that it was missed.
         a.start_call(&bid, false).unwrap();
         a.call_sdp("offer".into());
@@ -2625,6 +2694,29 @@ mod tests {
         r.pump(&mut [&mut a, &mut b]);
         let (x, y) = (a.call.as_ref().unwrap(), b.call.as_ref().unwrap());
         assert!(x.id == y.id && x.out != y.out);
+    }
+
+    #[test]
+    fn a_device_that_signs_out_leaves_the_account() {
+        let mut r = Relay::default();
+        let [mut a, mut b] = ["a", "b"].map(person);
+        let mut a2 = Core::new_unlinked(String::new(), "a2".into());
+        online(&mut r, &mut [&mut a, &mut b, &mut a2]);
+        a.link_device(&a2.link_code()).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        assert!(a.devices().len() == 2 && a2.devices().len() == 2);
+        // Only my own device can say so, and only for itself.
+        b.add_contact(&acct(&a), "a").unwrap();
+        b.deliver(&[acct(&a)], control(Body::Bye));
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        assert_eq!(a.devices().len(), 2);
+        a2.bye();
+        r.pump(&mut [&mut a, &mut b, &mut a2]);
+        assert!(a2.all_sent() && a.devices().len() == 1 && a.devices()[0].this);
+        // The main one can't be taken off its own list.
+        a.bye();
+        r.pump(&mut [&mut a, &mut b]);
+        assert!(!a.revoked && a.devices().len() == 1);
     }
 
     #[test]

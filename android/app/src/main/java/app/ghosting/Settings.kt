@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Block
@@ -76,6 +77,7 @@ import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -183,6 +185,7 @@ private fun onOff(on: Boolean) = tr(if (on) "On" else "Off")
 fun SettingsScreen(s: AppState) {
     val me = s.me ?: return
     var qr by remember { mutableStateOf(false) }
+    var leaving by remember { mutableStateOf(false) }
     val name = remember(s.tick) { s.ghost?.profileName() ?: "" }
     Column(
         Modifier.fillMaxSize().background(pageColor).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = tabSpace()),
@@ -215,9 +218,37 @@ fun SettingsScreen(s: AppState) {
             UpdateRow(s)
             SettingRow(Icons.Filled.BugReport, tr("Report a problem"), tile = Tile.orange) { s.screen = Screen.Report }
         }
+        Section {
+            SettingRow(Icons.AutoMirrored.Filled.Logout, tr("Sign out"), tile = Tile.red, color = MaterialTheme.colorScheme.error) { leaving = true }
+        }
         Text("Ghosting ${BuildConfig.VERSION_NAME}", Modifier.fillMaxWidth().padding(vertical = 8.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (qr) MyQrSheet(s) { qr = false }
+    if (leaving) SignOutDialog(s) { leaving = false }
+}
+
+@Composable
+private fun SignOutDialog(s: AppState, onClose: () -> Unit) {
+    var sure by remember { mutableStateOf(false) }
+    val main = s.primary
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(tr("Sign out?")) },
+        text = {
+            Column {
+                Text(tr(if (main) "This is your main device. Your account and chats are erased from it, and only a backup file with its 12 words brings them back." else "Your chats are erased from this device but stay on your main device. To come back, link it again."))
+                if (main) Row(Modifier.fillMaxWidth().padding(top = 8.dp).toggleable(sure, role = Role.Checkbox) { sure = it }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(sure, null, Modifier.padding(end = 12.dp, top = 12.dp, bottom = 12.dp))
+                    Text(tr("I have a backup, or don't need this account"))
+                }
+            }
+        },
+        confirmButton = { TextButton({ onClose(); s.act { it.signOut() } }, enabled = sure || !main) { Text(tr("Sign out"), color = MaterialTheme.colorScheme.error.copy(alpha = if (sure || !main) 1f else 0.4f)) } },
+        dismissButton = {
+            if (main) TextButton({ onClose(); s.screen = Screen.Backup }) { Text(tr("Back up")) }
+            TextButton(onClose) { Text(tr("Cancel")) }
+        },
+    )
 }
 
 /** My ID, to be scanned or sent. */

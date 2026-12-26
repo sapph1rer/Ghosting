@@ -63,6 +63,12 @@ ghostrelay.link {
 	}
 }
 
+# For people who type it. The apps never use this name.
+www.ghostrelay.link {
+	header -Server
+	redir https://ghostrelay.link{uri} permanent
+}
+
 push.ghostrelay.link {
 	reverse_proxy 127.0.0.1:2586
 }

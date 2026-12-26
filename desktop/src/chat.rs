@@ -38,6 +38,8 @@ pub enum Dialog {
     RecoveryMake { pass: String, err: String },
     RecoveryShown(String),
     Revoke(String),
+    /// Whether "I can do without" is ticked.
+    SignOut { sure: bool },
     DeleteMsg { chat: String, id: String, mine: bool },
     /// `delete`: it was only a request, so nothing of it stays.
     Block { id: String, delete: bool },
@@ -2755,6 +2757,32 @@ impl Unlocked {
                     close = theme::primary_button(ui, tr("I wrote it down"), 420.0).clicked();
                 });
             }
+            Dialog::SignOut { sure } => {
+                let main = self.c.core.is_primary();
+                let r = theme::modal(ctx, "sign_out", 420.0, |ui| {
+                    ui.label(strong(tr("Sign out?"), 20.0));
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(tr(if main { OUT_MAIN } else { OUT_LINKED })).wrap());
+                    ui.add_space(8.0);
+                    if main {
+                        ui.checkbox(sure, tr("I have a backup, or don't need this account"));
+                        ui.add_space(8.0);
+                    }
+                    ui.horizontal(|ui| {
+                        let yes = ui.add_enabled_ui(*sure || !main, |ui| theme::pill_button(ui, tr("Sign out"), true).clicked()).inner;
+                        let back = main && theme::pill_button(ui, tr("Back up"), false).clicked();
+                        (yes, back, theme::pill_button(ui, tr("Cancel"), false).clicked())
+                    }).inner
+                });
+                let (yes, back, no) = r.inner;
+                if yes {
+                    self.c.sign_out();
+                }
+                if back {
+                    self.form.page = crate::settings::Page::Backup;
+                }
+                close = yes || back || no || r.should_close();
+            }
             Dialog::Revoke(id) => {
                 let text = tr("It can't read new messages any more and erases its data the next time it connects.");
                 let (yes, no) = confirm(ctx, tr("Revoke this device?"), text, tr("Revoke"));
@@ -3111,6 +3139,10 @@ fn known_emoji(ctx: &egui::Context) -> Vec<char> {
 }
 
 /// Returns (confirmed, cancelled).
+// The same words as on the phone, see Settings.kt.
+const OUT_LINKED: &str = "Your chats are erased from this device but stay on your main device. To come back, link it again.";
+const OUT_MAIN: &str = "This is your main device. Your account and chats are erased from it, and only a backup file with its 12 words brings them back.";
+
 fn confirm(ctx: &egui::Context, title: &str, text: &str, yes: &str) -> (bool, bool) {
     let r = theme::modal(ctx, "confirm", 380.0, |ui| {
         ui.label(strong(title, 20.0));

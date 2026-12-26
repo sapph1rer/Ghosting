@@ -1050,6 +1050,10 @@ internal open class UniffiVTableCallbackInterfaceProgress(
 
 
 
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1115,6 +1119,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_call_live(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_call_lost(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     fun uniffi_ghosting_ffi_fn_method_ghost_call_sdp(`ptr`: Pointer,`sdp`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_call_setup(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1183,6 +1189,8 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_leave_group(`ptr`: Pointer,`chat`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_leaving(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     fun uniffi_ghosting_ffi_fn_method_ghost_link_code(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_link_device(`ptr`: Pointer,`code`: RustBuffer.ByValue,`history`: Byte,uniffi_out_err: UniffiRustCallStatus, 
@@ -1295,6 +1303,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_set_wallpaper(`ptr`: Pointer,`picture`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_sign_out(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_start_call(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`video`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_start_room(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`video`: Byte,uniffi_out_err: UniffiRustCallStatus, 
@@ -1331,8 +1341,6 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_watch_once(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`msg`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
-    fun uniffi_ghosting_ffi_fn_method_ghost_wipe(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_wiped(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     fun uniffi_ghosting_ffi_fn_clone_watcher(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1545,6 +1553,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_call_live(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_call_lost(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_call_sdp(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_call_setup(
@@ -1612,6 +1622,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_checksum_method_ghost_later(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_leave_group(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_leaving(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_link_code(
     ): Short
@@ -1725,6 +1737,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_set_wallpaper(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_sign_out(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_start_call(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_start_room(
@@ -1760,8 +1774,6 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_checksum_method_ghost_wallpaper(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_watch_once(
-    ): Short
-    fun uniffi_ghosting_ffi_checksum_method_ghost_wipe(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_wiped(
     ): Short
@@ -1884,6 +1896,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_call_live() != 38691.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_call_lost() != 22327.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_call_sdp() != 24345.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1986,6 +2001,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_leave_group() != 22577.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_leaving() != 58632.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_link_code() != 707.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2028,7 +2046,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_proxy() != 36529.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_pump() != 60755.toShort()) {
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_pump() != 17798.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_react() != 28070.toShort()) {
@@ -2154,6 +2172,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_set_wallpaper() != 39010.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_sign_out() != 31573.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_start_call() != 33157.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2206,9 +2227,6 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_watch_once() != 34106.toShort()) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_wipe() != 49962.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_wiped() != 24636.toShort()) {
@@ -2951,6 +2969,11 @@ public interface GhostInterface {
     
     fun `callLive`()
     
+    /**
+     * Nothing comes through for some seconds. True: a new connection is on its way, let go of this one.
+     */
+    fun `callLost`(): kotlin.Boolean
+    
     fun `callSdp`(`sdp`: kotlin.String)
     
     /**
@@ -3061,6 +3084,8 @@ public interface GhostInterface {
     
     fun `leaveGroup`(`chat`: kotlin.String)
     
+    fun `leaving`(): kotlin.Boolean
+    
     fun `linkCode`(): kotlin.String
     
     /**
@@ -3105,7 +3130,7 @@ public interface GhostInterface {
     fun `proxy`(): kotlin.String
     
     /**
-     * Process network events, save, send. False = this device was revoked and wiped.
+     * Process network events, save, send. False = this device was revoked or signed out, and wiped.
      */
     fun `pump`(): kotlin.Boolean
     
@@ -3233,6 +3258,11 @@ public interface GhostInterface {
     
     fun `setWallpaper`(`picture`: kotlin.ByteArray?)
     
+    /**
+     * Leave the account and delete everything on this phone: `pump` does it in a moment, then it returns false.
+     */
+    fun `signOut`()
+    
     fun `startCall`(`chat`: kotlin.String, `video`: kotlin.Boolean)
     
     /**
@@ -3298,11 +3328,6 @@ public interface GhostInterface {
      * The same for a view-once video.
      */
     fun `watchOnce`(`chat`: kotlin.String, `msg`: kotlin.String): FileReader
-    
-    /**
-     * Delete this profile from the phone.
-     */
-    fun `wipe`()
     
     /**
      * The emergency password was typed: quick unlock and push belong to what is gone.
@@ -3515,6 +3540,21 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
 }
     }
     
+    
+
+    
+    /**
+     * Nothing comes through for some seconds. True: a new connection is on its way, let go of this one.
+     */override fun `callLost`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_call_lost(
+        it, _status)
+}
+    }
+    )
+    }
     
 
     override fun `callSdp`(`sdp`: kotlin.String)
@@ -3958,6 +3998,18 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     
     
 
+    override fun `leaving`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_leaving(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
     override fun `linkCode`(): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {
@@ -4145,7 +4197,7 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
 
     
     /**
-     * Process network events, save, send. False = this device was revoked and wiped.
+     * Process network events, save, send. False = this device was revoked or signed out, and wiped.
      */override fun `pump`(): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     callWithPointer {
@@ -4672,6 +4724,20 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     
 
     
+    /**
+     * Leave the account and delete everything on this phone: `pump` does it in a moment, then it returns false.
+     */override fun `signOut`()
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_sign_out(
+        it, _status)
+}
+    }
+    
+    
+
+    
     @Throws(GhostException::class)override fun `startCall`(`chat`: kotlin.String, `video`: kotlin.Boolean)
         = 
     callWithPointer {
@@ -4912,20 +4978,6 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     }
     )
     }
-    
-
-    
-    /**
-     * Delete this profile from the phone.
-     */override fun `wipe`()
-        = 
-    callWithPointer {
-    uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_wipe(
-        it, _status)
-}
-    }
-    
     
 
     
@@ -5372,7 +5424,15 @@ data class CallView (
      * When it became live.
      */
     var `since`: kotlin.ULong, 
-    var `theirCamera`: kotlin.Boolean
+    var `theirCamera`: kotlin.Boolean, 
+    /**
+     * Live, but the connection broke and a new one is being made.
+     */
+    var `lost`: kotlin.Boolean, 
+    /**
+     * With a new number the app lets go of the old connection.
+     */
+    var `round`: kotlin.UInt
 ) {
     
     companion object
@@ -5393,6 +5453,8 @@ public object FfiConverterTypeCallView: FfiConverterRustBuffer<CallView> {
             FfiConverterTypeCallStep.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterUInt.read(buf),
         )
     }
 
@@ -5405,7 +5467,9 @@ public object FfiConverterTypeCallView: FfiConverterRustBuffer<CallView> {
             FfiConverterBoolean.allocationSize(value.`video`) +
             FfiConverterTypeCallStep.allocationSize(value.`step`) +
             FfiConverterULong.allocationSize(value.`since`) +
-            FfiConverterBoolean.allocationSize(value.`theirCamera`)
+            FfiConverterBoolean.allocationSize(value.`theirCamera`) +
+            FfiConverterBoolean.allocationSize(value.`lost`) +
+            FfiConverterUInt.allocationSize(value.`round`)
     )
 
     override fun write(value: CallView, buf: ByteBuffer) {
@@ -5418,6 +5482,8 @@ public object FfiConverterTypeCallView: FfiConverterRustBuffer<CallView> {
             FfiConverterTypeCallStep.write(value.`step`, buf)
             FfiConverterULong.write(value.`since`, buf)
             FfiConverterBoolean.write(value.`theirCamera`, buf)
+            FfiConverterBoolean.write(value.`lost`, buf)
+            FfiConverterUInt.write(value.`round`, buf)
     }
 }
 

@@ -456,11 +456,12 @@ impl eframe::App for App {
             return;
         }
         if !u.c.pump() {
+            let left = u.c.leaving.is_some();
             platform::forget(&self.path);
             self.lock();
             self.prefs.wake = None;
             self.save_prefs();
-            self.start.err = tr("This device was removed from the account. Its data has been erased.").into();
+            self.start.err = tr(if left { "You signed out. Everything on this device has been erased." } else { "This device was removed from the account. Its data has been erased." }).into();
             return;
         }
         u.update.tick(ctx, u.c.core.v2.proxy.as_deref());
@@ -807,6 +808,43 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GHOSTING_TRY: a new folder. Needs a relay on this computer.
+    #[test]
+    #[ignore]
+    fn signing_out_leaves_the_account_and_no_files() {
+        let dir = PathBuf::from(std::env::var("GHOSTING_TRY").unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let new = |name: &str, link| Client::create(dir.join(name), "only-for-trying-out", SERVER.into(), "PC".into(), link, Box::new(|| {})).unwrap();
+        let (mut main, mut other) = (new("main.db", false), new("other.db", true));
+        let mut until = |what: &str, done: &dyn Fn(&mut Client, &mut Client) -> bool| {
+            for _ in 0..500 {
+                let (a, b) = (main.pump(), other.pump());
+                assert!(a, "the main device goes on");
+                if done(&mut main, &mut other) && (b || what == "gone") {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("waited too long: {what}");
+        };
+        until("online", &|a, b| a.online && b.online);
+        let code = std::cell::Cell::new(false);
+        until("linked", &|a, b| {
+            if !code.replace(true) {
+                a.link_device(&b.core.link_code(), false).unwrap();
+            }
+            a.core.devices().len() == 2 && b.core.devices().len() == 2
+        });
+        let out = std::cell::Cell::new(false);
+        until("gone", &|a, b| {
+            if !out.replace(true) {
+                b.sign_out();
+            }
+            a.core.devices().len() == 1 && !dir.join("other.db").exists()
+        });
+        assert!(dir.join("main.db").exists());
+    }
 
     /// Not a check: makes a profile with friends and a group in the new folder GHOSTING_TRY, open without a password,
     /// for looking at the app with a relay on this computer.

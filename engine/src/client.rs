@@ -18,16 +18,20 @@ pub struct Client {
     notify: Shared,
     /// The duress password was used: the profile is gone and this is a new, empty one.
     pub wiped: bool,
+    /// Since when this device is signing out.
+    pub leaving: Option<Instant>,
     pub online: bool,
     retried: Instant,
+    /// When a call without a connection last hurried the way to the relay along.
+    hurried: Instant,
     /// Outbox entry and attachment on their way right now; one at a time keeps messages in order.
     sending: Option<u64>,
     getting: Option<String>,
     /// The same for a call, which has a line of its own; and the way for its sound and picture.
     calling: Option<u64>,
     turn: Turn,
-    /// The call that `call_setup` was already given out for.
-    begun: Option<String>,
+    /// The call, and which of its connections, that `call_setup` was already given out for.
+    begun: Option<(String, u32)>,
     /// The connections of a group call that `room_setup` was already given out for.
     linked: HashSet<String>,
     /// After a failure, wait until then before the next try.
@@ -358,7 +362,7 @@ impl Client {
                 let _ = std::fs::remove_file(f.path());
             }
         }
-        Client { core, vault, path, net, notify, wiped: false, online: false, retried: now, sending: None, getting: None,
+        Client { core, vault, path, net, notify, wiped: false, leaving: None, online: false, retried: now, hurried: now, sending: None, getting: None,
             calling: None,
             turn: Turn::None,
             begun: None, linked: HashSet::new(), resume: now, asked: HashSet::new(), skip: HashSet::new(), _lock: lock }
@@ -596,7 +600,7 @@ impl Client {
     }
 
     /// Process network events, expire messages, persist, then send.
-    /// Returns false once this device was revoked and its data wiped.
+    /// Returns false once this device was revoked or signed out, and its data wiped.
     pub fn pump(&mut self) -> bool {
         while let Ok(ev) = self.net.events.try_recv() {
             match ev {
@@ -605,6 +609,9 @@ impl Client {
                         self.online = true;
                         self.resume = Instant::now();
                         self.asked.clear();
+                        if matches!(self.turn, Turn::Failed) {
+                            self.turn = Turn::None;
+                        }
                     }
                     self.core.on_server(m);
                 }
@@ -622,7 +629,10 @@ impl Client {
                     None if self.core.busy() => {
                         // Those I'm already connected to stay; `retry` asks again.
                         self.turn = Turn::Failed;
-                        self.core.call_failed();
+                        // A call that goes on asked for the time it breaks, or is trying for a minute anyway.
+                        if self.core.call.as_ref().is_some_and(|c| !matches!(c.step, crate::chat::Step::Live(_)) && self.begun != Some((c.id.clone(), c.round))) {
+                            self.core.call_failed();
+                        }
                         if self.core.room.as_ref().is_none_or(|r| !r.ringing && r.live.is_none()) {
                             self.core.notice = Some("The server can't carry calls yet".into());
                             self.core.end_room();
@@ -652,7 +662,9 @@ impl Client {
                 }
             }
         }
-        if self.core.revoked {
+        // What still waits to be sent gets a few seconds.
+        let left = self.leaving.is_some_and(|t| !self.online || self.core.all_sent() || t.elapsed() > Duration::from_secs(5));
+        if self.core.revoked || left {
             self.wipe();
             return false;
         }
@@ -660,6 +672,11 @@ impl Client {
         self.core.send_due();
         self.take_history();
         self.core.flush_receipts();
+        // The waits between tries grow to half a minute, and a broken call has only one.
+        if !self.online && self.hurried.elapsed() >= Duration::from_secs(3) && self.core.call.as_ref().is_some_and(|c| c.lost.is_some()) {
+            self.hurried = Instant::now();
+            self.check_connection();
+        }
         if self.online && self.retried.elapsed() >= Duration::from_secs(20) {
             self.retried = Instant::now();
             if matches!(self.turn, Turn::Failed) {
@@ -734,17 +751,37 @@ impl Client {
         }
     }
 
-    /// Everything is there to begin with sound and picture: my call goes out, or I answered. Once per call.
+    /// Everything is there to begin with sound and picture: my call goes out, or I answered. Once per call,
+    /// and again with each new `round` of it.
     pub fn call_setup(&mut self) -> Option<CallSetup> {
         use crate::chat::Step;
-        let c = self.core.call.as_mut().filter(|c| c.step == if c.out { Step::Calling(false) } else { Step::Connecting })?;
-        let Turn::Got(turn) = &self.turn else { return None };
-        if self.begun.as_ref() == Some(&c.id) {
+        let online = self.online;
+        let c = self.core.call.as_mut().filter(|c| match c.lost {
+            None => c.step == if c.out { Step::Calling(false) } else { Step::Connecting },
+            Some(_) => online && (c.out || c.theirs.is_some()),
+        })?;
+        let this = Some((c.id.clone(), c.round));
+        if self.begun == this || !matches!(self.turn, Turn::Got(_)) {
             return None;
         }
-        self.begun = Some(c.id.clone());
-        let turn = turn.clone();
+        // `send` asks for the next one at once: there may be no way to when the connection breaks.
+        let Turn::Got(turn) = std::mem::replace(&mut self.turn, Turn::None) else { return None };
+        self.begun = this;
         Some(CallSetup { turn, key: crate::chat::call_key(&c.key), offer: if c.out { None } else { c.theirs.take() } })
+    }
+
+    /// See `Core::call_lost`. What broke the call mostly broke the way to the relay too: without asking, noticing takes a minute.
+    pub fn call_lost(&mut self) -> bool {
+        let anew = self.core.call_lost();
+        if anew {
+            self.check_connection();
+        }
+        anew
+    }
+
+    pub fn call_failed(&mut self) {
+        self.core.call_failed();
+        self.check_connection();
     }
 
     /// The same in a group: the next of the others there is everything for. Once for each connection.
@@ -762,6 +799,14 @@ impl Client {
         let Turn::Got(turn) = std::mem::replace(&mut self.turn, Turn::None) else { return None };
         self.linked.insert(l.id.clone());
         Some(LinkSetup { link: l.id.clone(), setup: CallSetup { turn, key: crate::chat::call_key(&l.key), offer: if l.out { None } else { l.theirs.take() } } })
+    }
+
+    /// Leave the account and delete everything on this device: `pump` does it in a moment.
+    pub fn sign_out(&mut self) {
+        if self.leaving.is_none() {
+            self.core.bye();
+            self.leaving = Some(Instant::now());
+        }
     }
 
     /// Delete this profile from disk (revoked, or the user asked).

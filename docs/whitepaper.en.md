@@ -77,6 +77,7 @@ What is left to check is step 1: did the ID really come from your friend? That i
 
 - Each linked device has its own keys. Private keys are never copied from one to another.
 - The main device can remove any other. That device's name leaves the signed list, group keys are renewed, and it erases itself when it is next online.
+- A linked device that signs out asks the main device to remove it in the same way, then erases its own data. Signing out on the main device erases the account there; only a backup brings it back.
 - The account key exists on the main device and in a backup you make yourself, encrypted with the recovery phrase. If both are lost, devices can't be managed any more. There is no way to change an account key.
 
 ## 4. Protocol
@@ -105,6 +106,7 @@ Each file gets a random AES-256-GCM key. The encrypted file is padded (Padmé, a
 - WebRTC with DTLS-SRTP. Each frame of sound and picture is encrypted once more with AES-GCM under the call key.
 - In a group, up to four people, everyone has a separate connection with each of the others, with a key only those two have. Whoever leaves has no key that still opens anything.
 - Offer and answer are ordinary encrypted messages, so nobody can put themselves in the middle of the call's own handshake.
+- When the connection of a call between two people drops, the caller makes a new offer with a new random key. It travels as an encrypted message too.
 - Sound and picture always go through our server, so neither side learns the other's IP address.
 - Sound has a constant bit rate, because the size of packets can otherwise give away words.
 - Calls are refused while Tor or a proxy is on, instead of going around it.
