@@ -4,9 +4,9 @@ What changed in every public version. The newest is first.
 
 ## 0.7.1 · 26 December 2026
 
-Fixed
+Changed
 
-- A call made small now has a row of its own at the top. It no longer covers messages on the PC or the chat's name on the phone.
+- A call made small looks new. On the phone it is a small window that you drag where you like, or behind the edge of the screen; it shows the other side's picture in a video call. On the PC it is a card below the chat list, so it covers no message. Both have buttons for the microphone and for hanging up, and rings that move with the other side's voice.
 
 ## 0.7.0 · 26 December 2026
 

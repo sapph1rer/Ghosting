@@ -28,6 +28,8 @@ pub struct Shared {
     pub failed: bool,
     /// Newest picture of the other side.
     pub frame: Option<ColorImage>,
+    /// How loud the other side is, 0 to 1, and whether that is being asked for.
+    level: (f32, bool),
     /// How loud it got.
     #[cfg(any(test, debug_assertions))]
     loud: i16,
@@ -280,6 +282,23 @@ impl Rtc {
         });
         drop(_in);
         Ok(Rtc { state, pc, locks, ctx, run: run.clone() })
+    }
+
+    /// How loud the other side was a moment ago, from 0 to 1. Asks for the next answer, so only who shows it pays for it.
+    pub fn loud(&self) -> f32 {
+        let mut s = self.state.lock().unwrap();
+        if !std::mem::replace(&mut s.level.1, true) {
+            let (pc, state) = (self.pc.clone(), self.state.clone());
+            self.run.spawn(async move {
+                let all = pc.get_stats().await.unwrap_or_default();
+                let now = all.iter().find_map(|s| match s {
+                    libwebrtc::stats::RtcStats::InboundRtp(s) if s.stream.kind == "audio" => Some(s.inbound.audio_level as f32),
+                    _ => None,
+                });
+                state.lock().unwrap().level = (now.unwrap_or(0.0), false);
+            });
+        }
+        s.level.0
     }
 
     /// The other side took the call.

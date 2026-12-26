@@ -30,13 +30,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
@@ -628,41 +623,35 @@ fun GhostApp(s: AppState, activity: MainActivity) {
     BackHandler { if (!s.back()) activity.moveTaskToBack(true) }
     val saved = rememberSaveableStateHolder()
     // An open dialog or sheet is a window of its own and would lie over the call, on a locked phone too.
-    if (!(s.phoneLocked && s.calls.on && !s.calls.small)) Column(Modifier.fillMaxSize()) {
-        val small = s.calls.on && s.calls.small
-        if (small) SmallBar(s)
-        AnimatedContent(
-            s.screen,
-            // The bar has the status bar behind it already.
-            Modifier.weight(1f).fillMaxWidth().then(if (small) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
-            // Switching tabs happens inside the first page, under a bar that stays put.
-            contentKey = { if (it.isTab) "tabs" else it },
-            transitionSpec = {
-                // The new page covers the old one, which moves a little behind it; going back is the reverse.
-                val forward = depth(targetState) >= depth(initialState)
-                val move = tween<IntOffset>(330, easing = FastOutSlowInEasing)
-                if (forward) (slideInHorizontally(move) { it } togetherWith slideOutHorizontally(move) { -it / 4 } + fadeOut(tween(330), 0.5f)).apply { targetContentZIndex = depth(targetState).toFloat() }
-                else (slideInHorizontally(move) { -it / 4 } + fadeIn(tween(330), 0.5f) togetherWith slideOutHorizontally(move) { it }).apply { targetContentZIndex = depth(targetState).toFloat() }
-            },
-            label = "screen",
-        ) { sc ->
-            when (sc) {
-                Screen.Chats, Screen.Contacts, Screen.Settings, Screen.Profile -> saved.SaveableStateProvider("tabs") { HomeScreen(s, sc) }
-                Screen.NewChat -> NewChatScreen(s)
-                Screen.AddContact -> AddContactScreen(s)
-                Screen.NewGroup -> NewGroupScreen(s)
-                Screen.Devices -> DevicesScreen(s)
-                Screen.Notifications -> NotificationsScreen(s, activity)
-                Screen.Privacy -> PrivacyScreen(s, activity)
-                Screen.Backup -> BackupScreen(s, activity)
-                Screen.Appearance -> AppearanceScreen(s)
-                Screen.Network -> NetworkScreen(s)
-                Screen.Report -> ReportScreen(s)
-                is Screen.Conversation -> ConversationScreen(s, sc.id, sc.msg)
-                is Screen.Info -> ChatInfoScreen(s, sc.id)
-                is Screen.Safety -> SafetyScreen(s, sc.id)
-                is Screen.Theme -> ThemeScreen(s, sc.id)
-            }
+    if (!(s.phoneLocked && s.calls.on && !s.calls.small)) AnimatedContent(
+        s.screen,
+        // Switching tabs happens inside the first page, under a bar that stays put.
+        contentKey = { if (it.isTab) "tabs" else it },
+        transitionSpec = {
+            // The new page covers the old one, which moves a little behind it; going back is the reverse.
+            val forward = depth(targetState) >= depth(initialState)
+            val move = tween<IntOffset>(330, easing = FastOutSlowInEasing)
+            if (forward) (slideInHorizontally(move) { it } togetherWith slideOutHorizontally(move) { -it / 4 } + fadeOut(tween(330), 0.5f)).apply { targetContentZIndex = depth(targetState).toFloat() }
+            else (slideInHorizontally(move) { -it / 4 } + fadeIn(tween(330), 0.5f) togetherWith slideOutHorizontally(move) { it }).apply { targetContentZIndex = depth(targetState).toFloat() }
+        },
+        label = "screen",
+    ) { sc ->
+        when (sc) {
+            Screen.Chats, Screen.Contacts, Screen.Settings, Screen.Profile -> saved.SaveableStateProvider("tabs") { HomeScreen(s, sc) }
+            Screen.NewChat -> NewChatScreen(s)
+            Screen.AddContact -> AddContactScreen(s)
+            Screen.NewGroup -> NewGroupScreen(s)
+            Screen.Devices -> DevicesScreen(s)
+            Screen.Notifications -> NotificationsScreen(s, activity)
+            Screen.Privacy -> PrivacyScreen(s, activity)
+            Screen.Backup -> BackupScreen(s, activity)
+            Screen.Appearance -> AppearanceScreen(s)
+            Screen.Network -> NetworkScreen(s)
+            Screen.Report -> ReportScreen(s)
+            is Screen.Conversation -> ConversationScreen(s, sc.id, sc.msg)
+            is Screen.Info -> ChatInfoScreen(s, sc.id)
+            is Screen.Safety -> SafetyScreen(s, sc.id)
+            is Screen.Theme -> ThemeScreen(s, sc.id)
         }
     }
     s.secret?.run {

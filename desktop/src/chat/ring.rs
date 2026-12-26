@@ -12,7 +12,7 @@ pub(super) struct Ring {
     /// What the other side was last told about my camera.
     told: bool,
     muted: bool,
-    /// Shown as a bar on top, with the chats usable below.
+    /// Shown as a card below the list, while the chats are used.
     small: bool,
     tone: Option<Tone>,
     their_film: Option<egui::TextureHandle>,
@@ -26,6 +26,13 @@ pub(super) struct Ring {
 impl Ring {
     fn new(c: &Call) -> Self {
         Ring { id: c.id.clone(), rtc: None, camera: None, told: c.out && c.video, muted: false, small: false, tone: None, their_film: None, my_film: None, haze: None, used: 0.0 }
+    }
+
+    fn mute(&mut self, on: bool) {
+        self.muted = on;
+        if let Some((_, studio)) = &self.rtc {
+            studio.mute(on);
+        }
     }
 }
 
@@ -296,43 +303,75 @@ impl Unlocked {
         }
     }
 
-    /// The call made small, in a row of its own above everything: it covers no message and no button.
-    pub(super) fn call_bar(&mut self, ui: &mut egui::Ui) {
+    /// The call made small: a card below the list, where it covers no message. A click opens the call.
+    pub(crate) fn call_card(&mut self, ui: &mut egui::Ui) {
         let core = &self.c.core;
-        let (id, state) = match (&core.room, &core.call) {
-            (Some(r), _) if !r.ringing && self.table.as_ref().is_some_and(|t| t.small) => (r.chat.clone(), super::room::state_text(r)),
-            (None, Some(c)) if c.step != Step::Ringing && self.ring.as_ref().is_some_and(|r| r.small) => (c.peer.clone(), state_text(c)),
+        let (id, state, live, film, muted, loud) = match (&core.room, &core.call, &self.table, &self.ring) {
+            (Some(r), _, Some(t), _) if t.small && !r.ringing => (r.chat.clone(), super::room::state_text(r), r.live.is_some(), t.a_film(), t.muted, t.loud()),
+            (None, Some(c), _, Some(r)) if r.small && c.step != Step::Ringing => {
+                let loud = r.rtc.as_ref().map_or(0.0, |(rtc, _)| rtc.loud());
+                (c.peer.clone(), state_text(c), matches!(c.step, Step::Live(_)), r.their_film.clone(), r.muted, loud)
+            }
             _ => return,
         };
         let name = title(core, &id);
-        let frame = Frame::new().fill(DOCK).inner_margin(Margin::symmetric(16, 0));
-        let (open, stop) = egui::Panel::top("call_bar").exact_size(48.0).show_separator_line(false).frame(frame).show(ui, |ui| {
-            let row = ui.interact(ui.max_rect().expand2(vec2(16.0, 0.0)), ui.scope_id().with("open"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {name}", tr("Open"))));
-            let stop = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let stop = knob(ui, icon::PHONE_DISCONNECT, tr("Hang up"), 34.0, 1.0, (RED, Color32::WHITE)).1;
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    let (face, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
-                    chat_face(ui, &mut self.pictures, core, &id, face);
-                    let time = RichText::new(state).size(13.5).color(theme::mix(GREEN, Color32::WHITE, 0.35));
-                    let room = (ui.available_width() - 110.0).max(40.0);
-                    ui.scope(|ui| {
-                        ui.set_max_width(room);
-                        ui.add(egui::Label::new(RichText::new(name.as_str()).font(theme::semibold(14.5)).color(Color32::WHITE)).truncate().selectable(false));
-                    });
-                    ui.add(egui::Label::new(time).selectable(false));
-                });
-                stop
-            });
-            (row.clicked(), stop.inner)
+        let ctx = ui.ctx().clone();
+        let come = egui::Id::unique(("call_card", &id));
+        let frame = Frame::new().fill(DOCK).corner_radius(20).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(20))).inner_margin(10).outer_margin(Margin { top: 10, ..Default::default() });
+        let (open, mute, stop) = egui::Panel::bottom("call_card").resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
+            ui.multiply_opacity(theme::appear(&ctx, come, 0.25));
+            let film = film.map(|t| (vec2(ui.available_width(), ui.available_width() * 9.0 / 16.0), t));
+            let high = 48.0 + film.as_ref().map_or(0.0, |(size, _)| size.y + 10.0);
+            // First, so that the buttons on it get their own clicks.
+            let all = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), high));
+            let open = ui.interact(all, ui.scope_id().with("open"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            open.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {name}", tr("Open"))));
+            if let Some((size, t)) = &film {
+                let (at, _) = ui.allocate_exact_size(*size, Sense::hover());
+                egui::Image::new(t).uv(super::room::middle(t.resolution_vec2(), at)).corner_radius(12).paint_at(ui, at);
+                ui.add_space(10.0 - ui.spacing().item_spacing.y);
+            }
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
+            let at = Rect::from_center_size(row.left_center() + vec2(24.0, 0.0), Vec2::splat(36.0));
+            // The rings grow with the voice, and breathe until someone is there.
+            let wave = if live { ctx.animate_value_with_time(come.with("loud"), (loud * 2.0).sqrt().min(1.0), 0.1) } else { (ui.input(|i| i.time) as f32 * 2.8).sin() * 0.3 + 0.4 };
+            if film.is_none() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(if live { 60 } else { 16 }));
+                ui.painter().circle_filled(at.center(), 20.0 + 7.0 * wave, theme::alpha(GREEN, 50));
+                ui.painter().circle_filled(at.center(), 19.0 + 3.5 * wave, theme::alpha(GREEN, 90));
+            }
+            chat_face(ui, &mut self.pictures, &self.c.core, &id, at);
+            let g = ui.painter();
+            let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), theme::semibold(14.5), Color32::WHITE);
+            job.wrap = egui::text::TextWrapping::truncate_at_width((row.width() - 58.0 - 88.0).max(20.0));
+            let text = g.layout_job(job);
+            g.galley(egui::pos2(row.left() + 56.0, row.center().y - 1.0 - text.size().y), text, Color32::WHITE);
+            let ink = if live { theme::mix(GREEN, Color32::WHITE, 0.35) } else { Color32::from_white_alpha(170) };
+            g.text(row.left_center() + vec2(56.0, 2.0), Align2::LEFT_TOP, &state, FontId::proportional(13.0), ink);
+            let side = Rect::from_min_max(egui::pos2(row.right() - 80.0, row.top()), row.max);
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(side).layout(Layout::left_to_right(Align::Center)));
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let look = if muted { (Color32::WHITE, NIGHT) } else { (GLASS, Color32::WHITE) };
+            let mute = knob(&mut ui, if muted { icon::MICROPHONE_SLASH } else { icon::MICROPHONE }, tr(if muted { "Mic on" } else { "Mic off" }), 36.0, 1.0, look).1;
+            let stop = knob(&mut ui, icon::PHONE_DISCONNECT, tr("Hang up"), 36.0, 1.0, (RED, Color32::WHITE)).1;
+            (open.clicked(), mute, stop)
         }).inner;
         if stop {
             self.c.core.end_call();
             self.c.core.end_room();
+        } else if mute {
+            if let Some(t) = self.table.as_mut().filter(|_| self.c.core.room.is_some()) {
+                t.mute(!muted);
+            } else if let Some(r) = &mut self.ring {
+                r.mute(!muted);
+            }
         } else if open {
-            if let Some(r) = &mut self.ring { r.small = false; }
-            if let Some(t) = &mut self.table { t.small = false; }
+            if let Some(r) = &mut self.ring {
+                r.small = false;
+            }
+            if let Some(t) = &mut self.table {
+                t.small = false;
+            }
         }
     }
 
@@ -379,10 +418,7 @@ impl Unlocked {
                 [mute, camera, stop] = dock_ui(ui, rect, ring.muted, ring.camera.is_some());
                 end = stop;
                 if mute {
-                    ring.muted = !ring.muted;
-                    if let Some((_, studio)) = &ring.rtc {
-                        studio.mute(ring.muted);
-                    }
+                    ring.mute(!ring.muted);
                 }
                 let r = Rect::from_min_size(rect.min + vec2(20.0, 20.0), Vec2::splat(40.0));
                 ring.small = knob(&mut ui.new_child(egui::UiBuilder::new().max_rect(r)), icon::CARET_DOWN, tr("Minimize"), 40.0, 1.0, (DOCK, Color32::WHITE)).1;

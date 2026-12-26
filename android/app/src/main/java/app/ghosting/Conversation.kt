@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,8 +44,10 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -466,7 +469,7 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
             }
         }
         // Messages scroll under the clock and the icons: keep those readable.
-        Box(Modifier.fillMaxWidth().background(LocalSkin.current.back.copy(alpha = 0.88f)).statusBarsPadding())
+        Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(LocalSkin.current.back.copy(alpha = 0.88f)))
         held?.let { h ->
             val live = chat.accepted && !chat.left && !chat.blocked && h.m.kind != MsgKind.DELETED
             HoldMenu(s, chat, h, live, { held = null }, onMore = { reacting = h.m }, onReply = { if (editing != null) edit(null); reply = h.m.id }, onEdit = { edit(h.m) }, onForward = { forwarding = h.m }, onSave = { onSave(h.m) }) { removing = h.m }

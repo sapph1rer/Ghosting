@@ -36,7 +36,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -45,6 +47,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,9 +66,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -78,6 +82,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.Button
@@ -91,12 +96,15 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
@@ -104,26 +112,36 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import kotlinx.coroutines.delay
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
@@ -325,6 +343,16 @@ class Rtc(studio: Studio, s: CallSetupView, most: Int, private val onSdp: (Strin
     private fun made(f: (SessionDescription) -> Unit) = object : Observer() { override fun onCreateSuccess(d: SessionDescription) = f(d) }
     private fun done(f: () -> Unit) = object : Observer() { override fun onSetSuccess() = f() }
 
+    /** How loud the other side is right now, from 0 to 1. */
+    fun level(got: (Float) -> Unit) {
+        if (closed) return
+        pc.getStats { all ->
+            val sound = all.statsMap.values.firstOrNull { it.type == "inbound-rtp" && it.members["kind"] == "audio" }
+            val loud = (sound?.members?.get("audioLevel") as? Double ?: 0.0).toFloat()
+            later { got(loud) }
+        }
+    }
+
     fun answered(sdp: String) = pc.setRemoteDescription(done {}, SessionDescription(SessionDescription.Type.ANSWER, sdp))
 
     fun close() {
@@ -359,8 +387,12 @@ class Calls(private val s: AppState, private val app: Context) {
         private set
     var camera by mutableStateOf(false)
         private set
-    /** Behind a bar on top, while the chats are used. */
+    /** In a small window, while the chats are used. */
     var small by mutableStateOf(false)
+    /** That window: at the right side, how far down (0 to 1), and all but a tab of it behind the edge. */
+    var right by mutableStateOf(true)
+    var down by mutableFloatStateOf(0.04f)
+    var tucked by mutableStateOf(false)
     /** The app would have locked itself, but for the call. */
     var owed = false
     private val audio = app.getSystemService(AudioManager::class.java)
@@ -389,7 +421,9 @@ class Calls(private val s: AppState, private val app: Context) {
     /** Not on a locked phone: the chats are behind it. */
     fun shrink() {
         s.lookAtLock()
-        if (!s.phoneLocked) small = true
+        if (s.phoneLocked) return
+        tucked = false
+        small = true
     }
 
     fun end() = s.act { if (room != null) it.endRoom() else it.endCall() }
@@ -685,7 +719,7 @@ fun CallLayer(s: AppState, activity: MainActivity) {
     calls.room?.let { return RoomScreen(s, it, locked, take) }
     val c = calls.now ?: return
     val state = stateText(c, s.tick)
-    if (calls.small && c.step != CallStep.RINGING && !locked) return
+    if (calls.small && c.step != CallStep.RINGING && !locked) return Mini(calls, c.name, state, s.photo(c.peer, c.photo), false, c.step == CallStep.LIVE, calls.rtc?.theirs?.takeIf { c.theirCamera && c.step == CallStep.LIVE })
     BackHandler { if (c.step != CallStep.RINGING) calls.shrink() }
     val (rtc, studio) = calls.rtc to calls.studio
     val film = rtc?.theirs?.takeIf { c.theirCamera && c.step == CallStep.LIVE }
@@ -731,26 +765,116 @@ fun CallLayer(s: AppState, activity: MainActivity) {
     }
 }
 
-/** The call made small, in a row of its own above the page: it covers no title and no message. */
+/** The call made small: a window over the chats that goes where it is dragged, or behind the edge. A tap opens the call. */
 @Composable
-fun SmallBar(s: AppState) {
-    val calls = s.calls
-    val (r, c) = calls.room to calls.now
-    val (name, state) = if (r != null) r.name to stateText(r, s.tick) else if (c != null) c.name to stateText(c, s.tick) else return
-    val photo = if (r != null) s.photo(r.chat, r.photo) else c?.let { s.photo(it.peer, it.photo) }
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
-        Row(
-            Modifier.fillMaxWidth().clickable(onClickLabel = tr("Open")) { calls.small = false }.statusBarsPadding().padding(horizontal = 14.dp, vertical = 6.dp),
-            Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
-        ) {
-            Avatar(name, 34.dp, r != null, photo)
-            Row(Modifier.weight(1f), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                Text(name, Modifier.weight(1f, false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                Text(state, color = if (LocalDark.current) Color(0xFF7FD6A0) else Color(0xFF1B7A45), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+private fun Mini(calls: Calls, name: String, state: String, photo: ImageBitmap?, group: Boolean, live: Boolean, film: VideoTrack?) = BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(MINI_GAP, MINI_TOP, MINI_GAP, MINI_LOW)) {
+    val density = LocalDensity.current
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    var drag by remember { mutableStateOf<Offset?>(null) }
+    val gap = with(density) { MINI_GAP.toPx() }
+    val far = Offset((constraints.maxWidth - size.width).toFloat(), (constraints.maxHeight - size.height).coerceAtLeast(0).toFloat())
+    val over = if (calls.tucked) gap else 0f
+    val home = Offset(if (calls.right) far.x + over else -over, far.y * calls.down)
+    val at by animateOffsetAsState(drag ?: home, if (drag != null) snap() else spring(dampingRatio = 0.78f, stiffness = 380f), label = "mini")
+    val move by rememberUpdatedState { by: Offset ->
+        drag = drag?.let { Offset((it.x + by.x).coerceIn(-size.width * 0.6f, far.x + size.width * 0.6f), (it.y + by.y).coerceIn(0f, far.y)) }
+    }
+    val drop by rememberUpdatedState { speed: Velocity ->
+        drag?.let {
+            // Where it would roll to.
+            val to = it + Offset(speed.x, speed.y) * 0.12f
+            calls.tucked = if (calls.tucked) abs(it.x - home.x) < size.width / 2
+                else (it.x < 0f && to.x < -size.width * 0.35f) || (it.x > far.x && to.x > far.x + size.width * 0.35f)
+            calls.right = to.x > far.x / 2
+            calls.down = if (far.y > 0f) (to.y / far.y).coerceIn(0f, 1f) else 0f
+        }
+        drag = null
+    }
+    val begin by rememberUpdatedState { drag = at }
+    var there by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { there = true }
+    val come by animateFloatAsState(if (there) 1f else 0f, spring(dampingRatio = 0.7f, stiffness = 420f), label = "come")
+    val lift by animateFloatAsState(if (drag != null) 1.05f else 1f, label = "lift")
+    val shape = if (!calls.tucked) RoundedCornerShape(26.dp) else if (calls.right) RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp) else RoundedCornerShape(topEnd = 22.dp, bottomEnd = 22.dp)
+    Surface(
+        { if (calls.tucked) calls.tucked = false else calls.small = false },
+        Modifier.offset { IntOffset(at.x.roundToInt(), at.y.roundToInt()) }.onSizeChanged { size = it }
+            .graphicsLayer { val z = (0.7f + 0.3f * come) * lift; scaleX = z; scaleY = z; alpha = come.coerceIn(0f, 1f) }
+            .pointerInput(Unit) {
+                val speed = VelocityTracker()
+                var finger = Offset.Zero // the window may be held back at a side
+                detectDragGestures(
+                    onDragStart = { speed.resetTracking(); begin() },
+                    onDragEnd = { drop(speed.calculateVelocity()) },
+                    onDragCancel = { drag = null },
+                ) { change, by ->
+                    change.consume()
+                    move(by)
+                    finger += by
+                    speed.addPosition(change.uptimeMillis, finger)
+                }
             }
-            Knob(Icons.Filled.CallEnd, tr("Hang up"), RED, Color.White, 36.dp) { calls.end() }
+            .semantics { onClick(tr("Open"), null) },
+        shape = shape, color = DOCK, contentColor = Color.White, shadowElevation = 12.dp, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+    ) {
+        if (calls.tucked) Column(Modifier.padding(horizontal = 9.dp, vertical = 10.dp), Arrangement.spacedBy(5.dp), Alignment.CenterHorizontally) {
+            Avatar(name, 34.dp, group, photo)
+            Text(state.takeIf { live } ?: "…", color = SOFT_GREEN, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        } else if (film != null && calls.studio != null) MiniFilm(calls, film, calls.studio!!, state)
+        else Column(Modifier.width(144.dp).padding(start = 10.dp, end = 10.dp, bottom = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.fillMaxWidth().height(92.dp), Alignment.Center) {
+                Voice(calls, live) { Avatar(name, 54.dp, group, photo) }
+                Icon(Icons.Filled.OpenInFull, null, Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 2.dp).size(13.dp), tint = Color.White.copy(alpha = 0.45f))
+            }
+            Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(state, color = if (live) SOFT_GREEN else Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(6.dp))
+            MiniKnobs(calls)
         }
     }
+}
+
+private val MINI_GAP = 10.dp
+/** Clear of the name above, and of the writing line or the tabs below. */
+private val MINI_TOP = 66.dp
+private val MINI_LOW = 82.dp
+private val SOFT_GREEN = Color(0xFF7FD6A0)
+
+@Composable
+private fun MiniKnobs(calls: Calls) = Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val (fill, ink) = if (calls.muted) Color.White to NIGHT else Color(0xFF383D43) to Color.White
+    Knob(if (calls.muted) Icons.Filled.MicOff else Icons.Filled.Mic, tr(if (calls.muted) "Mic on" else "Mic off"), fill, ink, 40.dp, 54.dp) { calls.mute(!calls.muted) }
+    Knob(Icons.Filled.CallEnd, tr("Hang up"), RED, Color.White, 40.dp, 54.dp) { calls.end() }
+}
+
+/** Their picture, small. */
+@Composable
+private fun MiniFilm(calls: Calls, film: VideoTrack, studio: Studio, state: String) = Box(Modifier.size(144.dp, 212.dp)) {
+    key(film, studio) { AndroidView({ SmallFilm(it, studio.egl, film) }, Modifier.fillMaxSize(), onRelease = { it.release() }) }
+    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(84.dp).background(Brush.verticalGradient(listOf(Color.Transparent, NIGHT.copy(alpha = 0.75f)))))
+    Text(state, Modifier.padding(10.dp).background(NIGHT.copy(alpha = 0.6f), CircleShape).padding(horizontal = 9.dp, vertical = 3.dp), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) { MiniKnobs(calls) }
+}
+
+/** Rings around the face that grow with the voice; they breathe until someone is there. */
+@Composable
+private fun Voice(calls: Calls, live: Boolean, face: @Composable () -> Unit) {
+    var loud by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(live) {
+        while (live) {
+            withFrameNanos {} // not while nobody looks
+            loud *= 0.6f
+            (listOfNotNull(calls.rtc) + calls.links.values).forEach { it.level { v -> loud = maxOf(loud, v) } }
+            delay(120)
+        }
+    }
+    val size = if (live) animateFloatAsState(sqrt(loud * 2f).coerceAtMost(1f), spring(stiffness = 300f), label = "loud")
+        else rememberInfiniteTransition(label = "wait").animateFloat(0.1f, 0.7f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), "wait")
+    Box(Modifier.drawBehind {
+        val r = this.size.minDimension / 2
+        drawCircle(SOFT_GREEN.copy(alpha = 0.10f), r + 6.dp.toPx() + 12.dp.toPx() * size.value)
+        drawCircle(SOFT_GREEN.copy(alpha = 0.22f), r + 3.dp.toPx() + 6.dp.toPx() * size.value)
+    }) { face() }
 }
 
 @Composable
@@ -906,7 +1030,7 @@ private fun RoomScreen(s: AppState, r: RoomView, locked: Boolean, take: (Boolean
     val calls = s.calls
     val state = stateText(r, s.tick)
     val photo = s.photo(r.chat, r.photo)
-    if (calls.small && !r.ringing && !locked) return
+    if (calls.small && !r.ringing && !locked) return Mini(calls, r.name, state, photo, true, r.people.any { it.live }, r.people.firstNotNullOfOrNull { p -> calls.links[p.link]?.theirs?.takeIf { p.camera && p.live } })
     BackHandler { if (!r.ringing) calls.shrink() }
     val studio = calls.studio
     Box(Modifier.fillMaxSize().background(NIGHT).clickable(remember { MutableInteractionSource() }, null) {}) {

@@ -134,6 +134,7 @@ impl Unlocked {
         let p = theme::of(ui);
         let frame = Frame::new().fill(p.low).inner_margin(Margin::symmetric(10, 12));
         egui::Panel::left("settings_nav").exact_size(310.0).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
+            self.call_card(ui);
             let (t, from) = (theme::appear(ui.ctx(), egui::Id::unique("settings_nav"), 0.24), theme::mark(ui));
             ui.multiply_opacity(t);
             let me = self.c.core.me.clone().unwrap_or_default();

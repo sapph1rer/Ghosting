@@ -11,12 +11,31 @@ pub(super) struct Table {
     links: HashMap<String, Rtc>,
     studio: Option<Studio>,
     camera: Option<Camera>,
-    muted: bool,
+    pub(super) muted: bool,
     pub(super) small: bool,
     tone: Option<Tone>,
     /// By account.
     films: HashMap<String, egui::TextureHandle>,
     mine: Option<egui::TextureHandle>,
+}
+
+impl Table {
+    pub(super) fn mute(&mut self, on: bool) {
+        self.muted = on;
+        if let Some(s) = &self.studio {
+            s.mute(on);
+        }
+    }
+
+    /// The picture of one of the others.
+    pub(super) fn a_film(&self) -> Option<egui::TextureHandle> {
+        self.films.iter().min_by_key(|(who, _)| *who).map(|(_, t)| t.clone())
+    }
+
+    /// The loudest of the others right now.
+    pub(super) fn loud(&self) -> f32 {
+        self.links.values().map(Rtc::loud).fold(0.0, f32::max)
+    }
 }
 
 /// Wider than this isn't worth sending to several people at once.
@@ -56,7 +75,7 @@ fn grid(area: Rect, n: usize) -> Vec<Rect> {
 }
 
 /// The middle of a picture, in the shape of `at`.
-fn middle(size: Vec2, at: Rect) -> Rect {
+pub(super) fn middle(size: Vec2, at: Rect) -> Rect {
     let (a, b) = (size.x / size.y, at.width() / at.height());
     let part = if a > b { vec2(b / a, 1.0) } else { vec2(1.0, a / b) };
     Rect::from_center_size(egui::pos2(0.5, 0.5), part)
@@ -232,10 +251,7 @@ impl Unlocked {
                 [mute, camera, stop] = dock_ui(ui, rect, table.muted, table.camera.is_some());
                 end = stop;
                 if mute {
-                    table.muted = !table.muted;
-                    if let Some(s) = &table.studio {
-                        s.mute(table.muted);
-                    }
+                    table.mute(!table.muted);
                 }
                 let at = Rect::from_min_size(rect.min + vec2(20.0, 20.0), Vec2::splat(40.0));
                 table.small = knob(&mut ui.new_child(egui::UiBuilder::new().max_rect(at)), icon::CARET_DOWN, tr("Minimize"), 40.0, 1.0, (DOCK, Color32::WHITE)).1;

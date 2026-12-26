@@ -469,7 +469,6 @@ impl Unlocked {
         self.ctx = ui.ctx().clone();
         self.finish_work();
         self.shortcuts(ui.ctx(), &mut out);
-        self.call_bar(ui);
         self.rail(ui, &mut out, hello.lock_off);
         if self.settings_open {
             self.settings_page(ui, prefs, hello, &mut out);
@@ -743,6 +742,7 @@ impl Unlocked {
         let p = theme::of(ui);
         let frame = Frame::new().fill(p.low).inner_margin(Margin::symmetric(10, 12));
         egui::Panel::left("chats").default_size(320.0).size_range(260.0..=420.0).show_separator_line(false).frame(frame).show(ui, |ui| {
+            self.call_card(ui);
             let (t, from) = (theme::appear(ui.ctx(), egui::Id::unique("chat_list"), 0.24), theme::mark(ui));
             ui.multiply_opacity(t);
             self.picked.retain(|id| self.c.core.chats.contains_key(id));
