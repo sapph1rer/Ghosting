@@ -71,7 +71,7 @@ What is left to check is step 1: did the ID really come from your friend? That i
 - An optional recovery phrase of 12 random words (155 bits) unlocks it too.
 - Quick unlock wraps the data key with Android Keystore or Windows Hello.
 - An optional emergency password erases the profile when it is typed instead of yours. The file doesn't show whether one is set.
-- If you turn the app lock off, the data key is wrapped only by Android Keystore or Windows (DPAPI). Then anybody who can use the device or your Windows account can read your chats.
+- The app lock is off until you turn it on. While it is off, the data key is wrapped only by Android Keystore or Windows (DPAPI), and anybody who can use the device or your Windows account can read your chats. Quick unlock and the emergency password need the lock.
 
 ### 3.4 Several devices, loss and removal
 
@@ -129,7 +129,7 @@ The app reads a small note from our website about the newest version. It install
 | Someone listening on the network | Read anything, or see whom you write to | See that your address uses Ghosting, when and how much |
 | Someone who records today, for a quantum computer later | Open messages between two 0.6.0 devices | Impersonate you once they *have* such a computer: signatures are classical (Ed25519) |
 | Someone who swaps an ID on its way to you | Stay hidden once you compare safety numbers | Fool you until then |
-| Someone who holds your locked device | Read it without your password, phrase or fingerprint | Try passwords, slowly. So choose a long one |
+| Someone who holds your device, with the app lock on and locked | Read it without your password, phrase or fingerprint | Try passwords, slowly. So choose a long one |
 | Somebody you chat with | See your IP address; ring you before you accept them | Keep, copy or photograph what you send; use a changed app that ignores timers and deletion |
 
 **Not covered:** a device with malware on it, a dishonest keyboard, somebody watching your screen, somebody able to watch the whole network at once, and a flood bigger than the server's line.

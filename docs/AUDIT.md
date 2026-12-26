@@ -27,7 +27,7 @@ The shorter version for everybody is the [whitepaper](whitepaper.en.md).
 | Relay operator, or someone who took over the server | Read content, names, file names; learn who sent an envelope; add a device to an account; swap a key unnoticed; publish a fake update | See addresses, times, padded sizes, which devices form an account; delay, drop or withhold messages; withhold one-time keys, so that the last-resort bundle is used; answer "account unknown" |
 | Someone listening on the network | Read or link anything beyond "this address uses the relay" | See that, and the timing and padded size of traffic |
 | Someone recording today for a quantum computer later | Open sessions between two 0.6.0 devices, envelopes or TLS | Forge nothing in the past: signatures are Ed25519, so only an attacker with a quantum computer *now* could impersonate |
-| Someone with the locked device or its files | Read the profile without the password, phrase or platform key | Attack the password offline (Argon2id, 64 MiB, t=3) |
+| Someone with the device or its files, app lock on and locked | Read the profile without the password, phrase or platform key | Attack the password offline (Argon2id, 64 MiB, t=3) |
 | A contact | Learn my IP address, also during a call; learn that I blocked them directly; ring or see my online state before I accept them | Keep, copy or photograph what I sent; ignore "delete for everyone", timers and view-once with a modified app |
 | Someone with a group's invite link | Join without the inviter's device being online | Join while it is |
 
@@ -129,7 +129,7 @@ systemd unit gives the program no home, no capabilities, no core dumps and no sw
 6. **Device lists are not transparent**: the relay can show an old list for 60 s, or none. It can't show a false one.
 7. **Read receipts and "typing" can't be turned off** (a product decision; one to one only for people who accepted each other).
 8. **"Typing" and receipts are marked as such to the relay**, so that they don't wake sleeping phones.
-9. **App lock off**: the data key is then wrapped only by DPAPI or Android Keystore, and any program in the same Windows account can unwrap it.
+9. **App lock off** (the default for new profiles since 0.7.0; the user's choice): the data key is then wrapped only by DPAPI or Android Keystore, and any program in the same Windows account can unwrap it.
 10. **libwebrtc and libsignal are large**. libwebrtc comes prebuilt: from LiveKit for Windows (SHA-256 pinned in
    `tools/get-webrtc.ps1`), from webrtc-sdk on Maven for Android.
 11. The Windows installer is not code-signed. Updates are: Ed25519 over version, size and SHA-256 (`engine/src/update.rs`).

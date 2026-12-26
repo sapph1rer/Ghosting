@@ -13,7 +13,7 @@ A private messenger for Windows and Android. Everything is encrypted on your dev
 - Several devices for one account, each with its own keys
 - View-once photos, disappearing messages, stories, polls, voice messages, scheduled messages
 - Tor built in, with one switch
-- Everything on the device encrypted (Argon2id, AES-256-GCM), with quick unlock and an emergency password
+- Everything on the device encrypted (Argon2id, AES-256-GCM), with an optional app lock, quick unlock and an emergency password
 
 We use published protocols and well-known libraries, and design no cryptography of our own.
 

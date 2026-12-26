@@ -8,6 +8,12 @@ New
 
 - Voice and video calls in groups, up to four people. Everyone is connected to each of the others with a separate key.
 - Links in messages can be tapped. With Tor on, the app first asks whether to open them outside of it.
+- Send several pictures and videos from the gallery at once, on the phone too.
+
+Changed
+
+- The app lock is off for new profiles; turn it on in Settings > Privacy and security. Existing ones stay as they are. Turning it on asks for your password.
+- Notifications show the message unless you chose otherwise. On a locked phone screen it stays hidden, as before. Existing PCs keep their setting.
 
 Safer
 
