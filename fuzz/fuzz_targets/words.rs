@@ -1,7 +1,7 @@
 //! Texts, envelopes and what the relay reads.
 #![no_main]
 #![allow(dead_code)]
-#[path = "../../engine/src/envelope.rs"]
+#[path = "../../proto/src/envelope.rs"]
 mod envelope;
 #[path = "../../engine/src/links.rs"]
 mod links;

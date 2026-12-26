@@ -761,6 +761,12 @@ mod tests {
         until("junk goes", &mut [&mut d], |_| rows(&relay, "tickets") == 1);
         until("in the list", &mut [&mut d], |c| c[0].tickets.cases.len() == 1);
         assert!(d.take_news() == [News::Ticket("no sound in calls".into())] && d.tickets.cases[0].kind == "bug" && !d.tickets.cases[0].web);
+        // A device linked later answers too.
+        let mut e = create(&dir, "e.db", &url, true);
+        until("online", &mut [&mut e], |c| c[0].online);
+        d.link_device(&e.core.link_code(), false).unwrap();
+        until("the inbox on it", &mut [&mut d, &mut e], |c| c[1].tickets.cases.len() == 1);
+        drop(e);
         d.open_case(Some(&id));
         until("opened", &mut [&mut d], |c| c[0].tickets.case.as_ref().unwrap().loaded);
         let n = &d.tickets.case.as_ref().unwrap().notes;

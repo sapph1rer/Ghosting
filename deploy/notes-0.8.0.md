@@ -1,0 +1,12 @@
+- **Windows 10/11 (64-bit):** `Ghosting-0.8.0-windows-x64-setup.exe`
+- **Android 8.0+:** `Ghosting-0.8.0-android.apk`
+
+New: report a problem without leaving the app. Write, add pictures and send, all on one page, and the answer comes back to the same place. Everything is encrypted on your device, and your ID isn't in it.
+
+The website has a [form](https://ghostrelay.link/en/support/) for it too. No account is needed; you get a secret page where the answer appears.
+
+What came with 0.7.1, such as calls that reconnect by themselves, is in the [changelog](https://github.com/sapph1rer/Ghosting/blob/main/CHANGELOG.md).
+
+The Windows installer has no code-signing certificate yet, so SmartScreen may warn about an unknown publisher. Compare the file with `SHA256SUMS.txt` first. That list is signed: [how to check it](https://ghostrelay.link/en/releases/). `build.json` says what the files were built from and with.
+
+Website: https://ghostrelay.link/ · Support: orion_you34@proton.me
