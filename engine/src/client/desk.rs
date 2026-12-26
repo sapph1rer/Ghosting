@@ -119,6 +119,8 @@ pub struct Tickets {
     pub(super) board_looked: Option<Instant>,
     /// The number of the board that the relay has from me.
     pub(super) published: u64,
+    /// My other devices were sent the owner's key since the app was started.
+    pub(super) shared: bool,
     pub cases: Vec<Case>,
     pub case: Option<OpenCase>,
     pub(super) news: Vec<News>,
@@ -144,7 +146,7 @@ impl Tickets {
 
 impl Default for Tickets {
     fn default() -> Self {
-        Tickets { jobs: VecDeque::new(), busy: false, resume: Instant::now(), looked: None, desk_looked: None, board_looked: None, published: 0, cases: vec![], case: None, news: vec![], shown: vec![], dash_looked: None, watched: None, logins: vec![], orders: vec![], live: None }
+        Tickets { jobs: VecDeque::new(), busy: false, resume: Instant::now(), looked: None, desk_looked: None, board_looked: None, published: 0, shared: false, cases: vec![], case: None, news: vec![], shown: vec![], dash_looked: None, watched: None, logins: vec![], orders: vec![], live: None }
     }
 }
 

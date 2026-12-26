@@ -814,6 +814,10 @@ mod tests {
         until("online", &mut [&mut e], |c| c[0].online);
         d.link_device(&e.core.link_code(), false).unwrap();
         until("the inbox on it", &mut [&mut d, &mut e], |c| c[1].tickets.cases.len() == 1);
+        // One that ran an older version back then gets the owner's key when the owner's app is next started.
+        (e.core.v2.owned, e.core.v2.pass) = (None, None);
+        d.tickets = Default::default();
+        until("the owner on it", &mut [&mut d, &mut e], |c| c[1].is_owner() && c[1].is_desk() && c[0].tickets.cases.len() == 1);
         drop(e);
         d.open_case(Some(&id));
         until("opened", &mut [&mut d], |c| c[0].tickets.case.as_ref().unwrap().loaded);

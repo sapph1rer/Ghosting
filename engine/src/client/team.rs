@@ -304,6 +304,10 @@ impl Client {
         if !self.is_owner() {
             return;
         }
+        // One that ran a version from before all this threw it away the first time.
+        if !std::mem::replace(&mut self.tickets.shared, true) {
+            self.core.share_desk();
+        }
         let t = &mut self.tickets;
         if t.published < self.core.v2.board.seq && !t.jobs.iter().any(|j| matches!(j, Asked::Publish(_))) {
             t.jobs.push_front(Asked::Publish(self.core.v2.board.seq));
