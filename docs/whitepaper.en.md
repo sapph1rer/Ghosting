@@ -75,10 +75,11 @@ What is left to check is step 1: did the ID really come from your friend? That i
 
 ### 3.4 Several devices, loss and removal
 
-- Each linked device has its own keys. Private keys are never copied from one to another.
+- Each linked device has its own keys. Those are never copied from one to another.
 - The main device can remove any other. That device's name leaves the signed list, group keys are renewed, and it erases itself when it is next online.
 - A linked device that signs out asks the main device to remove it in the same way, then erases its own data. Signing out on the main device erases the account there; only a backup brings it back.
-- The account key exists on the main device and in a backup you make yourself, encrypted with the recovery phrase. If both are lost, devices can't be managed any more. There is no way to change an account key.
+- You can make another of your devices the main one, with your password. The account key then travels to it in an end-to-end encrypted message like any other. The old main device deletes its copy only after it has seen a device list signed by the new one with itself in first place, so the key is never nowhere, and for that moment it is in both.
+- The account key exists on the main device and in the backups you make yourself, encrypted with the recovery phrase. A backup written every day is the same kind of file, in a folder you choose. These files are outside of the app: neither the emergency password nor signing out erases them. If both are lost, devices can't be managed any more. There is no way to change an account key.
 
 ## 4. Protocol
 

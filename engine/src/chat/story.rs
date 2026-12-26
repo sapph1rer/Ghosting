@@ -80,7 +80,7 @@ impl Core {
         }
         let body = match body {
             Body::Text(t) if t.chars().count() <= MAX_STORY_TEXT => MsgBody::Text(t),
-            Body::File { .. } => match file_body(body)? {
+            Body::File { .. } => match self.hold(file_body(body)?) {
                 b if !b.is_once() && matches!(&b, MsgBody::File { name, .. } if is_visual(name)) => b,
                 _ => return Err("bad story".into()),
             },

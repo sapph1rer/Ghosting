@@ -275,6 +275,26 @@ impl Client {
         self.core.backup(messages)
     }
 
+    /// Make another device of mine the main one. The password, because whoever has that device then has the account. Slow (Argon2id).
+    pub fn hand_over(&mut self, password: &str, device: &str) -> Result<(), String> {
+        if !self.vault.is_password(password) {
+            return Err("Wrong password".into());
+        }
+        self.core.hand_over(device)?;
+        self.save()
+    }
+
+    /// The same for a new device that shows its link code: linked with everything said so far, then the main one.
+    pub fn move_to(&mut self, password: &str, code: &str) -> Result<(), String> {
+        if !self.vault.is_password(password) {
+            return Err("Wrong password".into());
+        }
+        let device = self.core.link_device(code)?;
+        self.send_history(&device)?;
+        self.core.hand_over(&device)?;
+        self.save()
+    }
+
     /// Typed instead of the password, `duress` erases this profile and opens an empty one. Slow (Argon2id).
     pub fn set_duress(&mut self, password: &str, duress: &str) -> Result<(), String> {
         if duress.chars().count() < MIN_PASSWORD {

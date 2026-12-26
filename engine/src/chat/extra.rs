@@ -7,6 +7,7 @@ const MAX_EARLY: usize = 200;
 const MAX_MEMBERS: usize = 200;
 const MAX_NAME: usize = 40;
 const MAX_FOLDERS: usize = 20;
+const MAX_PINS: usize = 5;
 /// How far ahead of our clock the number of a group change may be. An admin who sent a huge one could
 /// otherwise lock everybody else out.
 const CLOCK_SLACK: u64 = 86400;
@@ -68,6 +69,18 @@ struct Backup {
     owned: Option<crate::client::Owned>,
     server: String,
     proxy: Option<String>,
+}
+
+/// What stays readable for everyone: nothing taken back, and nothing that can be looked at only once.
+pub fn can_pin(m: &Msg) -> bool {
+    !m.body.is_once() && matches!(m.body, MsgBody::Text(_) | MsgBody::File { .. } | MsgBody::Poll(_))
+}
+
+/// The person a message made by `send_contact` is about: ID and name. What is in it is only what the sender says.
+pub fn contact_in(text: &str) -> Option<(String, String)> {
+    let (id, name) = text.strip_prefix(CONTACT_PREFIX)?.split_once(':')?;
+    let name = clean_name(name);
+    (valid_id(id) && !name.is_empty()).then(|| (id.to_string(), name))
 }
 
 /// One line, no invisible characters that could reorder or hide text around it.
@@ -550,6 +563,64 @@ impl Core {
 
     // ---------- files, looks ----------
 
+    /// Somebody I know, as a message: text that older apps show too, and that can be pasted where a contact is added.
+    pub fn send_contact(&mut self, chat: &str, id: &str) -> Result<(), String> {
+        if !self.chats.get(id).is_some_and(|c| c.group.is_none()) || self.is_notes(id) {
+            return Err("No longer available".into());
+        }
+        self.send_text(chat, format!("{CONTACT_PREFIX}{id}:{}", self.title(id)));
+        Ok(())
+    }
+
+    /// Whether a file of this name may download by itself now.
+    fn may_load(&self, name: &str) -> bool {
+        // Small, and nobody wants to tap a voice message twice.
+        if name.starts_with("voice_") || name.starts_with("sticker_") {
+            return true;
+        }
+        match if is_visual(name) && !is_video(name) { self.v2.load_photos } else { self.v2.load_files } {
+            Load::Always => true,
+            Load::Wifi => !self.metered,
+            Load::Never => false,
+        }
+    }
+
+    /// A file that just arrived waits for a tap if the user wants that.
+    pub(super) fn hold(&self, mut b: MsgBody) -> MsgBody {
+        if matches!(&b, MsgBody::File { name, .. } if !self.may_load(name)) {
+            b.parts_mut().into_iter().for_each(|f| f.state = FileState::Offered);
+        }
+        b
+    }
+
+    /// Whether this connection costs by the megabyte. The app says so whenever it changes.
+    pub fn set_metered(&mut self, on: bool) {
+        if std::mem::replace(&mut self.metered, on) != on {
+            self.sort_files();
+        }
+    }
+
+    pub fn set_load(&mut self, photos: Load, files: Load) {
+        (self.v2.load_photos, self.v2.load_files) = (photos, files);
+        self.sort_files();
+        self.dirty = true;
+    }
+
+    /// Start what may download now, and leave alone what may no longer. The big ones always wait for a tap.
+    fn sort_files(&mut self) {
+        let all = self.chats.values().flat_map(|c| &c.msgs).chain(&self.v2.stories);
+        let allowed: HashMap<String, bool> = all.filter_map(|m| match &m.body {
+            MsgBody::File { name, file, .. } if m.body.size() <= MAX_AUTO as u64 && matches!(file.state, FileState::Waiting | FileState::Offered) => Some((file.id.clone(), self.may_load(name))),
+            _ => None,
+        }).collect();
+        for f in self.chats.values_mut().flat_map(|c| &mut c.msgs).chain(&mut self.v2.stories).flat_map(|m| m.body.parts_mut()) {
+            if let Some(on) = allowed.get(&f.id) {
+                f.state = if *on { FileState::Waiting } else { FileState::Offered };
+                self.dirty = true;
+            }
+        }
+    }
+
     /// Download a big file now.
     pub fn fetch(&mut self, chat: &str, msg: &str) {
         let msgs = if chat == STORIES { Some(&mut self.v2.stories) } else { self.chats.get_mut(chat).map(|c| &mut c.msgs) };
@@ -639,6 +710,9 @@ impl Core {
                     c.msgs.append(&mut here.msgs);
                     here.msgs = c.msgs;
                     (here.pinned, here.muted, here.archived, here.ttl) = (here.pinned || c.pinned, here.muted || c.muted, here.archived || c.archived, here.ttl.or(c.ttl));
+                    c.pins.retain(|p| !here.pins.contains(p));
+                    c.pins.append(&mut here.pins);
+                    here.pins = c.pins;
                 }
             }
         }
@@ -733,7 +807,12 @@ impl Core {
         if c.group.is_some() != group.is_some() || c.group.as_ref().is_some_and(|m| !m.iter().any(|x| x == from)) {
             return Err("sender not in group".into());
         }
+        let pinned = matches!(&inner.body, Body::Pin { id, on: true } if !c.pins.contains(id));
         let found = c.change(from, &inner.body);
+        let pinned = pinned && matches!(&inner.body, Body::Pin { id, .. } if c.pins.contains(id));
+        if pinned {
+            self.say_pinned(&id, from);
+        }
         if let (false, Body::Vote { id: poll, choices }) = (found, inner.body) {
             if poll.len() > MAX_ID {
                 return Err("bad vote".into());
@@ -785,6 +864,35 @@ impl Core {
     pub fn vote(&mut self, chat: &str, poll: &str, choices: &[u8]) {
         self.accept_chat(chat);
         self.change(chat, Body::Vote { id: poll.into(), choices: choices.iter().copied().collect() });
+    }
+
+    /// Everybody in the chat sees it at the top, and who did it.
+    pub fn pin(&mut self, chat: &str, msg: &str, on: bool) {
+        self.accept_chat(chat);
+        let Some(c) = self.chats.get(chat).filter(|c| !c.left && c.pins.iter().any(|p| p == msg) != on) else { return };
+        if on && !c.msgs.iter().any(|m| m.id == msg && can_pin(m)) {
+            return;
+        }
+        self.change(chat, Body::Pin { id: msg.into(), on });
+        if on && self.pins(chat).iter().any(|m| m.id == msg) {
+            let me = self.me().to_string();
+            self.say_pinned(chat, &me);
+        }
+    }
+
+    fn say_pinned(&mut self, chat: &str, who: &str) {
+        let text = if Some(who) == self.me.as_deref() { "You pinned a message".into() } else { format!("Pinned a message: {}", self.name_of(who)) };
+        self.system(chat, &text);
+    }
+
+    pub fn is_pinned(&self, chat: &str, msg: &str) -> bool {
+        self.chats.get(chat).is_some_and(|c| c.pins.iter().any(|p| p == msg))
+    }
+
+    /// The pinned messages that are still here, the newest pin last.
+    pub fn pins(&self, chat: &str) -> Vec<&Msg> {
+        let Some(c) = self.chats.get(chat) else { return vec![] };
+        c.pins.iter().filter_map(|p| c.msgs.iter().find(|m| m.id == *p && can_pin(m))).collect()
     }
 
     /// Only my own polls.
@@ -1082,7 +1190,11 @@ impl Core {
     // ---------- account backup ----------
 
     pub fn set_backup_key(&mut self, key: Option<[u8; 32]>) {
-        self.v2.backup_key = key.map(b64);
+        let key = key.map(b64);
+        if key.is_some() && key != self.v2.backup_key {
+            self.v2.backup_at = 0; // the new words don't open an older one
+        }
+        self.v2.backup_key = key;
         self.dirty = true;
     }
 
@@ -1205,6 +1317,7 @@ impl Chat {
                 m.body = MsgBody::Deleted;
                 m.reactions.clear();
                 m.reply = None;
+                self.pins.retain(|p| p != id);
             }
             Body::Vote { id, choices } => {
                 let Some(m) = self.msgs.iter_mut().find(|m| m.id == *id) else { return false };
@@ -1229,6 +1342,13 @@ impl Chat {
                 m.body = MsgBody::Text(text.clone());
                 m.mentions = mentions.iter().filter(|m| m.len() <= MAX_ID).take(MAX_MENTIONS).cloned().collect();
                 m.edited = true;
+            }
+            Body::Pin { id, on } => {
+                self.pins.retain(|p| p != id);
+                if *on && self.msgs.iter().any(|m| m.id == *id && can_pin(m)) {
+                    self.pins.push(id.clone());
+                    self.pins.drain(..self.pins.len().saturating_sub(MAX_PINS));
+                }
             }
             _ => {}
         }

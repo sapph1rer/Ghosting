@@ -52,12 +52,14 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Cyclone
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Emergency
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Keyboard
@@ -75,16 +77,20 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -124,6 +130,9 @@ import androidx.core.net.toUri
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.unifiedpush.android.connector.UnifiedPush
+import uniffi.ghosting_ffi.DeviceView
+import uniffi.ghosting_ffi.Load
+import uniffi.ghosting_ffi.LoadView
 import uniffi.ghosting_ffi.qr
 import uniffi.ghosting_ffi.shortId
 import uniffi.ghosting_ffi.torProgress
@@ -216,7 +225,7 @@ fun SettingsScreen(s: AppState) {
         }
         Section {
             SettingRow(Icons.Filled.Devices, tr("Linked devices"), s.ghost?.devices()?.size?.takeIf { it > 1 }?.toString()) { s.screen = Screen.Devices }
-            SettingRow(Icons.Filled.Key, tr("Backup and recovery")) { s.screen = Screen.Backup }
+            SettingRow(Icons.Filled.Key, tr("Backup and recovery"), remember(s.tick) { backupState(s) }) { s.screen = Screen.Backup }
             SettingRow(Icons.Filled.Dns, tr("Connection"), if (s.online) null else tr("Connecting…")) { s.screen = Screen.Network }
         }
         val cases = remember(s.tick) { s.ghost?.takeIf { it.isDesk() }?.cases()?.count { it.fresh } }
@@ -496,6 +505,7 @@ private fun DuressDialog(s: AppState, on: Boolean, onClose: () -> Unit, onChange
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(tr("If you are forced to unlock, enter this instead. Everything here is erased at once and can't be undone."))
+                if (remember { s.ghost?.autoBackup() } != null) Text(tr("Backup files in your folder are not erased."), color = Tile.orange)
                 PasswordField(pass, tr("Your password")) { pass = it }
                 PasswordField(new, tr("Emergency password (8+ characters)")) { new = it }
                 PasswordField(confirm, tr("Confirm password")) { confirm = it }
@@ -526,31 +536,6 @@ private fun DuressDialog(s: AppState, on: Boolean, onClose: () -> Unit, onChange
         },
         dismissButton = { TextButton(onClose, enabled = !busy) { Text(tr("Cancel")) } },
     )
-}
-
-@Composable
-fun BackupScreen(s: AppState, activity: MainActivity) {
-    val scope = rememberCoroutineScope()
-    var recovery by remember { mutableStateOf(s.ghost?.hasRecovery() == true) }
-    var making by remember { mutableStateOf(false) }
-    val ready = remember(s.tick) { s.ghost?.canBackup() == true }
-    var messages by remember { mutableStateOf(true) }
-    val file = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val g = s.ghost
-        if (uri != null && g != null) scope.launch {
-            bg { writeTo(activity, uri, g.backup(messages)) }.onSuccess { s.toast = tr("Saved") }.onFailure { s.toast = errorText(it) }
-        }
-    }
-    Page(tr("Backup and recovery"), s) {
-        Section(note = tr("12 words that open your data if you forget the password.")) {
-            SettingRow(Icons.Filled.Key, tr("Recovery phrase"), onOff(recovery)) { making = true }
-        }
-        if (s.primary) Section(tr("Account backup"), if (ready) tr("Restoring needs your 12 words. Files are not included.") else tr("Create a new recovery phrase first.")) {
-            SwitchRow(Icons.Filled.Forum, tr("Include my messages"), messages, enabled = ready) { messages = it }
-            Box(Modifier.padding(16.dp)) { BigButton(tr("Save backup…"), ready) { file.launch("ghosting-${java.time.LocalDate.now()}.backup") } }
-        }
-    }
-    if (making) MakeRecoveryDialog(s, recovery, { making = false }) { recovery = it }
 }
 
 @Composable
@@ -605,12 +590,16 @@ private fun ThemeCard(mode: ThemeMode, on: Boolean, modifier: Modifier, onClick:
     }
 }
 
+private fun loadLabel(l: Load) = tr(when (l) { Load.ALWAYS -> "Always"; Load.WIFI -> "Only on Wi-Fi"; Load.NEVER -> "Never" })
+
 @Composable
 fun NetworkScreen(s: AppState) {
     val g = s.ghost ?: return
     val tor = remember(s.tick, s.online) { g.proxy() } == TOR
     var proxy by remember(tor) { mutableStateOf(if (tor) "" else g.proxy()) }
     var ready by remember { mutableIntStateOf(0) }
+    // Which of the two is being chosen; true: photos.
+    var loading by remember { mutableStateOf<Boolean?>(null) }
     if (tor && !s.online) LaunchedEffect(Unit) { while (true) { ready = torProgress()?.toInt() ?: 0; delay(400) } }
     Page(tr("Connection"), s) {
         Section {
@@ -619,6 +608,16 @@ fun NetworkScreen(s: AppState) {
         Section(note = tr("Hides your IP address from everyone, us included. Messages take a little longer.")) {
             val state = if (!tor) null else if (s.online) tr("Connected through Tor") else "${tr("Connecting to Tor…")} $ready%"
             SwitchRow(Icons.Filled.Cyclone, tr("Use Tor"), tor, sub = state) { on -> s.act { it.setNetwork(SERVER, if (on) TOR else "") } }
+        }
+        val load = remember(s.tick) { g.load() }
+        Section(tr("Download by itself"), tr("The rest waits until you ask for it. The server deletes files nobody fetched after 14 days.")) {
+            SettingRow(Icons.Filled.Image, tr("Photos"), loadLabel(load.photos)) { loading = true }
+            SettingRow(Icons.Filled.Description, tr("Videos and files"), loadLabel(load.files)) { loading = false }
+        }
+        loading?.let { photos ->
+            Choice(tr(if (photos) "Photos" else "Videos and files"), Load.entries, if (photos) load.photos else load.files, ::loadLabel, { loading = null }) { l ->
+                s.act { it.setLoad(if (photos) LoadView(l, load.files) else LoadView(load.photos, l)) }
+            }
         }
         AnimatedVisibility(!tor) {
             Column {
@@ -636,6 +635,9 @@ fun DevicesScreen(s: AppState) {
     val devices = remember(s.tick) { s.ghost?.devices() ?: emptyList() }
     var scanning by remember { mutableStateOf(false) }
     var revoke by remember { mutableStateOf<String?>(null) }
+    var menu by remember { mutableStateOf<String?>(null) }
+    var main by remember { mutableStateOf<DeviceView?>(null) }
+    val handing = remember(s.tick) { s.ghost?.handing() }
     var code by remember { mutableStateOf("") }
     var linking by remember { mutableStateOf<String?>(null) }
     Page(tr("Linked devices"), s) {
@@ -645,8 +647,21 @@ fun DevicesScreen(s: AppState) {
                 val phone = d.name.startsWith("Android")
                 SettingRow(
                     if (phone) Icons.Filled.Smartphone else Icons.Filled.Computer, d.name,
-                    sub = if (d.`this`) tr("This device") else shortId(d.id),
-                    trailing = if (s.primary && !d.`this`) ({ TextButton({ revoke = d.id }) { Text(tr("Revoke"), color = MaterialTheme.colorScheme.error) } }) else null,
+                    sub = when {
+                        d.id == handing -> tr("Waiting for it to take over…")
+                        d === devices.first() -> tr("Main device") + if (d.`this`) " · " + tr("This device") else ""
+                        d.`this` -> tr("This device")
+                        else -> shortId(d.id)
+                    },
+                    trailing = if (s.primary && !d.`this`) ({
+                        Box {
+                            IconButton({ menu = d.id }) { Icon(Icons.Outlined.MoreVert, tr("Menu")) }
+                            DropdownMenu(menu == d.id, { menu = null }, shape = RoundedCornerShape(16.dp)) {
+                                if (d.id != handing) DropdownMenuItem({ Text(tr("Make main")) }, { menu = null; main = d })
+                                DropdownMenuItem({ Text(tr("Revoke"), color = MaterialTheme.colorScheme.error) }, { menu = null; revoke = d.id })
+                            }
+                        }
+                    }) else null,
                 )
             }
         }
@@ -662,6 +677,7 @@ fun DevicesScreen(s: AppState) {
         linking = c
     }
     linking?.let { c -> LinkDialog(s, c) { linking = null } }
+    main?.let { d -> MainDeviceDialog(s, d) { main = null } }
     revoke?.let { id ->
         Confirm(tr("Revoke this device?"), tr("It can't read new messages any more and erases its data the next time it connects."), tr("Revoke"), { revoke = null }) { s.act { it.revokeDevice(id) } }
     }

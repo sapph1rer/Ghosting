@@ -70,6 +70,8 @@ pub struct ChatView {
     /// Names of those who are in this group's call right now.
     pub in_call: Vec<String>,
     pub video_call: bool,
+    /// IDs of the pinned messages, the oldest pin first.
+    pub pins: Vec<String>,
 }
 
 #[derive(uniffi::Record)]
@@ -284,6 +286,59 @@ pub enum MsgKind {
     Once,
     /// One that was looked at.
     Opened,
+    /// Somebody to add: `text` is what the sender calls them, `contact` the ID.
+    Contact,
+}
+
+/// What downloads by itself.
+#[derive(uniffi::Enum, Clone, Copy)]
+pub enum Load {
+    Always,
+    Wifi,
+    Never,
+}
+
+impl From<chat::Load> for Load {
+    fn from(l: chat::Load) -> Self {
+        match l {
+            chat::Load::Always => Self::Always,
+            chat::Load::Wifi => Self::Wifi,
+            chat::Load::Never => Self::Never,
+        }
+    }
+}
+
+impl From<Load> for chat::Load {
+    fn from(l: Load) -> Self {
+        match l {
+            Load::Always => Self::Always,
+            Load::Wifi => Self::Wifi,
+            Load::Never => Self::Never,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct LoadView {
+    pub photos: Load,
+    /// Videos and any other file. Voice messages and stickers always come by themselves.
+    pub files: Load,
+}
+
+/// Why to remind of a backup.
+#[derive(uniffi::Enum)]
+pub enum Remind {
+    Never,
+    Old,
+    Failing,
+}
+
+/// A backup every day.
+#[derive(uniffi::Record)]
+pub struct AutoBackup {
+    /// The folder, as the app gave it.
+    pub place: String,
+    pub messages: bool,
 }
 
 /// A mention inside a text, counted the way Kotlin counts (UTF-16).
@@ -348,6 +403,9 @@ pub struct MsgView {
     pub reply: Option<String>,
     pub reactions: Vec<ReactionView>,
     pub edited: bool,
+    /// Of a `Contact`: the ID.
+    pub contact: Option<String>,
+    pub can_pin: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -427,6 +485,8 @@ fn view(core: &Core, m: &chat::Msg) -> MsgView {
         progress: m.body.progress(),
         state: msg_state(m.state),
         edited: m.edited,
+        contact: if let MsgBody::Text(t) = &m.body { chat::contact_in(t).map(|c| c.0) } else { None },
+        can_pin: chat::can_pin(m),
     }
 }
 
@@ -464,6 +524,7 @@ fn setup_view(s: CallSetup) -> CallSetupView {
 fn describe(core: &Core, m: &chat::Msg) -> (MsgKind, String, Vec<MarkView>) {
     let plain = |k, t: &str| (k, t.to_string(), vec![]);
     match &m.body {
+        MsgBody::Text(t) if chat::contact_in(t).is_some() => plain(MsgKind::Contact, &chat::contact_in(t).unwrap_or_default().1),
         MsgBody::Text(t) => {
             let (text, marks) = core.text_of(t, &m.mentions);
             let at = |i: usize| text[..i].encode_utf16().count() as u32;
@@ -738,6 +799,71 @@ impl Ghost {
 
     pub fn backup(&self, messages: bool) -> R<Vec<u8>> {
         Ok(self.c().backup(messages)?)
+    }
+
+    /// Whether to say something above the chats.
+    pub fn backup_reminder(&self) -> Option<Remind> {
+        self.c().core.backup_reminder().map(|r| match r {
+            chat::Remind::Never => Remind::Never,
+            chat::Remind::Old => Remind::Old,
+            chat::Remind::Failing => Remind::Failing,
+        })
+    }
+
+    pub fn remind_later(&self) {
+        self.c().core.remind_later()
+    }
+
+    /// Call it once the file is written.
+    pub fn backed_up(&self) {
+        self.c().core.backed_up()
+    }
+
+    /// When the last backup was made; 0 = never.
+    pub fn backup_at(&self) -> u64 {
+        self.c().core.v2.backup_at
+    }
+
+    pub fn auto_backup(&self) -> Option<AutoBackup> {
+        self.c().core.v2.auto_backup.clone().map(|a| AutoBackup { place: a.place, messages: a.messages })
+    }
+
+    pub fn set_auto_backup(&self, auto: Option<AutoBackup>) {
+        self.c().core.set_auto_backup(auto.map(|a| chat::AutoBackup { place: a.place, messages: a.messages }))
+    }
+
+    /// Set when one should be written now.
+    pub fn backup_due(&self) -> Option<AutoBackup> {
+        self.c().core.backup_due().map(|a| AutoBackup { place: a.place, messages: a.messages })
+    }
+
+    /// Make a linked device the main one. Slow (Argon2id).
+    pub fn hand_over(&self, password: String, device: String) -> R<()> {
+        Ok(self.c().hand_over(&password, &device)?)
+    }
+
+    /// Link a new device by its code, with all chats, and make it the main one. Slow (Argon2id).
+    pub fn move_to(&self, password: String, code: String) -> R<()> {
+        Ok(self.c().move_to(&password, &code)?)
+    }
+
+    /// The device that is about to take over.
+    pub fn handing(&self) -> Option<String> {
+        self.c().core.v2.handing.clone()
+    }
+
+    pub fn load(&self) -> LoadView {
+        let v2 = &self.c().core.v2;
+        LoadView { photos: v2.load_photos.into(), files: v2.load_files.into() }
+    }
+
+    pub fn set_load(&self, load: LoadView) {
+        self.c().core.set_load(load.photos.into(), load.files.into())
+    }
+
+    /// Whether the connection costs by the megabyte. Say it before `pump`.
+    pub fn set_metered(&self, on: bool) {
+        self.c().core.set_metered(on)
     }
 
     pub fn has_duress(&self) -> bool {
@@ -1057,6 +1183,7 @@ impl Ghost {
                     theme: ch.theme.clone(),
                     in_call: c.core.room_in(id).map(|k| k.who.keys().map(|a| c.core.name_of(a)).collect()).unwrap_or_default(),
                     video_call: c.core.room_in(id).is_some_and(|k| k.video),
+                    pins: core.pins(id).into_iter().map(|m| m.id.clone()).collect(),
                 }
             })
             .collect();
@@ -1098,6 +1225,15 @@ impl Ghost {
 
     pub fn send_text(&self, chat: String, text: String, reply: Option<String>) {
         self.c().core.send_reply(&chat, text, reply)
+    }
+
+    /// For everyone in the chat.
+    pub fn pin(&self, chat: String, msg: String, on: bool) {
+        self.c().core.pin(&chat, &msg, on)
+    }
+
+    pub fn send_contact(&self, chat: String, id: String) -> R<()> {
+        Ok(self.c().core.send_contact(&chat, &id)?)
     }
 
     /// The same emoji again takes it back.

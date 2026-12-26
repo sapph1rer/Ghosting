@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.ConnectivityManager
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
@@ -368,6 +369,7 @@ class AppState(ctx: Context) {
     /** Pump the engine (receive, save, send) and re-read what the UI shows. */
     fun refresh() {
         val g = ghost ?: return
+        g.setMetered(connection.isActiveNetworkMetered)
         if (!g.pump()) {
             val left = g.leaving()
             lock()
@@ -376,6 +378,7 @@ class AppState(ctx: Context) {
             startMessage = if (left) "You signed out. Everything on this device has been erased." else "This device was removed from the account. Its data has been erased."
             return
         }
+        tendBackup(g)
         chats = g.chats()
         online = g.online()
         me = g.me()
@@ -390,6 +393,29 @@ class AppState(ctx: Context) {
         lookAtLock(call || calls.on)
         tick++
     }
+
+    private val connection = ctx.getSystemService(ConnectivityManager::class.java)
+    private var backedUpAt: Long? = null
+    private var backingUp = false
+
+    /** Writes the backup of the day when it is time; after a failure again in an hour. */
+    private fun tendBackup(g: Ghost) {
+        val now = SystemClock.elapsedRealtime()
+        if (backingUp || backedUpAt?.let { now - it < 3600_000 } == true) return
+        val due = g.backupDue() ?: return
+        backedUpAt = now
+        backingUp = true
+        work.launch {
+            val r = bg { writeAuto(app, due.place, g.backup(due.messages)) }
+            backingUp = false
+            if (ghost !== g) return@launch // locked meanwhile
+            if (g.autoBackup() != due) return@launch backUpNow() // another folder was chosen meanwhile
+            r.onSuccess { g.backedUp() }.onFailure { toast = tr("The backup couldn't be written") + ": " + errorText(it) }
+            refresh()
+        }
+    }
+
+    fun backUpNow() { backedUpAt = null; refresh() }
 
     /** Runs an engine call, then pumps so it is saved and sent right away. */
     fun act(block: (Ghost) -> Unit) {

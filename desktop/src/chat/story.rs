@@ -122,6 +122,9 @@ impl Unlocked {
         if !m.mine && m.state != State::Read && ctx.input(|i| i.focused) {
             self.c.core.see_story(&m.id, "");
         }
+        if m.body.file_state() == FileState::Offered {
+            self.c.core.fetch(STORIES, &m.id); // looking at it is asking for it
+        }
         let (name, ready) = (title(&self.c.core, &m.sender), m.body.file_state() == FileState::Ready);
         let film = matches!(&m.body, MsgBody::File { name, .. } if media::is_video(name));
         let key = hash((STORIES, &m.id));

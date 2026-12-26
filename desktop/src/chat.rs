@@ -14,7 +14,7 @@ use eframe::egui::{self, vec2, Align, Align2, Color32, CornerRadius, FontId, Fra
 use egui_phosphor::regular as icon;
 use crate::sound::{Playing, Recorder, MAX_VOICE};
 use crate::video::Video;
-use engine::chat::{now, safety_number, same_identity, short_id, Chat, Core, FileRef, FileState, Hit, Msg, MsgBody, State};
+use engine::chat::{contact_in, now, safety_number, same_identity, short_id, Chat, Core, FileRef, FileState, Hit, Msg, MsgBody, State};
 use engine::client::{self, Client, Packed};
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
@@ -70,6 +70,10 @@ pub enum Dialog {
     /// Whose keys, and what was pasted to compare them with.
     Safety(String, String),
     Backup { messages: bool },
+    /// Another device becomes the main one: a linked one (ID, name), or a new one by its code.
+    Main { device: Option<(String, String)>, code: String, pass: String, err: String },
+    /// People to send as a message into this chat.
+    Contact { chat: String, picks: BTreeSet<String> },
     Duress { pass: String, new: String, confirm: String, err: String },
 }
 
@@ -149,6 +153,8 @@ pub struct Unlocked {
     /// Files being encrypted or written elsewhere, so the window never freezes.
     work: (Sender<Done>, Receiver<Done>),
     busy: usize,
+    /// When the backup of the day was last tried.
+    pub backing_up: Option<Instant>,
     ctx: egui::Context,
     emoji: Vec<char>,
     /// When this chat was opened: messages after that slide in.
@@ -169,6 +175,8 @@ pub struct Unlocked {
     editing: Option<String>,
     /// Message to scroll to and light up.
     jump: Option<(String, Instant, bool)>,
+    /// How far back the bar with the pinned messages is.
+    pin: usize,
     sound: Option<Playing>,
     rec: Option<Recorder>,
     /// With a note it is one to look at once.
@@ -178,7 +186,8 @@ pub struct Unlocked {
 }
 
 /// What a thread brings back.
-enum Done {
+pub enum Done {
+    BackedUp(engine::chat::AutoBackup, Result<(), String>),
     Packed(String, Result<Packed, String>),
     Saved(Result<PathBuf, String>),
 }
@@ -195,6 +204,8 @@ enum MsgAction {
     ClosePoll(String),
     Voters(String),
     Join(String),
+    Contact(String, String),
+    Pin(String, bool),
     View(u64),
     Copy(String),
     Reply(String),
@@ -301,6 +312,7 @@ fn plain(emoji: &str) -> String {
 pub fn summary(core: &Core, m: &Msg) -> String {
     match &m.body {
         MsgBody::Text(t) if Core::invite_name(t).is_some() => format!("{} {}", icon::USERS_THREE, trf("Invite to %s", &[&Core::invite_name(t).unwrap_or_default()])),
+        MsgBody::Text(t) if contact_in(t).is_some() => format!("{} {}", icon::USER, contact_in(t).unwrap_or_default().1),
         MsgBody::Text(t) => core.text_of(t, &m.mentions).0.lines().next().unwrap_or("").to_string(),
         b @ (MsgBody::File { once: true, .. } | MsgBody::Opened | MsgBody::OpenedVideo) => format!("{} {}", icon::NUMBER_CIRCLE_ONE, tr(if b.once_video() { "View-once video" } else { "View-once photo" })),
         MsgBody::Poll(p) => format!("{} {}", icon::CHART_BAR_HORIZONTAL, p.question),
@@ -355,7 +367,7 @@ fn days_ago(ts: u64) -> i64 {
     (chrono::Local::now().date_naive() - local(ts).date_naive()).num_days()
 }
 
-fn day_label(ts: u64) -> String {
+pub fn day_label(ts: u64) -> String {
     match days_ago(ts) {
         0 => tr("Today").into(),
         1 => tr("Yesterday").into(),
@@ -437,6 +449,8 @@ impl Unlocked {
             once: None,
             work: channel(),
             busy: 0,
+            backing_up: None,
+            pin: 0,
             ctx: Default::default(),
             emoji: Vec::new(),
             opened: 0,
@@ -501,11 +515,25 @@ impl Unlocked {
         out
     }
 
+    /// Do this elsewhere; `finish_work` takes what comes of it.
+    pub fn work(&mut self, f: impl FnOnce() -> Done + Send + 'static) {
+        let (tx, ctx) = (self.work.0.clone(), self.ctx.clone());
+        self.busy += 1;
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+            ctx.request_repaint();
+        });
+    }
+
     /// Take what the threads have ready.
     fn finish_work(&mut self) {
         while let Ok(done) = self.work.1.try_recv() {
             self.busy = self.busy.saturating_sub(1);
             match done {
+                // Another folder was chosen meanwhile: that one is still due.
+                Done::BackedUp(auto, _) if self.c.core.v2.auto_backup.as_ref() != Some(&auto) => {}
+                Done::BackedUp(_, Ok(())) => self.c.core.backed_up(),
+                Done::BackedUp(_, Err(e)) => self.toast(format!("{}: {e}", tr("The backup couldn't be written"))),
                 Done::Packed(chat, r) => {
                     let story = chat == engine::chat::STORIES;
                     if let Err(e) = r.and_then(|p| if story { self.c.story_packed(p) } else { self.c.send_packed(&chat, p) }) {
@@ -650,7 +678,7 @@ impl Unlocked {
             self.picker = None;
             self.opened = now();
             (self.shown, self.height, self.grew) = (PAGE, 0.0, false);
-            (self.reply, self.rec, self.jump) = (None, None, None);
+            (self.reply, self.rec, self.jump, self.pin) = (None, None, None, 0);
         }
         self.sel = Some(id);
         self.settings_open = false;
@@ -777,6 +805,7 @@ impl Unlocked {
             }
             ui.add_space(8.0);
             self.update.bar(ui, self.c.core.v2.proxy.clone());
+            self.backup_bar(ui);
             let hint = format!("{}  {}", icon::MAGNIFYING_GLASS, tr("Search"));
             ui.add(egui::TextEdit::singleline(&mut self.search).id(egui::Id::unique("search")).hint_text(hint).desired_width(f32::INFINITY).margin(Margin::symmetric(14, 9)));
             ui.add_space(6.0);
@@ -1149,6 +1178,7 @@ impl Unlocked {
         });
 
         self.room_bar(ui, id);
+        self.pin_bar(ui, id);
         let accepted = self.c.core.chats[id].accepted;
         let blocked = self.c.core.is_blocked(id);
         let mut open = self.picker.is_some() && accepted && !blocked && !self.c.core.chats[id].left;
@@ -1346,6 +1376,8 @@ impl Unlocked {
                             self.dialog = Dialog::Voters { question: p.question.clone(), options: p.options.iter().enumerate().map(|(i, o)| (o.clone(), names(i))).collect() };
                         }
                     }
+                    MsgAction::Contact(who, name) => self.visit_contact(who, name),
+                    MsgAction::Pin(msg, on) => self.c.core.pin(id, &msg, on),
                     MsgAction::Join(code) => self.join_dialog(&code),
                     MsgAction::View(key) => self.viewing = Some(key),
                     // Message text is not cleared later: the person chose to take it elsewhere.
@@ -1391,6 +1423,45 @@ impl Unlocked {
                 }
             }
         });
+    }
+
+    /// The newest pinned message; each click goes there and shows the one before.
+    fn pin_bar(&mut self, ui: &mut egui::Ui, id: &str) {
+        let pins = self.c.core.pins(id);
+        if pins.is_empty() {
+            return;
+        }
+        let at = pins.len() - 1 - self.pin % pins.len();
+        let (msg, text) = (pins[at].id.clone(), summary(&self.c.core, pins[at]));
+        let name = if pins.len() > 1 { format!("{} {}/{}", tr("Pinned message"), at + 1, pins.len()) } else { tr("Pinned message").into() };
+        let p = theme::of(ui);
+        let r = egui::Panel::top("chat_pins").show_separator_line(false).frame(Frame::new().inner_margin(Margin { left: 16, right: 16, top: 0, bottom: 6 })).show(ui, |ui| {
+            Frame::new().fill(p.bubble).corner_radius(18).inner_margin(Margin::symmetric(14, 6)).shadow(float()).show(ui, |ui| ui.horizontal(|ui| {
+                ui.set_height(34.0);
+                ui.label(RichText::new(icon::PUSH_PIN).size(18.0).color(p.primary));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.add(egui::Label::new(strong(&name, 12.5).color(p.primary)).selectable(false));
+                    ui.add(egui::Label::new(RichText::new(&text).size(13.5)).truncate().selectable(false));
+                });
+                ui.set_width(ui.available_width());
+            })).response
+        }).inner;
+        let r = r.interact(Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name}: {text}")));
+        if r.clicked() {
+            self.jump_to(msg);
+            self.pin += 1;
+        }
+    }
+
+    /// Somebody from a message: straight to our chat, or first the question whether to add them.
+    fn visit_contact(&mut self, id: String, name: String) {
+        if self.c.core.chats.contains_key(&id) {
+            self.open_chat(id);
+        } else if Some(&id) != self.c.core.me.as_ref() {
+            self.dialog = Dialog::NewChat { name, id, err: String::new() };
+        }
     }
 
     /// Back to what was being typed before.
@@ -1593,6 +1664,9 @@ impl Unlocked {
                     if let Some(f) = rfd::FileDialog::new().pick_file() {
                         self.send_paths(id, vec![f], false);
                     }
+                }
+                if item(ui, icon::USER, 0xC97320, tr("Contact")) {
+                    self.dialog = Dialog::Contact { chat: id.into(), picks: BTreeSet::new() };
                 }
                 if item(ui, icon::CHART_BAR_HORIZONTAL, 0x2E9E5B, tr("Poll")) {
                     self.dialog = Dialog::Poll { question: String::new(), options: vec![String::new(); 2], multi: false };
@@ -2058,6 +2132,9 @@ impl Unlocked {
         let name = format!("ghosting-{}.backup", chrono::Local::now().format("%Y-%m-%d"));
         let Some(path) = rfd::FileDialog::new().set_directory(downloads_dir()).set_file_name(name).save_file() else { return false };
         let ok = std::fs::write(&path, data).is_ok();
+        if ok {
+            self.c.core.backed_up();
+        }
         self.toast(if ok { format!("{}: {}", tr("Saved"), path.display()) } else { tr("Couldn't write the file").into() });
         ok
     }
@@ -2606,6 +2683,30 @@ impl Unlocked {
                 });
                 close |= r.should_close();
             }
+            Dialog::Main { device, code, pass, err } => close = self.main_dialog(ctx, device, code, pass, err),
+            Dialog::Contact { chat, picks } => {
+                let people: Vec<_> = self.contacts().into_iter().filter(|(k, _)| k != chat).collect();
+                let r = theme::modal(ctx, "contact", 420.0, |ui| {
+                    ui.label(strong(tr("Send a contact"), 20.0));
+                    ui.add(egui::Label::new(tr("Whoever reads it can add them and see their name and picture.")).wrap());
+                    ui.add_space(8.0);
+                    self.pick_people(ui, &people, picks);
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled_ui(!picks.is_empty(), |ui| theme::primary_button(ui, tr("Send"), 130.0)).inner.clicked() {
+                            for id in picks.iter() {
+                                if let Err(e) = self.c.core.send_contact(chat, id) {
+                                    self.toast(engine_text(&e));
+                                }
+                            }
+                            self.to_bottom = true;
+                            close = true;
+                        }
+                        close |= theme::pill_button(ui, tr("Cancel"), false).clicked();
+                    });
+                });
+                close |= r.should_close();
+            }
             Dialog::Backup { messages } => {
                 let r = theme::modal(ctx, "backup", 440.0, |ui| {
                     ui.label(strong(tr("Account backup"), 20.0));
@@ -2626,6 +2727,9 @@ impl Unlocked {
                 let r = theme::modal(ctx, "duress", 440.0, |ui| {
                     ui.label(strong(tr("Emergency password"), 20.0));
                     ui.add(egui::Label::new(tr("If you are forced to unlock, enter this instead. Everything here is erased at once and can't be undone.")).wrap());
+                    if self.c.core.v2.auto_backup.is_some() {
+                        ui.add(egui::Label::new(RichText::new(tr("Backup files in your folder are not erased.")).color(theme::WARN)).wrap());
+                    }
                     ui.add_space(8.0);
                     theme::field(ui, pass, tr("Your password"), true, f32::INFINITY);
                     theme::field(ui, new, tr("Emergency password (8+ characters)"), true, f32::INFINITY);
@@ -3035,6 +3139,7 @@ impl Unlocked {
                 ui.label(strong(tr("Scan this code with your main device"), 22.0));
                 ui.add_space(6.0);
                 ui.label(RichText::new(tr("On your main device: Settings → Linked devices → Link a new device")).color(p.muted));
+                ui.label(RichText::new(tr("To move here for good: Settings → Backup and recovery → Move to a new device")).color(p.muted));
                 ui.add_space(16.0);
                 theme::qr(ui, &code, 260.0);
                 ui.add_space(12.0);
@@ -3212,6 +3317,10 @@ impl Bubble<'_> {
         if let Some(e) = m.expires {
             meta = format!("{} {}  {meta}", icon::TIMER, i18n::ttl(Some(e.saturating_sub(now()).max(1))));
         }
+        let pinned = self.client.core.is_pinned(self.id, &m.id);
+        if pinned {
+            meta = format!("{} {meta}", icon::PUSH_PIN);
+        }
         if m.edited {
             meta = format!("{} {meta}", tr("edited"));
         }
@@ -3249,6 +3358,15 @@ impl Bubble<'_> {
                     let name = Core::invite_name(t).unwrap_or_default();
                     if self.card(ui, icon::USERS_THREE, &name, tr("Invite to a group"), (text, faint), !m.mine) {
                         actions.push(MsgAction::Join(t.clone()));
+                    }
+                    self.foot(ui, meta, faint);
+                }
+                MsgBody::Text(t) if contact_in(t).is_some() => {
+                    let (id, name) = contact_in(t).unwrap_or_default();
+                    let me = Some(&id) == self.client.core.me.as_ref();
+                    let sub = if me { tr("You") } else if self.client.core.chats.contains_key(&id) { tr("Open chat") } else { tr("Add contact") };
+                    if self.card(ui, icon::USER, &name, sub, (text, faint), !me) {
+                        actions.push(MsgAction::Contact(id, name));
                     }
                     self.foot(ui, meta, faint);
                 }
@@ -3536,12 +3654,17 @@ impl Bubble<'_> {
             }
         };
         item(live, icon::ARROW_BEND_UP_LEFT, tr("Reply"), &|| MsgAction::Reply(m.id.clone()));
+        let pinned = self.client.core.is_pinned(self.id, &m.id);
+        if pinned || engine::chat::can_pin(m) {
+            item(live, if pinned { icon::PUSH_PIN_SLASH } else { icon::PUSH_PIN }, tr(if pinned { "Unpin" } else { "Pin for everyone" }), &|| MsgAction::Pin(m.id.clone(), !pinned));
+        }
         let written = if let MsgBody::Text(t) = &m.body { self.client.core.text_of(t, &m.mentions).0 } else { String::new() };
+        let card = contact_in(&written).is_some();
         let link = engine::links::find(&written).into_iter().next().map(|l| l.1).unwrap_or_default();
         item(!link.is_empty(), icon::ARROW_SQUARE_OUT, tr("Open link"), &|| MsgAction::Open(link.clone()));
         item(!link.is_empty(), icon::LINK_SIMPLE, tr("Copy link"), &|| MsgAction::Copy(link.clone()));
         let ready = matches!(&m.body, MsgBody::File { once: false, .. }) && m.body.file_state() == FileState::Ready;
-        item(live && m.mine && !written.is_empty(), icon::PENCIL_SIMPLE, tr("Edit"), &|| MsgAction::Edit(m.id.clone(), written.clone()));
+        item(live && m.mine && !written.is_empty() && !card, icon::PENCIL_SIMPLE, tr("Edit"), &|| MsgAction::Edit(m.id.clone(), written.clone()));
         if let MsgBody::Poll(q) = &m.body {
             let voted = self.client.core.me.as_ref().and_then(|me| q.votes.get(me)).is_some_and(|v| !v.is_empty());
             item(voted && self.can_vote(q), icon::ARROW_COUNTER_CLOCKWISE, tr("Take back my vote"), &|| MsgAction::Vote(m.id.clone(), vec![]));

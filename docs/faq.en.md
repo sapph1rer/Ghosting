@@ -42,11 +42,21 @@ Without the phrase nobody can open your chats, and neither can we. The only way 
 
 ### How do I move to a new phone?
 
-1. On the old one, open **Settings > Backup and recovery**. Create a recovery phrase if you have none, then save a backup.
-2. Copy the file to the new phone and install Ghosting there.
-3. Choose **Restore from a backup** and type the 12 words.
+If you still have the old one:
 
-You choose whether chats go into the backup. Pictures, files and disappearing messages are never in it. The old phone can't use the account any more afterwards.
+1. Install Ghosting on the new phone and choose **Link to existing account**. It shows a QR code.
+2. On the old one, open **Settings > Backup and recovery > Move to a new device** and scan it.
+3. Keep both open until the new one says that it is your main device.
+
+Your chats and the newest 50 MB of files go along. The old phone stays linked; sign out there if you don't want to use it any more. Both phones need version 0.9.0 or newer.
+
+If the old one is gone, choose **Restore from a backup** on the new one and type the 12 words. The old phone can't use the account any more afterwards.
+
+### How do I back up?
+
+Open **Settings > Backup and recovery**. Create a recovery phrase if you have none, write it down, then save a backup. You choose whether chats go into it. Pictures, files and disappearing messages are never in it.
+
+**Back up every day** writes a file into a folder you choose and keeps the three newest. Without the 12 words nobody can open them. A file on the same phone or PC is lost together with it, so pick another disk or a synced folder, or copy one elsewhere now and then. The emergency password doesn't erase these files.
 
 ### I lost my phone. What should I do?
 
@@ -59,6 +69,14 @@ If it was the main device, restore your backup on another one. That locks the lo
 Yes. On your main device, open **Settings > Linked devices > Link a new device** and follow the steps. Each device has its own keys.
 
 ## Everyday use
+
+### Can I save mobile data?
+
+Yes. In **Settings > Connection** you choose when photos, and videos and files, download by themselves: always, only on Wi-Fi, or never. On the PC it is on or off. Voice messages and stickers always do, and anything over 15 MB always waits for a tap. The server deletes files nobody fetched after 14 days.
+
+### Who can pin a message?
+
+Everyone in the chat, up to five at a time, and everyone sees them. Hold the message (right-click on the PC) and choose **Pin for everyone**.
 
 ### Why do messages arrive late on my phone?
 

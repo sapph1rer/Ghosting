@@ -82,6 +82,7 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Poll
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
@@ -205,6 +206,7 @@ fun ChatListScreen(s: AppState) {
                     }
                     SearchPill(query, { query = it }, searching, { focused = it }, stop)
                     if (!searching) UpdateBar(s)
+                    if (!searching && !archive) BackupBar(s)
                     AnimatedVisibility(s.chats.isNotEmpty() && !searching && !archive) {
                         Surface(Modifier.padding(horizontal = 14.dp, vertical = 5.dp).fillMaxWidth(), CircleShape, MaterialTheme.colorScheme.surfaceContainerLow) {
                             Row(Modifier.padding(4.dp).height(34.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -512,6 +514,7 @@ fun kindLabel(kind: MsgKind, text: String): Pair<ImageVector?, String> = when {
     kind == MsgKind.DELETED -> Icons.Outlined.Block to tr("Message deleted")
     kind == MsgKind.SYSTEM -> null to rustText(text)
     kind == MsgKind.TEXT -> text.takeIf { it.startsWith("ghosting-join:") }?.let { inviteName(it) }?.let { Icons.Outlined.GroupAdd to tr("Invite to %s", it) } ?: (null to text)
+    kind == MsgKind.CONTACT -> Icons.Outlined.Person to text
     kind == MsgKind.POLL -> Icons.Outlined.Poll to text
     kind == MsgKind.ONCE -> RingIcon to tr(if (isVideo(text)) "View-once video" else "View-once photo")
     kind == MsgKind.OPENED -> RingIcon to tr("Opened")

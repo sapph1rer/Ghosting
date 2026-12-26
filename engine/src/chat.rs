@@ -17,12 +17,14 @@ use vodozemac::{
 
 mod call;
 mod extra;
+mod keep;
 mod room;
 mod story;
 pub use call::{call_key, Call, Step};
 pub use room::{Going, Link, LinkStep, Room, MOST as MOST_IN_CALL};
 pub use story::{paper, MAX_STORY_TEXT, PAPERS, STORIES};
-pub use extra::{Hit, Profile, MAX_PHOTO};
+pub use extra::{can_pin, contact_in, Hit, Profile, MAX_PHOTO};
+pub use keep::{AutoBackup, Load, Remind};
 use extra::Restore;
 
 const TARGET_OTKS: usize = 20;
@@ -329,6 +331,9 @@ pub struct Chat {
     /// How this chat looks here; only the app knows what it means.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub theme: String,
+    /// Messages pinned for everybody here, the newest last. Some may be gone since: see `Core::pins`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pins: Vec<String>,
     /// The call that is going on in this group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     room: Option<Going>,
@@ -336,7 +341,7 @@ pub struct Chat {
 
 impl Default for Chat {
     fn default() -> Self {
-        Chat { name: String::new(), group: None, msgs: vec![], ttl: None, unread: 0, verified: false, accepted: true, admin: String::new(), admins: BTreeSet::new(), rev: 0, owner_rev: 0, left: false, pinned: false, muted: false, mentioned: false, archived: false, theme: String::new(), room: None }
+        Chat { name: String::new(), group: None, msgs: vec![], ttl: None, unread: 0, verified: false, accepted: true, admin: String::new(), admins: BTreeSet::new(), rev: 0, owner_rev: 0, left: false, pinned: false, muted: false, mentioned: false, archived: false, theme: String::new(), pins: vec![], room: None }
     }
 }
 
@@ -422,6 +427,8 @@ enum Body {
     Vote { id: String, choices: BTreeSet<u8> },
     /// By the poll's author.
     ClosePoll { id: String },
+    /// Keep this message at the top, for everyone in the chat; or no longer.
+    Pin { id: String, on: bool },
     /// I'm writing, in this group or (None) in our own chat.
     Typing { group: Option<String> },
     /// I looked at a view-once photo. `chat` is only filled in for my own devices.
@@ -459,6 +466,10 @@ enum Body {
     DeviceNames(HashMap<String, String>),
     /// To my own devices: this one signs out. The main one takes it off the list.
     Bye,
+    /// From my main device to another one of mine, which becomes the main one.
+    Main(Box<keep::Handover>),
+    /// Its answer, to all of them: the list in which it comes first.
+    MainTaken { list: String },
     /// From the owner to somebody on the team, who then answers reports; and on to all devices of theirs.
     Desk(proto::desk::Signed),
     /// To my own devices: we are the owner.
@@ -750,6 +761,25 @@ pub struct Saved {
     /// Chat background, kept like an attachment.
     #[serde(default)]
     pub wallpaper: Option<FileRef>,
+    /// What downloads by itself on this device.
+    #[serde(default)]
+    pub load_photos: Load,
+    #[serde(default)]
+    pub load_files: Load,
+    /// When the last backup was written, and where this device writes one every day.
+    #[serde(default)]
+    pub backup_at: u64,
+    #[serde(default)]
+    pub auto_backup: Option<AutoBackup>,
+    /// Don't remind of a backup before this. 0 = there was nothing to lose yet.
+    #[serde(default)]
+    pub remind: u64,
+    /// The device I asked to become the main one.
+    #[serde(default)]
+    pub handing: Option<String>,
+    /// The one that was it before me: my chat history may still come from there.
+    #[serde(default)]
+    was_main: Option<String>,
 }
 
 pub struct DeviceInfo {
@@ -799,6 +829,8 @@ pub struct Core {
     pub incoming: HashSet<String>,
     /// Chat -> who is writing there -> until when to show it.
     typing: HashMap<String, HashMap<String, u64>>,
+    /// Now on a connection that costs by the megabyte.
+    metered: bool,
     /// When I last said that I'm writing, by chat; and when I last heard from people.
     typed: HashMap<String, u64>,
     heard: HashMap<String, u64>,
@@ -957,6 +989,7 @@ impl Core {
             recent: VecDeque::new(),
             incoming: HashSet::new(),
             typing: HashMap::new(),
+            metered: false,
             typed: HashMap::new(),
             heard: HashMap::new(),
             call: None,
@@ -1191,6 +1224,7 @@ impl Core {
         if id == self.device {
             return Err("The main device can't be revoked".into());
         }
+        self.v2.handing.take_if(|h| h == id);
         let devices = self.lists[self.me()].list.devices.iter().map(|d| d.id.clone()).filter(|d| d != id).collect();
         self.publish_list(devices);
         self.dirty = true;
@@ -2047,6 +2081,7 @@ impl Core {
             c.msgs.retain(|m| m.expires.is_none_or(|e| e > t));
             changed |= n != c.msgs.len();
         }
+        self.start_reminding();
         let n = self.v2.stories.len();
         self.v2.stories.retain(|m| m.expires.is_none_or(|e| e > t));
         let k = self.in_groups.len();
@@ -2214,7 +2249,7 @@ impl Core {
                 self.on_leave(from, &group);
                 return Ok(());
             }
-            Body::React { .. } | Body::Delete { .. } | Body::Edit { .. } | Body::Vote { .. } | Body::ClosePoll { .. } => return self.on_change(from, inner, group),
+            Body::React { .. } | Body::Delete { .. } | Body::Edit { .. } | Body::Vote { .. } | Body::ClosePoll { .. } | Body::Pin { .. } => return self.on_change(from, inner, group),
             Body::Profile(p) => {
                 self.on_profile(from, p);
                 return Ok(());
@@ -2229,7 +2264,7 @@ impl Core {
                 }
                 MsgBody::Poll(p)
             }
-            b @ Body::File { .. } => file_body(b)?,
+            b @ Body::File { .. } => self.hold(file_body(b)?),
             Body::Story { body } => return self.on_story(from, inner.id, inner.ts, *body),
             Body::StorySeen { id, emoji } => {
                 self.on_story_seen(from, &id, emoji);
@@ -2271,7 +2306,7 @@ impl Core {
             }
             Body::History { parts } => {
                 // From the main device, which linked this one.
-                let main = mine && self.lists.get(from).and_then(|k| k.list.devices.first()).is_some_and(|d| d.id == device);
+                let main = mine && self.lists.get(from).and_then(|k| k.list.devices.first()).is_some_and(|d| d.id == device) || (mine && self.v2.was_main.as_deref() == Some(device));
                 if !main || parts.len() > 100 || parts.iter().any(|p| !proto::valid_blob(&p.id)) {
                     return Err("unexpected chat history".into());
                 }
@@ -2299,6 +2334,8 @@ impl Core {
                 }
                 return Ok(());
             }
+            Body::Main(h) => return self.on_main(from, device, *h),
+            Body::MainTaken { list } => return self.on_main_taken(from, device, &list),
             Body::Desk(s) => {
                 self.take_pass(s);
                 return Ok(());
@@ -3924,6 +3961,175 @@ mod tests {
         // a relay that hands back the old list changes nothing
         n.accept_list(&aid, &json(&a.lists[&aid].signed)).unwrap();
         assert!(!n.devices().iter().any(|d| d.id == a.device));
+    }
+
+    #[test]
+    fn another_device_becomes_the_main_one() {
+        let mut r = Relay::default();
+        let (mut a, mut b, mut n, mut x) = (person("a"), person("b"), Core::new_unlinked(String::new(), "new".into()), Core::new_unlinked(String::new(), "tablet".into()));
+        online(&mut r, &mut [&mut a, &mut b, &mut n, &mut x]);
+        let (aid, bid) = (acct(&a), acct(&b));
+        a.add_contact(&bid, "Bob").unwrap();
+        a.set_backup_key(Some([7; 32]));
+        a.set_auto_backup(Some(AutoBackup { place: "here".into(), messages: true }));
+        a.set_folder(None, "Friends", vec![bid.clone()]).unwrap();
+        a.send_later(&bid, "later", now() + 9999).unwrap();
+        assert!(a.hand_over(&n.device).is_err(), "not linked");
+        a.link_device(&x.link_code()).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut n, &mut x]);
+        // in one go, as with a new phone: the new one hasn't answered yet
+        let to = a.link_device(&n.link_code()).unwrap();
+        a.hand_over(&to).unwrap();
+        assert!(a.is_primary() && a.hand_over(&a.device.clone()).is_err());
+        a = Core::load(&a.to_disk()).unwrap(); // closed in between
+        online(&mut r, &mut [&mut a, &mut b, &mut n, &mut x]);
+        assert!(n.is_primary() && !a.is_primary() && !x.is_primary());
+        assert!(a.v2.handing.is_none() && !a.can_backup() && a.backup_due().is_none() && a.v2.later.is_empty());
+        assert!(n.can_backup() && n.v2.folders.len() == 1 && n.v2.later.len() == 1);
+        let ids = |c: &Core| c.devices().into_iter().map(|d| d.id).collect::<Vec<_>>();
+        assert_eq!(ids(&n)[0], n.device);
+        assert!(ids(&n).len() == 3 && ids(&a) == ids(&n) && ids(&x) == ids(&n));
+        // the history of the old one may come after that, but not from just any device
+        let inner = || Inner { id: String::new(), ts: now(), ttl: None, group: None, to: None, reply: None, mentions: vec![], body: Body::History { parts: vec![Part::of(&FileRef::make(b"{}").0)] } };
+        assert!(n.accept(&aid, &a.device, inner(), None).is_ok());
+        assert!(n.accept(&aid, &x.device, inner(), None).is_err());
+        // friends reach all of them, and only the new one can send a device away
+        b.lists.values_mut().for_each(|k| k.fetched = 0);
+        b.add_contact(&aid, "Ann").unwrap();
+        b.send_text(&aid, "hi all".into());
+        r.pump(&mut [&mut a, &mut b, &mut n, &mut x]);
+        assert!([&a, &n, &x].iter().all(|c| texts(c, &bid).contains(&"hi all".into())));
+        assert!(a.revoke_device(&x.device).is_err());
+        n.revoke_device(&a.device).unwrap();
+        r.pump(&mut [&mut n, &mut b, &mut x]);
+        assert_eq!(ids(&n), [n.device.clone(), x.device.clone()]);
+    }
+
+    #[test]
+    fn nobody_can_take_or_empty_the_main_device() {
+        let mut r = Relay::default();
+        let (mut a, mut b, mut x, mut y) = (person("a"), person("b"), Core::new_unlinked(String::new(), "x".into()), Core::new_unlinked(String::new(), "y".into()));
+        online(&mut r, &mut [&mut a, &mut b, &mut x, &mut y]);
+        let (aid, bid) = (acct(&a), acct(&b));
+        a.add_contact(&bid, "Bob").unwrap();
+        a.link_device(&x.link_code()).unwrap();
+        a.link_device(&y.link_code()).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut x, &mut y]);
+        let list = json(&a.lists[&aid].signed);
+        // a device of mine says it took over: it can't show a list that says so
+        a.v2.handing = Some(x.device.clone());
+        let _ = a.on_main_taken(&aid, &x.device, &list);
+        assert!(a.is_primary() && a.on_main_taken(&bid, &b.device, &list).is_err());
+        // somebody else's key, or one that comes from a device that isn't the main one
+        let h = |c: &Core, key: &Core| keep::Handover::test(key.account_key.as_ref().unwrap().to_base64(), json(&c.lists[&acct(c)].signed));
+        assert!(x.on_main(&aid, &a.device, h(&a, &b)).is_err() && x.on_main(&bid, &b.device, h(&b, &b)).is_err());
+        assert!(x.on_main(&aid, &y.device, h(&a, &a)).is_err() && !x.is_primary());
+        // sent away before it answered: the key stays where it is
+        a.hand_over(&x.device).unwrap();
+        a.revoke_device(&x.device).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut x, &mut y]);
+        assert!(a.is_primary() && a.v2.handing.is_none() && !x.is_primary());
+    }
+
+    #[test]
+    fn when_to_remind_of_a_backup() {
+        let mut r = Relay::default();
+        let (mut a, mut b) = (person("a"), person("b"));
+        online(&mut r, &mut [&mut a, &mut b]);
+        let bid = acct(&b);
+        a.add_contact(&bid, "Bob").unwrap();
+        a.sweep();
+        assert!(a.v2.remind == 0, "nothing to lose yet");
+        a.send_text(&bid, "hi".into());
+        a.sweep();
+        assert!(a.v2.remind > now() && a.backup_reminder().is_none());
+        a.v2.remind = 1;
+        assert_eq!(a.backup_reminder(), Some(Remind::Never));
+        a.remind_later();
+        assert!(a.backup_reminder().is_none());
+        a.v2.remind = 1;
+        a.backed_up();
+        assert!(a.backup_reminder().is_none());
+        a.v2.backup_at = now() - 31 * 86400;
+        assert_eq!(a.backup_reminder(), Some(Remind::Old));
+        // every day by itself, once there are words to open it with
+        a.set_auto_backup(Some(AutoBackup { place: "x".into(), messages: true }));
+        assert!(a.backup_due().is_none() && a.backup_reminder().is_none());
+        a.set_backup_key(Some([1; 32]));
+        assert!(a.backup_due().is_some());
+        a.backed_up();
+        assert!(a.backup_due().is_none());
+        a.set_backup_key(Some([1; 32]));
+        assert!(a.backup_due().is_none(), "the same words");
+        a.set_backup_key(Some([2; 32]));
+        assert!(a.backup_due().is_some(), "the old file needs the old words");
+        a.v2.remind = 1;
+        assert_eq!(a.backup_reminder(), Some(Remind::Failing));
+    }
+
+    #[test]
+    fn pins_contacts_and_what_downloads_by_itself() {
+        let mut r = Relay::default();
+        let (mut a, mut b, mut c) = (person("a"), person("b"), person("c"));
+        online(&mut r, &mut [&mut a, &mut b, &mut c]);
+        let (aid, bid, cid) = (acct(&a), acct(&b), acct(&c));
+        a.add_contact(&bid, "Bob").unwrap();
+        a.add_contact(&cid, "Cat").unwrap();
+        b.add_contact(&aid, "Ann").unwrap();
+        let gid = a.create_group("g".into(), vec![bid.clone()]);
+        for i in 0..7 {
+            a.send_text(&gid, format!("m{i}"));
+        }
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        let ids: Vec<String> = a.chats[&gid].msgs.iter().filter(|m| matches!(m.body, MsgBody::Text(_))).map(|m| m.id.clone()).collect();
+        let pins = |x: &Core| x.pins(&gid).iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        ids.iter().for_each(|i| b.pin(&gid, i, true));
+        b.pin(&gid, &ids[6], true); // is already
+        b.pin(&gid, "nothing", true);
+        let system = b.chats[&gid].msgs.iter().find(|m| matches!(m.body, MsgBody::System(_))).unwrap().id.clone();
+        b.pin(&gid, &system, true);
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        assert!(pins(&a) == ids[2..] && pins(&b) == ids[2..]);
+        let said = |x: &Core, t: &str| x.chats[&gid].msgs.iter().filter(|m| matches!(&m.body, MsgBody::System(s) if s == t)).count();
+        assert_eq!((said(&a, "Pinned a message: Bob"), said(&b, "You pinned a message")), (7, 7));
+        a.pin(&gid, &ids[3], false);
+        a.delete_message(&gid, &ids[4], true);
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        assert!(pins(&b) == [ids[2].clone(), ids[5].clone(), ids[6].clone()] && pins(&a) == pins(&b));
+        // somebody who isn't in the group changes nothing
+        let inner = Inner { id: String::new(), ts: now(), ttl: None, group: Some(gid.clone()), to: None, reply: None, mentions: vec![], body: Body::Pin { id: ids[2].clone(), on: false } };
+        assert!(a.on_change(&cid, inner, Some(gid.clone())).is_err() && pins(&a).len() == 3);
+
+        a.send_contact(&bid, &cid).unwrap();
+        assert!(a.send_contact(&bid, &gid).is_err() && a.send_contact(&bid, &aid).is_err());
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        let card = texts(&b, &aid).pop().unwrap();
+        assert_eq!(contact_in(&card), Some((cid.clone(), "Cat".into())));
+        assert!(contact_in("hello").is_none() && contact_in(&format!("{CONTACT_PREFIX}bad:Cat")).is_none() && contact_in(&format!("see {card}")).is_none());
+        assert_eq!(b.add_contact(&card, "").unwrap(), cid);
+        assert!(b.title(&cid) == "Cat" && !b.chats[&cid].verified);
+
+        b.set_load(Load::Wifi, Load::Never);
+        b.set_metered(true);
+        let state = |x: &Core| x.chats[&aid].msgs.last().unwrap().body.file_state();
+        a.send_file(&bid, "p.jpg".into(), JPEG);
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        assert_eq!(state(&b), FileState::Offered);
+        b.set_metered(false);
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        assert_eq!(state(&b), FileState::Ready);
+        a.send_file(&bid, "d.txt".into(), b"text");
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        assert_eq!(state(&b), FileState::Offered);
+        let id = b.chats[&aid].msgs.last().unwrap().id.clone();
+        b.fetch(&aid, &id);
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        assert_eq!(state(&b), FileState::Ready);
+        a.send_file(&bid, "d.txt".into(), b"text 2");
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        b.set_load(Load::Always, Load::Always);
+        r.pump(&mut [&mut a, &mut b, &mut c]);
+        assert_eq!(state(&b), FileState::Ready);
     }
 
     #[test]

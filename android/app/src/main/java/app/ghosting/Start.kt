@@ -210,7 +210,7 @@ fun LinkWaitScreen(s: AppState) {
     ) {
         Text(tr("Link this phone to your account"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
         Text(
-            tr("On your main device: Settings → Linked devices → Link a new device"),
+            tr("On your main device: Settings → Linked devices → Link a new device") + "\n\n" + tr("To move here for good: Settings → Backup and recovery → Move to a new device"),
             textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         QrImage(code, 240.dp)

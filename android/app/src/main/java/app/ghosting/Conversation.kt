@@ -69,6 +69,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.Verified
@@ -84,6 +85,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Videocam
@@ -191,6 +193,7 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
     val typing = remember { FocusRequester() }
     LaunchedEffect(reply) { if (reply != null) runCatching { typing.requestFocus() } }
     var jump by remember(goTo) { mutableStateOf(goTo) }
+    var pin by remember { mutableIntStateOf(0) }
     var recorder by remember { mutableStateOf<VoiceRecorder?>(null) }
     var removing by remember { mutableStateOf<MsgView?>(null) }
     var held by remember { mutableStateOf<Held?>(null) }
@@ -219,6 +222,7 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
     var camera by remember { mutableStateOf(false) }
     var emoji by remember { mutableStateOf(false) }
     var polling by remember { mutableStateOf(false) }
+    var naming by remember { mutableStateOf(false) }
     val later = remember(s.tick, id) { s.ghost?.later(id) ?: emptyList() }
     var waiting by remember { mutableStateOf(false) }
     var timing by remember { mutableStateOf(false) }
@@ -330,6 +334,12 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
                         }
                     }
                     if (chat.inCall.isNotEmpty() && callable && s.calls.room == null) RoomBar(chat, Modifier.padding(horizontal = 8.dp).padding(bottom = 6.dp)) { ring(false) }
+                    val pins = chat.pins.mapNotNull { byId[it] }
+                    if (pins.isNotEmpty()) {
+                        // The newest first; each tap goes there and shows the one before.
+                        val at = pins.size - 1 - pin % pins.size
+                        PinBar(pins[at], if (pins.size > 1) "${tr("Pinned message")} ${at + 1}/${pins.size}" else tr("Pinned message")) { jump = pins[at].id; pin++ }
+                    }
                 }
             },
             bottomBar = {
@@ -507,7 +517,8 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
                 pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo, isOrderedSelection = true))
             }
             AttachChoice(Icons.Filled.Description, tr("File"), Tile.blue, 2) { attach = false; pickFile.launch("*/*") }
-            AttachChoice(Icons.Filled.Poll, tr("Poll"), Tile.green, 3) { attach = false; polling = true }
+            AttachChoice(Icons.Filled.Person, tr("Contact"), Tile.orange, 3) { attach = false; naming = true }
+            AttachChoice(Icons.Filled.Poll, tr("Poll"), Tile.green, 4) { attach = false; polling = true }
         }
     }
     if (timing) PickTime({ timing = false }) { at ->
@@ -532,6 +543,7 @@ private fun Conversation(s: AppState, chat: ChatView, look: Look, goTo: String?)
             }
         }
     }
+    if (naming) ContactDialog(s, id, { naming = false }) { ids -> naming = false; s.act { g -> ids.forEach { g.sendContact(id, it) } } }
     if (polling) PollDialog({ polling = false }) { q, options, multi -> polling = false; s.act { it.sendPoll(id, q, options, multi) } }
     if (camera) CameraDialog({ camera = false }, { f, looks -> camera = false; send(f, looks) }) { fd, looks ->
         camera = false
@@ -565,6 +577,34 @@ private fun PickTime(onClose: () -> Unit, onPick: (ULong) -> Unit) {
         text = { Box(Modifier.fillMaxWidth(), Alignment.Center) { TimePicker(time) } },
         confirmButton = { TextButton({ at?.let { onPick(it.toULong()) } }, enabled = at != null && at > nowSecs().toLong()) { Text(tr("Schedule")) } },
         dismissButton = { TextButton({ second = false }) { Text(tr("Back")) } },
+    )
+}
+
+@Composable
+private fun PinBar(m: MsgView, title: String, onClick: () -> Unit) = Floating(Modifier.padding(horizontal = 8.dp).padding(bottom = 6.dp).fillMaxWidth(), RoundedCornerShape(18.dp)) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 7.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Icon(Icons.Outlined.PushPin, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+            Text(kindLabel(m.kind, m.text).second.replace('\n', ' '), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun ContactDialog(s: AppState, chat: String, onClose: () -> Unit, onSend: (Set<String>) -> Unit) {
+    var picks by remember { mutableStateOf(setOf<String>()) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(tr("Send a contact")) },
+        text = {
+            Column {
+                Text(tr("Whoever reads it can add them and see their name and picture."), Modifier.padding(bottom = 10.dp))
+                PickPeople(s, listOf(chat), picks, Modifier.heightIn(max = 380.dp)) { picks = it }
+            }
+        },
+        confirmButton = { TextButton({ onSend(picks) }, enabled = picks.isNotEmpty()) { Text(tr("Send")) } },
+        dismissButton = { TextButton(onClose) { Text(tr("Cancel")) } },
     )
 }
 

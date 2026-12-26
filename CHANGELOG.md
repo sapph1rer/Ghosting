@@ -2,6 +2,21 @@
 
 What changed in every public version. The newest is first.
 
+## 0.9.0 · in the works
+
+Fixed
+
+- Thai on the PC: the caret, selections and links were one letter off after every ำ, and the caret jumped back into a letter with a mark above it. Lines no longer break between a consonant and its vowel.
+
+New
+
+- Move to a new phone or PC by scanning a code. Your chats go along, and the new device becomes the main one. A device that is linked already can take over too.
+- A backup every day, into a folder you choose. The three newest are kept, and nobody opens them without your 12 words.
+- The app reminds you when your account isn't backed up, or not for a month. You can put it off for a week.
+- Pin up to five messages in a chat. Everyone in it sees them at the top.
+- Send a contact in a chat; whoever gets it can add them right there. An older app shows it as a line of text.
+- Choose when photos, videos and files download by themselves: always, only on Wi-Fi, or never.
+
 ## 0.8.0 · 26 December 2026
 
 Fixed

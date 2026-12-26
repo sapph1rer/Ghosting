@@ -157,7 +157,8 @@ impl Unlocked {
                 });
                 theme::section(ui, None, None, |ui| {
                     self.nav(ui, Page::Devices, icon::DEVICES, &devices);
-                    self.nav(ui, Page::Backup, icon::KEY, "");
+                    let backup = self.backup_state();
+                    self.nav(ui, Page::Backup, icon::KEY, backup);
                     self.nav(ui, Page::Network, icon::HARD_DRIVES, network);
                 });
                 if desk || owner {
@@ -457,12 +458,23 @@ impl Unlocked {
         let primary = self.c.core.is_primary();
         let note = if primary { tr("Revoke a device you lost: it erases itself when it connects.") } else { tr("Manage devices on your main device.") };
         theme::section(ui, None, Some(note), |ui| {
-            for d in self.c.core.devices() {
+            for (i, d) in self.c.core.devices().into_iter().enumerate() {
                 let look = if d.name.starts_with("Desktop") { icon::DESKTOP } else { icon::DEVICE_MOBILE };
-                let sub = if d.this { tr("This device").to_string() } else { short_id(&d.id) };
-                theme::row(ui, look, &d.name, &sub, 110.0, |ui| {
-                    if primary && !d.this && theme::pill_button(ui, tr("Revoke"), true).clicked() {
-                        self.dialog = Dialog::Revoke(d.id.clone());
+                let taking = self.c.core.v2.handing.as_ref() == Some(&d.id);
+                let mut sub = if d.this { tr("This device").to_string() } else { short_id(&d.id) };
+                if taking {
+                    sub = tr("Waiting for it to take over…").into();
+                } else if i == 0 {
+                    sub += &format!(" · {}", tr("Main device"));
+                }
+                theme::row(ui, look, &d.name, &sub, 270.0, |ui| {
+                    if primary && !d.this {
+                        if theme::pill_button(ui, tr("Revoke"), true).clicked() {
+                            self.dialog = Dialog::Revoke(d.id.clone());
+                        }
+                        if !taking && theme::pill_button(ui, tr("Make main"), false).clicked() {
+                            self.dialog = Dialog::Main { device: Some((d.id.clone(), d.name.clone())), code: String::new(), pass: String::new(), err: String::new() };
+                        }
                     }
                 });
             }
@@ -563,33 +575,6 @@ impl Unlocked {
         });
     }
 
-    fn backup_page(&mut self, ui: &mut egui::Ui) {
-        let made = self.c.has_recovery();
-        theme::section(ui, None, Some(tr("12 words that open your data if you forget the password.")), |ui| {
-            theme::row(ui, icon::KEY, tr("Recovery phrase"), on_off(made), 210.0, |ui| {
-                if theme::pill_button(ui, tr(if made { "New" } else { "Create" }), false).clicked() {
-                    self.dialog = Dialog::RecoveryMake { pass: String::new(), err: String::new() };
-                }
-                if made && theme::pill_button(ui, tr("Turn off"), true).clicked() {
-                    if let Err(e) = self.c.remove_recovery() {
-                        self.toast(engine_text(&e));
-                    }
-                }
-            });
-        });
-        if self.c.core.is_primary() {
-            let ready = self.c.core.can_backup();
-            let note = if ready { tr("Restoring needs your 12 words. Files are not included.") } else { tr("Create a new recovery phrase first.") };
-            theme::section(ui, None, Some(note), |ui| {
-                theme::row(ui, icon::FLOPPY_DISK, tr("Account backup"), "", 180.0, |ui| {
-                    if ui.add_enabled_ui(ready, |ui| theme::pill_button(ui, tr("Save backup…"), false)).inner.clicked() {
-                        self.dialog = Dialog::Backup { messages: true };
-                    }
-                });
-            });
-        }
-    }
-
     fn network_page(&mut self, ui: &mut egui::Ui) {
         let mut tor = self.c.uses_tor();
         let state = match (tor, self.c.online, engine::tor::progress()) {
@@ -609,6 +594,21 @@ impl Unlocked {
                     }
                 }
             });
+        });
+        let note = tr("The rest waits until you ask for it. The server deletes files nobody fetched after 14 days.");
+        theme::section(ui, Some(tr("Download by itself")), Some(note), |ui| {
+            use engine::chat::Load;
+            let was = [self.c.core.v2.load_photos, self.c.core.v2.load_files];
+            let mut on = was.map(|l| l != Load::Never);
+            for (on, (glyph, name)) in on.iter_mut().zip([(icon::IMAGE, "Photos"), (icon::FILE, "Videos and files")]) {
+                theme::row(ui, glyph, tr(name), "", 56.0, |ui| {
+                    theme::switch(ui, on, tr(name));
+                });
+            }
+            let [photos, files] = on.map(|on| if on { Load::Always } else { Load::Never });
+            if [photos, files] != was {
+                self.c.core.set_load(photos, files);
+            }
         });
         if tor {
             return;

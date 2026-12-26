@@ -3,6 +3,7 @@ mod chat;
 mod draw;
 mod editor;
 mod i18n;
+mod keep;
 mod media;
 mod platform;
 mod settings;
@@ -466,6 +467,7 @@ impl eframe::App for App {
             self.start.err = tr(if left { "You signed out. Everything on this device has been erased." } else { "This device was removed from the account. Its data has been erased." }).into();
             return;
         }
+        u.tend_backup();
         u.update.tick(ctx, u.c.core.v2.proxy.as_deref());
         if let Some(setup) = u.update.ready.take() {
             match update::install(&setup, &self.path) {
@@ -897,6 +899,9 @@ mod tests {
             pump(&mut all, &|_| true);
             std::thread::sleep(Duration::from_millis(20));
         }
+        all[0].core.v2.remind = 1; // the reminder of a backup is there at once
+        all[0].core.dirty = true;
+        pump(&mut all, &|_| true);
         let keys: Vec<_> = all.iter().map(|c| c.open_key(pass).unwrap()).collect();
         drop(all);
         for (n, k) in ["me", "anna", "ben", "chai", "dao"].iter().zip(keys) {

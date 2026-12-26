@@ -1,33 +1,9 @@
 package app.ghosting
 
-import androidx.compose.material.icons.outlined.GroupAdd
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.automirrored.outlined.Undo
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
-import androidx.compose.foundation.border
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.window.SecureFlagPolicy
-import uniffi.ghosting_ffi.FileReader
-import uniffi.ghosting_ffi.inviteName
-import uniffi.ghosting_ffi.LinkView
-import uniffi.ghosting_ffi.links
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -44,14 +20,18 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -69,23 +49,32 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Forward
 import androidx.compose.material.icons.automirrored.outlined.Reply
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -97,6 +86,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -105,7 +95,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -130,14 +119,21 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -145,15 +141,21 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.ghosting_ffi.ChatView
+import uniffi.ghosting_ffi.FileReader
 import uniffi.ghosting_ffi.FileView
+import uniffi.ghosting_ffi.LinkView
 import uniffi.ghosting_ffi.MsgKind
 import uniffi.ghosting_ffi.MsgView
 import uniffi.ghosting_ffi.PersonView
 import uniffi.ghosting_ffi.ReactionView
+import uniffi.ghosting_ffi.inviteName
+import uniffi.ghosting_ffi.links
+import uniffi.ghosting_ffi.shortId
 
 /** A message under the finger, and where it is on the screen. */
 class Held(val m: MsgView, val at: Rect)
@@ -284,7 +286,12 @@ private fun Bubble(
     val skin = LocalSkin.current
     val body = messageStyle(s.textSize)
     fun Modifier.tap(label: String? = null, onClick: () -> Unit) = combinedClickable(onClickLabel = label, onLongClick = onHold, onClick = onClick)
-    val meta: @Composable () -> Unit = { Meta(m, if (bare) Color.White else fg.copy(alpha = 0.72f), Modifier) }
+    val meta: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+        if (m.id in c.pins) Icon(Icons.Outlined.PushPin, tr("Pinned message"), Modifier.padding(end = 3.dp).size(12.dp), tint = (if (bare) Color.White else fg).copy(alpha = 0.72f))
+        Meta(m, if (bare) Color.White else fg.copy(alpha = 0.72f), Modifier)
+        }
+    }
     val side = if (visual) 3.dp else 11.dp
     // Of a voice message the size says little, and its length is only known once it is here.
     val size = if (isVoice(m.text)) "" else "${sizeLabel(m.size)} · "
@@ -325,6 +332,7 @@ private fun Bubble(
                         }
                     }
                 }
+                m.kind == MsgKind.CONTACT -> Contact(s, m, fg, { label, onClick -> Modifier.tap(label, onClick) }, meta)
                 m.kind == MsgKind.POLL -> Poll(s, c, m, fg, body, { label, onClick -> Modifier.tap(label, onClick) }, meta)
                 once -> Once(s, c, m) { label, onClick -> Modifier.tap(label, onClick) }
                 m.fileState != FileView.READY -> FileLine(
@@ -406,6 +414,24 @@ private fun Invite(s: AppState, name: String, m: MsgView, fg: Color, modifier: M
         }
     }
     if (asking) JoinDialog(s, m.text.trim()) { asking = false }
+}
+
+/** Somebody to write to: straight to our chat, or first the question whether to add them. */
+@Composable
+private fun Contact(s: AppState, m: MsgView, fg: Color, tap: @Composable (String, () -> Unit) -> Modifier, meta: @Composable () -> Unit) {
+    val id = m.contact ?: return
+    var asking by remember { mutableStateOf(false) }
+    val known = s.chats.any { it.id == id }
+    val sub = tr(if (id == s.me) "You" else if (known) "Open chat" else "Add contact")
+    val open = { if (known) s.screen = Screen.Conversation(id) else asking = true }
+    FileLine(m.text, sub, fg, if (id == s.me) Modifier else tap(sub, open), meta) { Icon(Icons.Outlined.Person, null, tint = fg) }
+    if (asking) AlertDialog(
+        onDismissRequest = { asking = false },
+        title = { Text(tr("Add %s?", m.text)) },
+        text = { Text(tr("The name is what the sender calls them. Compare the ID if it matters: %s", shortId(id))) },
+        confirmButton = { TextButton({ asking = false; s.act { s.screen = Screen.Conversation(it.addContact(id, m.text)) } }) { Text(tr("Add contact")) } },
+        dismissButton = { TextButton({ asking = false }) { Text(tr("Cancel")) } },
+    )
 }
 
 /** Pick an answer; the results show once I voted or it is closed. */
@@ -746,7 +772,9 @@ fun HoldMenu(
                 Column(Modifier.width(220.dp).padding(vertical = 6.dp)) {
                     if (live) HoldItem(Icons.AutoMirrored.Outlined.Reply, tr("Reply")) { close(onReply) }
                     if (live && m.mine && m.kind == MsgKind.TEXT) HoldItem(Icons.Outlined.Edit, tr("Edit")) { close(onEdit) }
-                    if (m.kind == MsgKind.TEXT || m.kind == MsgKind.POLL || (m.kind == MsgKind.FILE && m.fileState == FileView.READY)) HoldItem(Icons.AutoMirrored.Outlined.Forward, tr("Forward")) { close(onForward) }
+                    val pinned = m.id in c.pins
+                    if (live && (pinned || m.canPin)) HoldItem(Icons.Outlined.PushPin, tr(if (pinned) "Unpin" else "Pin for everyone")) { close { s.act { it.pin(c.id, m.id, !pinned) } } }
+                    if (m.kind == MsgKind.TEXT || m.kind == MsgKind.CONTACT || m.kind == MsgKind.POLL || (m.kind == MsgKind.FILE && m.fileState == FileView.READY)) HoldItem(Icons.AutoMirrored.Outlined.Forward, tr("Forward")) { close(onForward) }
                     if (m.kind == MsgKind.TEXT) HoldItem(Icons.Outlined.ContentCopy, tr("Copy")) { close { s.copy(m.text) } }
                     if (m.kind == MsgKind.TEXT) links(m.text).firstOrNull()?.let { l -> HoldItem(Icons.Outlined.Link, tr("Copy link")) { close { s.copy(l.url) } } }
                     if (m.kind == MsgKind.FILE && m.fileState == FileView.READY) HoldItem(Icons.Outlined.Download, tr("Save")) { close(onSave) }
