@@ -60,8 +60,8 @@ h1 { font-size: clamp(2.5rem, 6.2vw, 4.6rem); line-height: 1.08; letter-spacing:
 .say > p:not(.small) { font-size: clamp(1.05rem, 1.6vw, 1.25rem); max-width: 46ch; }
 .get { display: flex; flex-wrap: wrap; gap: 12px; margin: 2rem 0 1rem; }
 /* A bar lifts off the line. It has the letters' colour, so they are there all along. */
-.bar { background: linear-gradient(var(--text), var(--text)) 100% 50% / 0 78% no-repeat; -webkit-box-decoration-break: clone; box-decoration-break: clone; animation: lift 1s .5s cubic-bezier(.7, 0, .2, 1) backwards; }
-@keyframes lift { from { background-size: 100% 78%; } }
+.bar { background: linear-gradient(var(--text), var(--text)) 100% 50% / 0 88% no-repeat; padding-right: .08em; -webkit-box-decoration-break: clone; box-decoration-break: clone; animation: lift 1s .5s cubic-bezier(.7, 0, .2, 1) backwards; }
+@keyframes lift { from { background-size: 100% 88%; } }
 
 .ghost { width: 100%; height: auto; max-width: 460px; justify-self: end; overflow: visible; animation: drift 7s ease-in-out infinite alternate; }
 @keyframes drift { to { transform: translateY(-18px) rotate(1.4deg); } }
