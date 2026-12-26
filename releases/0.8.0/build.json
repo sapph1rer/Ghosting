@@ -1,16 +1,16 @@
 {
   "version": "0.8.0",
-  "source": "https://github.com/sapph1rer/Ghosting/tree/c40ad8ddf25e8a543d45458b6dc9128fd328255a",
-  "commit": "c40ad8ddf25e8a543d45458b6dc9128fd328255a",
-  "tree": "25a6cfd962a517618213688c2b0b02f8359cc612",
+  "source": "https://github.com/sapph1rer/Ghosting/tree/0192876eaf7912abffc0d65519022d97016c58c7",
+  "commit": "0192876eaf7912abffc0d65519022d97016c58c7",
+  "tree": "a8be6a1b1efcfe5cc76414cfda704db70ee45fdb",
   "files": {
     "Ghosting-0.8.0-android.apk": {
-      "size": 39494193,
-      "sha256": "cd7893f58965d21859095e8f5c269aac6c99b64e53d751e7178c82ac2175cd49"
+      "size": 39526961,
+      "sha256": "a817ca5edf1bc5dee0259fda91c4ef2d057698bced9331c68df32df3c7d2d9c6"
     },
     "Ghosting-0.8.0-windows-x64-setup.exe": {
-      "size": 20987916,
-      "sha256": "974d58964e7fbf14de9434ce551f246101e39762d58d493be10ce8d5c6aad391"
+      "size": 20988100,
+      "sha256": "78ac82d3f9b4069d3102c02b4eb45ef1d057bc919e16327a6e7300dffe2bb388"
     }
   },
   "android_certificate_sha256": "ef735e244147d137625a7a01027fbafc445af765a538a5cad385cd8712155bd0",
