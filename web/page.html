@@ -9,7 +9,10 @@
 <meta name="theme-color" content="#0e0f11">
 <meta property="og:title" content="{{title}}">
 <meta property="og:description" content="{{description}}">
-<meta property="og:image" content="https://ghostrelay.link/img/icon.png">
+<meta property="og:image" content="https://ghostrelay.link/img/share-[[en||th]].png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="canonical" href="https://ghostrelay.link/[[en||th]]/{{path}}">
 <link rel="alternate" hreflang="en" href="https://ghostrelay.link/en/{{path}}">
 <link rel="alternate" hreflang="th" href="https://ghostrelay.link/th/{{path}}">
@@ -22,12 +25,12 @@
   <div class="wrap">
     <a class="brand" href="/[[en||th]]/"><img src="/img/icon-96.png" width="32" height="32" alt="">Ghosting</a>
     <nav aria-label="[[Page||หน้านี้]]">
-      <a href="/[[en||th]]/#preview">[[Preview||ตัวอย่าง]]</a>
-      <a href="/[[en||th]]/#features">[[Features||ฟีเจอร์]]</a>
-      <a href="/[[en||th]]/#security">[[Security||ความปลอดภัย]]</a>
-      <a href="/[[en||th]]/#download">[[Download||ดาวน์โหลด]]</a>
-      <a href="/[[en||th]]/support/">[[Support||แจ้งปัญหา]]</a>
-      <a href="https://github.com/sapph1rer/Ghosting" rel="noopener noreferrer">[[Source||ซอร์สโค้ด]]</a>
+      <a href="/[[en||th]]/#features">{{icon_features}}[[Features||ฟีเจอร์]]</a>
+      <a href="/[[en||th]]/#security">{{icon_security}}[[Security||ความปลอดภัย]]</a>
+      <a href="/[[en||th]]/#download">{{icon_download}}[[Download||ดาวน์โหลด]]</a>
+      <a href="/[[en||th]]/faq/">{{icon_faq}}[[Questions||คำถาม]]</a>
+      <a href="/[[en||th]]/support/">{{icon_support}}[[Support||แจ้งปัญหา]]</a>
+      <a class="far" href="https://github.com/sapph1rer/Ghosting" rel="noopener noreferrer">[[Source||ซอร์สโค้ด]]</a>
     </nav>
     <div class="lang" role="group" aria-label="[[Language||ภาษา]]"><a href="/th/{{path}}" lang="th" hreflang="th"[[|| aria-current="true"]]>ไทย</a><a href="/en/{{path}}" lang="en" hreflang="en"[[ aria-current="true"||]]>EN</a></div>
   </div>
@@ -43,6 +46,8 @@
     <div>
       <h2>[[Read more||อ่านเพิ่มเติม]]</h2>
       <ul>
+        <li><a href="/[[en||th]]/faq/">[[Questions and answers||คำถามที่พบบ่อย]]</a></li>
+        <li><a href="/[[en||th]]/compare/">[[Compared with other apps||เทียบกับแอปอื่น]]</a></li>
         <li><a href="/[[en||th]]/whitepaper/">Security Whitepaper</a></li>
         <li><a href="/[[en||th]]/verify/">[[Verify identity||ยืนยันตัวตน]]</a></li>
         <li><a href="/[[en||th]]/releases/">[[Releases and checksums||รุ่นทั้งหมดและ checksum]]</a></li>

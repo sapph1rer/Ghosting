@@ -18,8 +18,15 @@ def icon(path):
 values = {
     "version": note["version"],
     "style": hashlib.sha256((here / "style.css").read_bytes()).hexdigest()[:10],
-    "cipher": " ".join(hashlib.sha256(bytes([i])).hexdigest()[j:j + 8] for i in range(5) for j in range(0, 64, 8)) + " …",
+    "cipher": " ".join(hashlib.sha256(bytes([i])).hexdigest()[j:j + 8] for i in range(24) for j in range(0, 64, 8)) + " …",
     "icon_win": icon("M3 5.5l7.5-1v7H3zM11.5 4.3L21 3v8.5h-9.5zM3 12.5h7.5v7l-7.500-1zM11.500 12.500H21V21l-9.500-1.300z"),
+    "icon_phone": icon("M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm0 3v13h10V5zm4 14.300h2v1.200h-2z"),
+    "icon_server": icon("M5 3h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm1.500 3v2h2V6zM5 13h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2zm1.500 3v2h2v-2z"),
+    "icon_features": icon("M12 2l2.400 7.600L22 12l-7.600 2.400L12 22l-2.400-7.600L2 12l7.600-2.400z"),
+    "icon_security": icon("M12 2l8 3v6c0 5.200-3.400 9-8 11-4.600-2-8-5.800-8-11V5zm-1.300 13.600l5.800-5.800-1.500-1.500-4.300 4.300-2-2L7.200 12z"),
+    "icon_download": icon("M10.700 3h2.600v8.200l3-3 1.800 1.800L12 16.200 5.900 10l1.800-1.800 3 3zM4 18.400h16V21H4z"),
+    "icon_faq": icon("M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20zm-1.200 14.200v2.200h2.300v-2.200zM12 5.800c-2.200 0-3.800 1.300-3.900 3.500h2.200c.1-1 .7-1.600 1.700-1.600s1.600.6 1.600 1.400c0 .7-.4 1.100-1.200 1.700-1.100.8-1.600 1.500-1.500 3.100v.7h2.100v-.5c0-.9.400-1.200 1.200-1.800.9-.7 1.700-1.500 1.700-3.100 0-2-1.600-3.400-3.900-3.400z"),
+    "icon_support": icon("M5 3h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7l-5.500 4.500V17H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3zm2 4.500v2h10v-2zm0 4v2h6v-2z"),
     "icon_android": icon("M7.200 4.200a.6.6 0 0 1 1-.6l1.300 2A8 8 0 0 1 12 5.200a8 8 0 0 1 2.500.4l1.300-2a.6.6 0 0 1 1 .6l-1.200 1.900A7.500 7.500 0 0 1 20 12.500H4a7.500 7.500 0 0 1 4.400-6.400zM8.700 8.800a.9.9 0 1 0 0 1.800.9.9 0 0 0 0-1.800zm6.600 0a.9.9 0 1 0 0 1.800.9.9 0 0 0 0-1.800zM4 13.700h16V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"),
 }
 for key, platform in ("win", "windows"), ("apk", "android"):
@@ -103,6 +110,14 @@ def releases(lang, changes):
     return "\n\n".join(result)
 
 
+def news(lang, changes):
+    """The front page: what the newest version brought, at most five things."""
+    newest = re.split(r"\n(?=## )", changes)[1]
+    assert re.match(r"## ([\d.]+)", newest)[1] == note["version"], "the changelog doesn't start with this version"
+    added = re.search(r"\n(?:New|ใหม่)\n\n((?:- .+\n?)+)", newest)
+    return "".join(f"<li>{inline(line[2:])}</li>" for line in added[1].splitlines()[:5])
+
+
 def picture(name):
     path = here / "static/img" / name
     return hashlib.sha256((path if path.exists() else root / "assets/logo" / name).read_bytes()).hexdigest()[:10]
@@ -114,16 +129,19 @@ for side, lang in enumerate(("en", "th")):
     pages = {"": ("[[Ghosting: a private messenger for Windows and Android||Ghosting: แอปแชทส่วนตัวสำหรับ Windows และ Android]]", "[[End-to-end encrypted chats, groups and files. No phone number, no e-mail, no ads.||แชท กลุ่ม และไฟล์ที่เข้ารหัสจากต้นทางถึงปลายทาง ไม่ใช้เบอร์โทร ไม่ใช้อีเมล ไม่มีโฆษณา]]", home)}
     pages["support/"] = ("[[Support||แจ้งปัญหา]] · Ghosting", "[[Report a problem or ask a question. No account and no e-mail address needed.||แจ้งปัญหาหรือถามคำถามได้ ไม่ต้องมีบัญชี ไม่ต้องใส่อีเมล]]", (here / "support.html").read_text("utf-8"))
     changes = (root / ("CHANGELOG.md" if lang == "en" else "docs/changelog.th.md")).read_text("utf-8").replace("\r\n", "\n")
-    texts = {n: (root / f"docs/{n}.{lang}.md").read_text("utf-8").replace("\r\n", "\n") for n in ("whitepaper", "privacy", "terms", "verify", "dashboard")}
+    texts = {n: (root / f"docs/{n}.{lang}.md").read_text("utf-8").replace("\r\n", "\n") for n in ("whitepaper", "privacy", "terms", "verify", "dashboard", "faq", "compare")}
     for name, text in (texts | {"releases": releases(lang, changes)}).items():
         body, listed = markdown(text)
+        if name == "faq":
+            # A question opens its answer.
+            body = re.sub(r"<h3 (id=[^>]+)>(.+?)</h3>\n(.+?)(?=\n<h[23] |$)", r"<details \1><summary>\2</summary>\n<div>\3</div></details>", body, flags=re.S)
         title, first = re.match(r"# (.+)\n\n(.+)", text).groups()
         contents = "".join(f'<li><a href="#{html.escape(n)}">{inline(t)}</a></li>' for n, t in listed)
         toc = f'<nav class="toc" aria-label="[[Contents||สารบัญ]]"><ul>{contents}</ul></nav>'
         pages[name + "/"] = (html.escape(title) + " · Ghosting", html.escape(first), f'<main id="main" class="wrap doc">\n{toc}\n<div>\n{body}\n</div>\n</main>')
     for path, (title, description, main) in pages.items():
         text = frame
-        for key, value in ("main", main), ("title", title), ("description", description), ("path", path):
+        for key, value in ("main", main), ("news", news(lang, changes)), ("title", title), ("description", description), ("path", path):
             text = text.replace("{{" + key + "}}", value)
         text = re.sub(r"\[\[(.*?)\|\|(.*?)\]\]", lambda m: m[side + 1], text)
         text = re.sub(r"\{\{(\w+)\}\}", lambda m: values[m[1]], text)

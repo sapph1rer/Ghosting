@@ -1,8 +1,9 @@
 <main id="main">
 <section class="hero">
+  <p class="rain" aria-hidden="true">{{cipher}}</p>
   <div class="wrap">
     <div class="say">
-      <h1>[[Talk freely. Even we can't read it.||คุยได้เต็มที่<br>แม้แต่เราก็อ่านไม่ได้]]</h1>
+      <h1>[[Talk freely.||คุยได้เต็มที่]]<br><span class="bar">[[Even we can't read it.||แม้แต่เราก็อ่านไม่ได้]]</span></h1>
       <p>[[Ghosting is a private messenger for Windows and Android. Everything is locked on your device before it leaves, and only the person you send it to can open it.||Ghosting คือแอปแชทส่วนตัวสำหรับ Windows และ Android ทุกอย่างถูกเข้ารหัสในเครื่องคุณก่อนส่งออกไป และมีแค่ปลายทางที่เปิดอ่านได้]]</p>
       <div class="get">
         <a class="button" href="/download/{{win_file}}">{{icon_win}}[[Get it for Windows||โหลดสำหรับ Windows]]</a>
@@ -10,7 +11,12 @@
       </div>
       <p class="small">[[Version||รุ่น]] {{version}} · [[Free||ใช้ฟรี]] · [[No phone number or e-mail needed||ไม่ต้องใช้เบอร์โทรหรืออีเมล]]</p>
     </div>
-    <img class="ghost" src="/img/icon.png" width="512" height="512" alt="[[The Ghosting logo: a ghost with a speech bubble||โลโก้ Ghosting รูปผีกับกล่องข้อความ]]">
+    <svg class="ghost" viewBox="12 48 484 412" role="img" aria-label="[[The Ghosting logo: a ghost with a speech bubble||โลโก้ Ghosting รูปผีกับกล่องข้อความ]]">
+      <path class="tail" d="M79.0 405.2C74.8 396.4 74.0 385.6 76.1 376.1C78.1 367.2 83.2 359.0 88.7 351.7C93.9 344.9 99.7 338.5 104.2 331.2C109.3 322.8 113.1 312.9 112.8 303.2C112.6 293.9 108.6 284.5 102.6 277.4C97.3 270.9 89.4 267.0 82.1 262.7C91.7 261.3 101.7 262.6 111.2 264.8C119.9 266.8 128.4 270.3 135.9 275.1C142.9 279.5 149.3 285.4 153.5 292.5C158.3 300.3 161.8 309.2 162.7 318.3C163.6 327.1 161.3 337.8 154.6 343.6C148.3 349.2 141.2 353.9 133.7 357.7C125.9 361.8 117.8 365.1 109.7 368.7C102.0 372.2 94.3 376.4 88.3 382.3C82.4 388.0 79.7 397.0 79.0 405.2Z"/>
+      <path class="body" d="M122.1 439.2C114.5 437.8 107.3 434.3 100.8 430.2C94.2 426.0 88.0 420.8 83.8 414.2C79.1 406.7 78.8 395.1 83.6 387.6C87.9 381.1 95.0 376.6 101.9 372.9C109.5 368.9 117.5 365.8 125.3 362.3C132.6 359.0 139.7 355.0 146.4 350.4C152.8 345.9 158.6 340.5 163.6 334.6C169.0 328.3 173.5 321.0 176.1 313.1C179.1 303.9 180.1 293.6 177.8 284.2C175.8 276.2 171.1 268.6 165.1 262.9C159.3 257.4 152.2 253.3 144.8 250.2C136.5 246.7 127.4 244.7 118.5 243.5C107.8 242.2 96.9 242.6 86.4 244.4C77.5 245.8 68.7 247.9 60.5 251.5C53.5 254.5 47.4 259.2 41.1 263.4C43.3 256.3 47.6 249.9 52.3 244.3C57.4 238.1 63.3 232.5 70.0 228.0C76.9 223.4 84.2 219.1 91.9 215.9C100.1 212.5 108.7 209.9 117.1 207.1C125.3 204.3 133.7 201.5 141.3 197.3C148.4 193.4 155.0 188.5 160.7 182.7C166.4 177.0 171.8 170.8 175.9 163.9C180.0 156.9 183.6 149.6 187.4 142.4C191.1 135.1 195.6 128.1 200.5 121.5C205.2 115.0 210.8 109.1 216.7 103.7C222.7 98.3 229.4 93.6 236.2 89.2C243.3 84.6 251.0 81.0 258.9 77.9C267.6 74.5 276.9 72.3 286.2 71.2C296.6 70.0 307.2 69.8 317.5 71.5C326.4 72.8 335.2 75.0 343.4 78.6C350.9 82.0 358.1 86.3 364.7 91.3C371.1 96.1 377.1 101.7 382.0 108.0C387.1 114.5 391.4 121.6 395.0 129.0C398.9 137.0 401.9 145.5 403.8 154.2C406.1 164.3 407.0 174.7 407.0 185.0C407.0 195.6 406.5 206.2 404.6 216.6C403.0 225.9 400.9 235.1 398.1 244.1C395.7 251.8 393.8 263.6 385.9 264.9C374.8 266.8 363.3 265.0 352.0 265.0C340.7 265.0 329.3 264.8 318.0 265.0C308.3 265.1 298.3 266.6 289.4 270.4C281.8 273.5 274.6 278.0 268.7 283.7C263.0 289.3 257.7 295.5 253.2 302.2C248.6 309.0 244.9 316.4 240.4 323.4C236.1 330.0 231.6 336.5 226.5 342.5C221.4 348.7 214.9 353.8 208.2 358.2C201.1 362.8 193.5 366.6 185.5 369.5C176.9 372.8 167.9 374.9 159.0 377.0C150.1 379.1 141.3 381.4 132.8 384.8C125.2 387.9 117.8 392.2 112.3 398.3C106.6 404.5 103.8 415.2 106.9 423.1C109.6 430.0 116.4 434.5 122.1 439.2Z"/>
+      <g class="eyes"><path d="M262.0 150.0C266.7 149.8 271.5 150.6 275.9 152.1C280.2 153.6 284.5 155.4 288.6 157.4C292.8 159.4 297.0 161.6 300.9 164.1C304.5 166.4 308.1 168.8 311.3 171.7C314.6 174.8 317.7 178.1 320.3 181.7C322.8 185.3 326.1 189.4 325.4 193.7C324.6 198.1 318.6 200.1 314.3 201.3C309.2 202.6 303.7 203.2 298.5 202.5C293.4 201.9 288.3 200.5 283.6 198.4C279.7 196.5 276.1 194.0 273.0 191.0C269.7 187.8 267.0 184.1 265.0 180.0C262.9 175.7 261.3 171.1 260.5 166.5C259.6 161.0 260.3 155.2 262.0 150.0Z"/><path d="M387.5 152.1C389.4 156.1 390.5 160.9 390.2 165.4C389.9 170.3 388.6 175.3 387.0 180.0C385.6 184.2 383.5 188.2 380.6 191.6C377.9 194.9 374.7 198.0 370.8 199.8C366.3 202.0 360.1 202.8 355.6 200.4C351.9 198.4 351.0 192.2 352.2 188.2C353.5 183.9 355.9 180.1 358.5 176.5C360.9 173.0 363.7 169.7 366.7 166.7C369.7 163.7 372.7 160.7 376.1 158.1C379.5 155.5 383.4 153.4 387.5 152.1Z"/></g>
+      <g class="says"><path d="M275.5 413.7C273.5 403.7 275.0 393.2 275.0 383.0C275.0 372.1 274.6 361.2 274.8 350.3C275.0 340.0 274.2 329.3 277.6 319.6C280.5 311.8 286.0 304.7 292.5 299.5C299.2 294.0 307.8 290.3 316.4 289.4C327.5 288.1 338.8 289.0 350.0 289.0C361.7 289.0 373.3 289.0 385.0 289.0C396.3 289.0 407.7 289.0 419.0 289.0C428.7 289.0 439.0 289.9 447.6 294.4C455.0 298.2 461.2 304.3 465.8 311.2C471.0 318.9 473.1 328.7 473.0 338.0C472.9 347.1 470.2 356.5 465.0 364.0C460.3 370.8 453.6 376.5 446.2 380.2C437.4 384.6 426.9 385.0 417.0 385.0C405.7 385.0 394.3 385.0 383.0 385.0C371.3 385.0 359.7 385.0 348.0 385.0C337.4 385.0 326.1 383.1 316.4 387.4C308.9 390.6 302.7 396.3 296.0 401.0C289.4 405.6 283.1 411.0 275.5 413.7Z"/><g class="lines"><rect x="317" y="318" width="109" height="14" rx="7"/><rect x="317" y="347" width="75" height="14" rx="7"/></g><g class="dots"><circle cx="342" cy="339" r="9"/><circle cx="372" cy="339" r="9"/><circle cx="402" cy="339" r="9"/></g></g>
+    </svg>
   </div>
 </section>
 
@@ -23,17 +29,16 @@
 
 <section class="wrap wire">
   <h2>[[What you send, and what we get||สิ่งที่คุณส่ง กับสิ่งที่เราได้รับ]]</h2>
-  <div class="two">
-    <div>
-      <h3>[[On your screen||บนหน้าจอคุณ]]</h3>
-      <p class="bubble">[[6:30 it is. I'll bring coffee.||งั้นเจอกันหกโมงครึ่ง เดี๋ยวซื้อกาแฟไปให้]]</p>
-    </div>
-    <div>
-      <h3>[[On our server||บนเซิร์ฟเวอร์ของเรา]]</h3>
-      <p class="cipher" aria-label="[[Unreadable encrypted data||ข้อมูลเข้ารหัสที่อ่านไม่ออก]]">{{cipher}}</p>
-    </div>
+  <div class="trip" aria-hidden="true">
+    <div class="parcel"><span class="plain">[[6:30 it is||เจอกันหกโมงครึ่ง]]</span><span class="sealed">9f2c e81a 47d0</span></div>
+    {{icon_phone}}{{icon_server}}{{icon_phone}}
   </div>
-  <p>[[Short messages are padded to the same size, so their length gives nothing away either. The envelope doesn't say who sent it, and it is deleted once it has been picked up, or after 14 days.||ข้อความสั้นทุกข้อความถูกเติมให้มีขนาดเท่ากัน จึงเดาจากความยาวไม่ได้ ซองไม่ระบุว่าใครส่ง และถูกลบทันทีที่ปลายทางรับไป หรือเมื่อครบ 14 วัน]]</p>
+  <ol class="steps">
+    <li><h3>[[Locked on your phone||ล็อกในเครื่องคุณ]]</h3><p>[[The message is encrypted before it leaves. The key stays with you.||ข้อความถูกเข้ารหัสก่อนออกจากเครื่อง กุญแจอยู่กับคุณ]]</p></li>
+    <li><h3>[[Our server sees an envelope||เซิร์ฟเวอร์เห็นแค่ซอง]]</h3><dl><div><dt>[[To||ถึง]]</dt><dd>[[one device||เครื่องหนึ่งเครื่อง]]</dd></div><div><dt>[[From||จาก]]</dt><dd>[[it isn't told||ไม่ได้บอกไว้]]</dd></div><div><dt>[[Inside||ข้างใน]]</dt><dd>[[unreadable||อ่านไม่ออก]]</dd></div></dl></li>
+    <li><h3>[[Opened by your friend||เปิดได้ที่เครื่องเพื่อน]]</h3><p>[[Picked up, it is deleted from our server at once. If nobody comes for it: after 14 days.||รับไปแล้วซองจะถูกลบจากเซิร์ฟเวอร์ทันที ถ้าไม่มีใครมารับ จะถูกลบเมื่อครบ 14 วัน]]</p></li>
+  </ol>
+  <p>[[Short messages are padded to the same size, so their length gives nothing away either.||ข้อความสั้นทุกข้อความถูกเติมให้มีขนาดเท่ากัน จึงเดาจากความยาวไม่ได้]]</p>
 </section>
 
 <section class="wrap why">
@@ -46,31 +51,56 @@
 
 <section id="features" class="wrap">
   <h2>[[What you can do with it||ทำอะไรได้บ้าง]]</h2>
-  <div class="feature">
-    <img loading="lazy" src="/img/pc-3-[[en||th]].webp" width="1770" height="1200" alt="[[The photo editor on Windows, with text and a drawn line on a sunrise||ตัวแต่งรูปบน Windows มีข้อความและเส้นวาดบนรูปพระอาทิตย์ขึ้น]]">
-    <div>
-      <h3>[[Photos that don't stay||รูปที่ไม่ค้างอยู่]]</h3>
-      <p>[[Send a photo or video that can be opened once or twice, then it is gone. Draw on it, add text or stickers first. Location and camera details are removed from your photos and videos.||ส่งรูปหรือวิดีโอที่เปิดดูได้ครั้งเดียวหรือสองครั้งแล้วหายไป วาด ใส่ข้อความ หรือแปะสติกเกอร์ก่อนส่งได้ พิกัดและข้อมูลกล้องถูกลบออกจากรูปและวิดีโอให้เอง]]</p>
-    </div>
+  <div class="bento">
+    <article class="wide once">
+      <div class="demo" aria-hidden="true"><span class="gone">[[Opened||เปิดดูแล้ว]]</span><img loading="lazy" src="/img/lake.webp" width="640" height="427" alt=""><b>1</b></div>
+      <div><h3>[[Photos that don't stay||รูปที่ไม่ค้างอยู่]]</h3><p>[[Send a photo or video that opens once or twice, then it is gone. Location and camera details are removed for you.||ส่งรูปหรือวิดีโอที่เปิดดูได้ครั้งเดียวหรือสองครั้งแล้วหายไป พิกัดและข้อมูลกล้องถูกลบออกให้เอง]]</p></div>
+    </article>
+    <article class="timer">
+      <div class="demo" aria-hidden="true"><span class="bubble">[[Door code: 4821||รหัสประตู 4821]]<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" pathLength="1"/></svg></span></div>
+      <div><h3>[[Disappearing messages||ข้อความลบเอง]]</h3><p>[[Set a timer for each chat.||ตั้งเวลาแยกได้ทุกแชท]]</p></div>
+    </article>
+    <article class="tor">
+      <div class="demo" aria-hidden="true"><span class="ip">203.0.113.24</span><i class="switch"></i></div>
+      <div><h3>[[Tor built in||มี Tor ในตัว]]</h3><p>[[One switch hides your IP address from us too.||สวิตช์เดียวซ่อน IP ของคุณจากเราได้ด้วย]]</p></div>
+    </article>
+    <article class="wide shot">
+      <div class="demo" aria-hidden="true"><img loading="lazy" src="/img/pc-2-[[en||th]].webp" width="1770" height="1200" alt=""></div>
+      <div><h3>[[The same chats on phone and PC||แชทเดียวกันทั้งมือถือและคอม]]</h3><p>[[Link your computer with a code. Each device has its own keys, and you can cut one off if you lose it.||เชื่อมคอมด้วยโค้ดครั้งเดียว แต่ละเครื่องมีกุญแจของตัวเอง ถ้าเครื่องไหนหาย คุณตัดมันออกได้ทันที]]</p></div>
+    </article>
+    <article class="calls">
+      <div class="demo" aria-hidden="true"><img loading="lazy" src="/img/face-a.webp" width="96" height="96" alt=""><img loading="lazy" src="/img/face-b.webp" width="96" height="96" alt=""><img loading="lazy" src="/img/face-c.webp" width="96" height="96" alt=""></div>
+      <div><h3>[[Voice and video calls||โทรด้วยเสียงและวิดีโอ]]</h3><p>[[One to one, or up to four. Nobody in the call sees your IP address.||ตัวต่อตัว หรือกลุ่มไม่เกินสี่คน คนในสายไม่เห็น IP ของคุณ]]</p></div>
+    </article>
+    <article class="polls">
+      <div class="demo" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div><h3>[[Groups and polls||กลุ่มและโพล]]</h3><p>[[With admins, mentions and invite codes.||มีแอดมิน เรียกชื่อ และโค้ดเชิญ]]</p></div>
+    </article>
+    <article class="stories">
+      <div class="demo" aria-hidden="true"><span><img loading="lazy" src="/img/face-d.webp" width="96" height="96" alt=""><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="47" pathLength="1"/></svg></span></div>
+      <div><h3>[[Stories||สตอรี่]]</h3><p>[[Gone after 24 hours. You choose who doesn't see them.||หายไปใน 24 ชั่วโมง เลือกได้ว่าใครไม่เห็น]]</p></div>
+    </article>
+    <article class="wide shot">
+      <div class="demo" aria-hidden="true"><img loading="lazy" src="/img/pc-3-[[en||th]].webp" width="1770" height="1200" alt=""></div>
+      <div><h3>[[Draw on it before you send||แต่งรูปก่อนส่ง]]</h3><p>[[Add text, stickers or a line. It all happens on your device.||ใส่ข้อความ สติกเกอร์ หรือวาดเส้น ทั้งหมดทำในเครื่องคุณ]]</p></div>
+    </article>
+    <article class="panic">
+      <div class="demo" aria-hidden="true"><ul><li></li><li></li><li></li></ul><span><b></b><b></b><b></b><b></b><b></b><b></b></span></div>
+      <div><h3>[[Emergency password||รหัสฉุกเฉิน]]</h3><p>[[With the app lock on: type it instead of yours, and everything on the device is erased.||เมื่อเปิดล็อกแอป พิมพ์แทนรหัสจริงแล้วข้อมูลในเครื่องถูกลบทันที]]</p></div>
+    </article>
+    <article class="voice">
+      <div class="demo" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div><h3>[[Voice, stickers, GIFs||เสียง สติกเกอร์ GIF]]</h3><p>[[No GIF search that tells others what you look for.||ไม่มีการค้น GIF ที่ส่งคำค้นให้คนอื่น]]</p></div>
+    </article>
+    <article class="themes">
+      <div class="demo" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div><h3>[[Yours to theme||แต่งได้ตามใจ]]</h3><p>[[Colours, wallpapers and patterns, for each chat.||สี ภาพพื้นหลัง และลาย แยกได้ทุกแชท]]</p></div>
+    </article>
+    <article class="later">
+      <div class="demo" aria-hidden="true"><span class="bubble">[[Happy birthday! 🎂||สุขสันต์วันเกิด 🎂]]</span><time>00:00</time></div>
+      <div><h3>[[Folders and scheduled messages||โฟลเดอร์และตั้งเวลาส่ง]]</h3><p>[[Write now, send later. Put quiet chats away.||เขียนไว้ก่อนแล้วส่งทีหลัง เก็บแชทเงียบๆ ไว้ต่างหาก]]</p></div>
+    </article>
   </div>
-  <div class="feature flip">
-    <img loading="lazy" src="/img/pc-2-[[en||th]].webp" width="1770" height="1200" alt="[[A chat on Windows with view-once photos and disappearing messages||แชทบน Windows ที่มีรูปดูครั้งเดียวและข้อความลบเอง]]">
-    <div>
-      <h3>[[The same chats on phone and PC||แชทเดียวกันทั้งมือถือและคอม]]</h3>
-      <p>[[Link your computer with a code. Each device has its own keys, and you can cut one off at any time if you lose it.||เชื่อมคอมด้วยโค้ดครั้งเดียว แต่ละเครื่องมีกุญแจของตัวเอง ถ้าเครื่องไหนหาย คุณตัดมันออกได้ทันที]]</p>
-    </div>
-  </div>
-  <dl class="list">
-    <div><dt>[[Voice and video calls||โทรด้วยเสียงและวิดีโอ]]</dt><dd>[[One to one, or up to four in a group. Nobody sees your IP address.||ตัวต่อตัว หรือเป็นกลุ่มไม่เกินสี่คน ไม่มีใครเห็น IP ของคุณ]]</dd></div>
-    <div><dt>[[Stories||สตอรี่]]</dt><dd>[[Gone after 24 hours. You choose who doesn't see them.||หายไปใน 24 ชั่วโมง เลือกได้ว่าใครไม่เห็น]]</dd></div>
-    <div><dt>[[Folders and scheduled messages||โฟลเดอร์และตั้งเวลาส่ง]]</dt><dd>[[Sort your chats, put quiet ones away, write now and send later.||จัดกลุ่มแชท เก็บแชทเงียบๆ ไว้ต่างหาก เขียนไว้ก่อนแล้วส่งทีหลัง]]</dd></div>
-    <div><dt>[[Disappearing messages||ข้อความลบเอง]]</dt><dd>[[Set a timer for each chat.||ตั้งเวลาแยกได้ทุกแชท]]</dd></div>
-    <div><dt>[[Groups and polls||กลุ่มและโพล]]</dt><dd>[[With admins, mentions and invite codes.||มีแอดมิน เรียกชื่อ และโค้ดเชิญ]]</dd></div>
-    <div><dt>[[Voice, stickers, GIFs||เสียง สติกเกอร์ GIF]]</dt><dd>[[No GIF search that tells others what you look for.||ไม่มีการค้น GIF ที่ส่งคำค้นให้คนอื่น]]</dd></div>
-    <div><dt>[[Emergency password||รหัสฉุกเฉิน]]</dt><dd>[[With the app lock on: type it instead of yours, and everything on the device is erased.||เมื่อเปิดล็อกแอป พิมพ์แทนรหัสจริงแล้วข้อมูลในเครื่องถูกลบทันที]]</dd></div>
-    <div><dt>[[Tor built in||มี Tor ในตัว]]</dt><dd>[[One switch hides your IP address from us too.||สวิตช์เดียวซ่อน IP ของคุณจากเราได้ด้วย]]</dd></div>
-    <div><dt>[[Yours to theme||แต่งได้ตามใจ]]</dt><dd>[[Colours, wallpapers and patterns, for each chat.||สี ภาพพื้นหลัง และลาย แยกได้ทุกแชท]]</dd></div>
-  </dl>
 </section>
 
 <section class="wrap">
@@ -81,6 +111,14 @@
     <li><img loading="lazy" src="/img/phone-4-[[en||th]].webp" width="720" height="1600" alt=""><p>[[Themes for each chat||ธีมของแต่ละแชท]]</p></li>
     <li><img loading="lazy" src="/img/phone-5-[[en||th]].webp" width="720" height="1600" alt=""><p>[[Privacy settings in one place||ตั้งค่าความเป็นส่วนตัวในที่เดียว]]</p></li>
   </ul>
+</section>
+
+<section class="wrap new">
+  <div>
+    <h2>[[New in||ใหม่ใน]] {{version}}</h2>
+    <p><a href="/[[en||th]]/releases/">[[Every version||ทุกรุ่นที่ผ่านมา]]</a></p>
+  </div>
+  <ul>{{news}}</ul>
 </section>
 
 <section id="security" class="wrap">
@@ -106,6 +144,7 @@
     </div>
   </div>
   <p>[[We have a dashboard for answering reports and for announcements. It can't see users or their chats.||เรามีแดชบอร์ดไว้ตอบเรื่องที่แจ้งและประกาศข่าว มันมองไม่เห็นผู้ใช้หรือแชทของใคร]] <a href="/[[en||th]]/dashboard/">[[What it can and can't do||ดูว่าทำอะไรได้และทำอะไรไม่ได้]]</a></p>
+  <p><a class="button second" href="/[[en||th]]/compare/">[[Compare with Signal, Telegram and LINE||เทียบกับ Signal, Telegram และ LINE]]</a></p>
   <h3 class="gap">[[Built on known, public methods||สร้างจากมาตรฐานที่เปิดเผยและใช้กันทั่วไป]]</h3>
   <p>[[We don't invent our own encryption.||เราไม่คิดวิธีเข้ารหัสขึ้นเอง]]</p>
   <div class="scroll" tabindex="0" role="region" aria-label="[[Encryption used||การเข้ารหัสที่ใช้]]"><table>
@@ -131,7 +170,7 @@
       <details><summary>SHA-256</summary><code>{{win_sha}}</code></details>
     </article>
     <article>
-      <div class="os">{{icon_android}}<div><h3>Android</h3><p>[[Android 8.0 or later||Android 8.0 ขึ้นไป]]</p></div></div>
+      <div class="os">{{icon_android}}<div><h3>Android</h3><p>[[Android 8.0 or later||Android 8.0 ขึ้นไป]]</p></div><figure class="qr"><img src="/img/get-[[en||th]].svg" width="96" height="96" alt="[[QR code for this page||QR ของหน้านี้]]"><figcaption>[[Scan with your phone||สแกนด้วยมือถือ]]</figcaption></figure></div>
       <a class="button" href="/download/{{apk_file}}">[[Download APK||ดาวน์โหลด APK]] <span>{{apk_size}} MB</span></a>
       <details><summary>[[How to install||วิธีติดตั้ง]]</summary>
         <p>[[Open the file on your phone. Android asks you to allow your browser to install apps; you can turn that off again afterwards.||เปิดไฟล์บนมือถือ Android จะให้อนุญาตเบราว์เซอร์ติดตั้งแอป หลังติดตั้งเสร็จปิดสิทธิ์นั้นได้]]</p>
