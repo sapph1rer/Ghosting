@@ -16,7 +16,7 @@ for platform in ("x86_64-pc-windows-msvc", "aarch64-linux-android"):
         used.add(i)
         # Build and test helpers don't end up in the program.
         todo += [d["pkg"] for d in nodes[i]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
-    seen |= {p["id"]: p for p in meta["packages"] if p["id"] in used and p["source"]}
+    seen |= {p["id"]: p for p in meta["packages"] if p["id"] in used and (p["source"] or "vendor" in pathlib.Path(p["manifest_path"]).parts)}
 
 texts = collections.defaultdict(list)
 for p in sorted(seen.values(), key=lambda p: (p["name"], p["version"])):

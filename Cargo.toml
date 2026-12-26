@@ -1,6 +1,11 @@
 [workspace]
 members = ["proto", "relay", "engine", "desktop", "ffi"]
+exclude = ["vendor"]
 resolver = "2"
+
+# The caret was one letter off after every Thai sara am. Look for "Ghosting:" in there; remove this once egui has its own fix.
+[patch.crates-io]
+epaint = { path = "vendor/epaint" }
 
 [workspace.dependencies]
 proto = { path = "proto" }

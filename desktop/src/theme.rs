@@ -1160,6 +1160,40 @@ mod tests {
 }
 
 #[cfg(test)]
+mod thai {
+    use super::*;
+
+    /// Carets, selections and links count letters: every letter has one place, also sara am, which is drawn as two.
+    #[test]
+    fn every_letter_has_one_place_and_no_row_begins_with_a_vowel() {
+        let ctx = egui::Context::default();
+        setup(&ctx);
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let text = "กำลังทำน้ำปั่น ที่นี่ค่ำแล้วเธอกำลังซ้ำเติมใครอยู่ไำาด https://a.b น้ำ 😀 Hi ญู ฐุ ป้ำ";
+            for size in [13.0, 15.0, 22.0] {
+                let one = ui.painter().layout_no_wrap(text.into(), FontId::proportional(size), Color32::WHITE);
+                assert_eq!(one.rows[0].glyphs.len(), text.chars().count());
+                let x = |i: usize| one.pos_from_cursor(egui::text::CCursor::new(i)).left();
+                let at = text.chars().position(|c| c == 'ล').unwrap();
+                assert!(x(1) < x(2) && x(2) <= x(at) && x(at) < x(at + 1), "the caret goes on after sara am");
+                assert!((x(text.chars().count()) - one.rect.right()).abs() < 1.5, "the last caret is at the end");
+                for i in 0..text.chars().count() {
+                    assert!(x(i) <= x(i + 1), "back from {} to {} at letter {i}", x(i), x(i + 1));
+                }
+                for wide in [60.0, 90.0, 140.0] {
+                    let g = ui.painter().layout(text.into(), FontId::proportional(size), Color32::WHITE, wide);
+                    assert_eq!(g.rows.iter().map(|r| r.glyphs.len()).sum::<usize>(), text.chars().count());
+                    for r in &g.rows[1..] {
+                        assert!(!"ะาำิีึืุู่้๊๋็์".contains(r.glyphs[0].chr), "{}", r.text());
+                    }
+                }
+            }
+        });
+        out.textures_delta.clear();
+    }
+}
+
+#[cfg(test)]
 mod motion {
     use super::*;
 
