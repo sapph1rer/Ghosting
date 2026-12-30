@@ -73,7 +73,7 @@ class Background : Service() {
     /** Watch only while there is no unlocked profile; that one has its own connection. */
     private fun update() {
         // With the app lock off there is nothing to wait for: open the profile, so notifications can say who wrote.
-        if (AppState.live == null && OpenKey.isOn(this)) AppState(applicationContext).also { AppState.live = it }.openWithoutAsking()
+        if (AppState.live == null) AppState.wakeUp(this)?.openWithoutAsking()
         val p = settings(this)
         val token = p.getString("wake_token", null)
         val server = p.getString("wake_server", null)
@@ -105,7 +105,7 @@ class Background : Service() {
         private const val CHECK_MILLIS = 15 * 60_000L
         private var running: Background? = null
 
-        fun wanted(ctx: Context) = settings(ctx).getBoolean("background", false)
+        fun wanted(ctx: Context) = Wake.of(ctx) == Wake.OWN
 
         /** For the relay: the hash of a random token that only this phone has. */
         fun endpoint(ctx: Context): String {
@@ -123,14 +123,14 @@ class Background : Service() {
         fun changed() { running?.update() }
 
         fun stop(ctx: Context) {
-            settings(ctx).edit().remove("background").remove("wake_token").remove("wake_server").remove("wake_proxy").apply()
+            settings(ctx).edit().remove("wake_token").remove("wake_server").remove("wake_proxy").apply()
             ctx.stopService(Intent(ctx, Background::class.java))
         }
 
         fun unrestricted(ctx: Context) = ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
 
         /** Long enough to fetch what just arrived before the phone falls asleep again. */
-        fun stayAwake(ctx: Context) = ctx.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ghosting:arrived").acquire(5000)
+        fun stayAwake(ctx: Context, millis: Long = 5000) = ctx.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ghosting:arrived").acquire(millis)
     }
 }
 

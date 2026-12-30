@@ -1134,6 +1134,10 @@ internal open class UniffiVTableCallbackInterfaceProgress(
 
 
 
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1361,6 +1365,8 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_pump(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    fun uniffi_ghosting_ffi_fn_method_ghost_push_key(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_react(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`msg`: RustBuffer.ByValue,`emoji`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_read_report(`ptr`: Pointer,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1379,6 +1385,8 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_reports(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_rest(`ptr`: Pointer,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_revoke_device(`ptr`: Pointer,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_room(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1875,6 +1883,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_pump(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_push_key(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_react(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_read_report(
@@ -1892,6 +1902,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_checksum_method_ghost_report(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_reports(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_rest(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_revoke_device(
     ): Short
@@ -2379,6 +2391,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_pump() != 17798.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_push_key() != 18531.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_react() != 28070.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2404,6 +2419,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_reports() != 31186.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_rest() != 8507.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_revoke_device() != 35274.toShort()) {
@@ -3600,6 +3618,11 @@ public interface GhostInterface {
     fun `pump`(): kotlin.Boolean
     
     /**
+     * The relay's key, to register with at Google's push service. None = not connected yet, or it can't use that.
+     */
+    fun `pushKey`(): kotlin.String?
+    
+    /**
      * The same emoji again takes it back.
      */
     fun `react`(`chat`: kotlin.String, `msg`: kotlin.String, `emoji`: kotlin.String)
@@ -3619,6 +3642,11 @@ public interface GhostInterface {
     fun `report`(`app`: kotlin.String): kotlin.String
     
     fun `reports`(): List<ReportView>
+    
+    /**
+     * The app went to the background (true) or came back: from then on the relay keeps the connection open.
+     */
+    fun `rest`(`on`: kotlin.Boolean)
     
     fun `revokeDevice`(`id`: kotlin.String)
     
@@ -5099,6 +5127,21 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
 
     
     /**
+     * The relay's key, to register with at Google's push service. None = not connected yet, or it can't use that.
+     */override fun `pushKey`(): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_push_key(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * The same emoji again takes it back.
      */override fun `react`(`chat`: kotlin.String, `msg`: kotlin.String, `emoji`: kotlin.String)
         = 
@@ -5202,6 +5245,20 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     }
     )
     }
+    
+
+    
+    /**
+     * The app went to the background (true) or came back: from then on the relay keeps the connection open.
+     */override fun `rest`(`on`: kotlin.Boolean)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_rest(
+        it, FfiConverterBoolean.lower(`on`),_status)
+}
+    }
+    
     
 
     

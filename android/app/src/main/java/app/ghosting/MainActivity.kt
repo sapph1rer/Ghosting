@@ -143,13 +143,11 @@ class AppState(ctx: Context) {
         private set
     var hideOnLockScreen by mutableStateOf(prefs.getBoolean("hide_on_lock_screen", true))
         private set
-    /** Wake-up pings wanted, and the address they go to once the push app has answered. */
-    var push by mutableStateOf(prefs.getBoolean("push", false))
+    /** What wakes the app when something comes. None: never chosen. */
+    var wake by mutableStateOf(Wake.of(ctx))
         private set
+    /** Where the wake-up pings go, once Google or the push app has answered. */
     var pushEndpoint by mutableStateOf(prefs.getString("push_endpoint", null))
-        private set
-    /** Our own connection stays open instead of a push app; one or the other. */
-    var background by mutableStateOf(Background.wanted(ctx))
         private set
     /** On screen; otherwise new messages raise a notification. */
     var visible = false
@@ -184,50 +182,66 @@ class AppState(ctx: Context) {
     fun changeReveal(r: Reveal) { reveal = r; prefs.edit().putString("notify_reveal", r.name).apply() }
     fun changeHideOnLockScreen(on: Boolean) { hideOnLockScreen = on; prefs.edit().putBoolean("hide_on_lock_screen", on).apply() }
 
-    fun changePush(activity: android.app.Activity, on: Boolean) {
-        if (!on) {
-            Push.stop(app)
-            push = false
-            endpoint(null)
-        } else if (UnifiedPush.getDistributors(app).isEmpty()) {
+    val canGoogle = ctx.packageName in UnifiedPush.getDistributors(ctx)
+    /** Never asked, or what was chosen is from before there was Google; and this phone has its push service. */
+    var asksForWake by mutableStateOf(!Wake.chosen(ctx) && wake != Wake.APP && canGoogle)
+        private set
+
+    fun changeWake(activity: android.app.Activity, to: Wake) {
+        if (to != Wake.APP) return useWake(to)
+        if (UnifiedPush.getDistributors(app).all { it == app.packageName }) {
             toast = tr("Install a UnifiedPush app such as ntfy first")
-        } else UnifiedPush.tryUseCurrentOrDefaultDistributor(activity) { ok ->
-            if (!ok) return@tryUseCurrentOrDefaultDistributor
-            prefs.edit().putBoolean("push", true).apply()
-            push = true
-            stopBackground()
-            Push.register(app)
+            return
         }
+        // Or it stays with Google, or with the app used before.
+        useWake(Wake.NONE)
+        UnifiedPush.tryUseDefaultDistributor(activity) { ok -> if (ok) useWake(Wake.APP) }
     }
 
-    fun changeBackground(on: Boolean) {
-        if (on) {
-            if (push) Push.stop(app)
-            push = false
-            pushEndpoint = null
-            background = true
-            prefs.edit().putBoolean("background", true).apply()
-            act { it.setPush(wakeName()) }
-            rememberServer()
-            Background.start(app)
-        } else {
-            stopBackground()
-            act { it.setPush(null) }
-        }
-    }
-
-    private fun stopBackground() {
-        background = false
+    private fun useWake(to: Wake) {
+        // Only what is given up: a push app was picked just before this.
+        if (to != Wake.APP) Push.stop(app)
         Background.stop(app)
+        pushEndpoint = null
+        registered = null
+        wake = to
+        to.save(app)
+        asksForWake = false
+        act { it.setPush(wakeName()) }
+        rememberServer()
+        if (to == Wake.OWN) Background.start(app)
+        if (to == Wake.APP) Push.register(app, null)
+        refresh()
     }
 
     /** Where the relay pings when I'm away. */
-    private fun wakeName() = if (background) Background.endpoint(app) else pushEndpoint
+    private fun wakeName() = if (wake == Wake.OWN) Background.endpoint(app) else pushEndpoint
+
+    /** The relay's key that Google knows since the app was started. */
+    private var registered: String? = null
+
+    /** Google wants to know who will ping. The relay says so on connecting; each start asks again, addresses change. */
+    private fun registerAtGoogle(g: Ghost) {
+        val key = if (wake == Wake.GOOGLE) g.pushKey() else null
+        if (key == null || key == registered) return
+        registered = key
+        UnifiedPush.saveDistributor(app, app.packageName)
+        Push.register(app, key)
+    }
+
+    /** The app is in front again, or no longer. */
+    fun look(now: Boolean) {
+        visible = now
+        // It didn't work the last time.
+        if (now && pushEndpoint == null) registered = null
+        // A call goes on without being looked at.
+        ghost?.rest(!now && !calls.on)
+    }
 
     /** The locked phone needs to know where to wait; nothing else about the profile is kept outside it. */
     private fun rememberServer() {
         val g = ghost ?: return
-        if (background) prefs.edit().putString("wake_server", g.server()).putString("wake_proxy", g.proxy()).apply()
+        if (wake == Wake.OWN) prefs.edit().putString("wake_server", g.server()).putString("wake_proxy", g.proxy()).apply()
     }
 
     fun endpoint(url: String?) {
@@ -238,10 +252,12 @@ class AppState(ctx: Context) {
     /** The relay says something is waiting. */
     fun ping() {
         if (visible) return
-        if (ghost == null) return Notes.show(app)
+        openWithoutAsking()
+        if (ghost == null && !opening) return Notes.show(app)
+        Background.stayAwake(app, 10_000)
         ghost?.checkConnection()
         refresh()
-        // Awake and unlocked: the connection comes back and says who wrote. If it doesn't, say what we know.
+        // Unlocked: the connection comes back and says who wrote. If it doesn't, say what we know.
         handler.postDelayed({ if (!visible && (ghost == null || !online)) Notes.show(app) }, 8000)
     }
 
@@ -294,7 +310,7 @@ class AppState(ctx: Context) {
     /** Called from Rust's network thread; the work itself runs on the main thread. */
     val listener = object : Listener {
         override fun changed() {
-            if (background && !visible) Background.stayAwake(app)
+            if (!visible) Background.stayAwake(app)
             handler.post { refresh() }
         }
     }
@@ -316,8 +332,8 @@ class AppState(ctx: Context) {
         photos[it] ?: ghost?.photo(id)?.let { b -> decodeImage(b, 320) }?.asImageBitmap()?.also { p -> photos.put(it, p) }
     }
 
-    /** With the app lock off, the service may outlive the screen and go on receiving. */
-    val staysOpen get() = lockOff && background
+    /** With the app lock off, the profile may outlive the screen and go on receiving. */
+    val staysOpen get() = lockOff && wake != null && wake != Wake.NONE
     private var opening = false
 
     /** Opens the profile when the app lock is off. The start screen and the service both ask; only one may do it. */
@@ -346,9 +362,10 @@ class AppState(ctx: Context) {
         screen = Screen.Chats
         startMessage = null
         g.setPush(wakeName())
-        if (push) Push.register(app)
+        if (wake == Wake.APP) Push.register(app, null)
+        look(visible)
         rememberServer()
-        if (background) Background.start(app)
+        if (wake == Wake.OWN) Background.start(app)
         Background.changed()
         refresh()
         updates.check(proxy(), false)
@@ -360,9 +377,9 @@ class AppState(ctx: Context) {
     private fun forgetProfile() {
         forgetKeys()
         Push.stop(app)
-        push = false
+        Background.stop(app)
         pushEndpoint = null
-        stopBackground()
+        registered = null
         Notes.clear(app)
     }
 
@@ -375,10 +392,14 @@ class AppState(ctx: Context) {
             lock()
             exists = profileExists(path)
             forgetProfile()
+            Wake.forget(app)
+            wake = null
+            asksForWake = canGoogle
             startMessage = if (left) "You signed out. Everything on this device has been erased." else "This device was removed from the account. Its data has been erased."
             return
         }
         tendBackup(g)
+        registerAtGoogle(g)
         chats = g.chats()
         online = g.online()
         me = g.me()
@@ -506,6 +527,9 @@ class AppState(ctx: Context) {
     companion object {
         /** The running app, if any, for the push service. */
         var live: AppState? = null
+
+        /** Something came while the app wasn't running. None: it is locked, so there is nothing to open. */
+        fun wakeUp(ctx: Context) = if (OpenKey.isOn(ctx)) AppState(ctx.applicationContext).also { live = it } else null
     }
 }
 
@@ -595,7 +619,7 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         stoppedAt = SystemClock.elapsedRealtime()
-        state.visible = false
+        state.look(false)
         state.secret = null
         handler.postDelayed(lockAway, awayLimit())
     }
@@ -603,7 +627,7 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         handler.removeCallbacks(lockAway)
-        state.visible = true
+        state.look(true)
         state.lookAtLock()
         state.calls.owed = false
         Notes.clear(this)
@@ -614,7 +638,7 @@ class MainActivity : FragmentActivity() {
     override fun onDestroy() {
         unregisterReceiver(screenOff)
         handler.removeCallbacks(lockAway)
-        state.visible = false
+        state.look(false)
         if (!state.staysOpen) {
             state.lock()
             if (AppState.live === state) AppState.live = null
@@ -643,11 +667,13 @@ fun GhostApp(s: AppState, activity: MainActivity) {
     // Asked once, after the first unlock; later it is in Settings.
     LaunchedEffect(Unit) {
         val prefs = settings(activity)
+        while (s.asksForWake && s.me != null) delay(300) // one question at a time
         if (Build.VERSION.SDK_INT >= 33 && !Notes.allowed(activity) && !prefs.getBoolean("asked_notifications", false)) {
             prefs.edit().putBoolean("asked_notifications", true).apply()
             activity.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
         }
     }
+    if (s.asksForWake && s.me != null) AskForWake(s, activity)
     // Countdowns for disappearing messages, and a retry tick for anything queued.
     LaunchedEffect(g) {
         while (true) {

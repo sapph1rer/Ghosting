@@ -26,7 +26,7 @@ Your chats, contacts, pictures, settings and private keys. They are encrypted th
 | Encrypted files under random names, and the hour they came in | So your friends can download them | Everyone has fetched them, or 14 days |
 | Your devices' public keys, your account's public key (your ID), and the hour each device was last online | So others can write to you | You remove the device, or 180 days without a connection |
 | The signed list of your devices | So nobody can add a false one | No fixed end, see below |
-| A random wake-up name or address, only if you turned on "Stay connected" or a UnifiedPush app | To tell your phone that something may be waiting | You turn it off, or 180 days without a connection |
+| A random wake-up name or address, unless you chose that nothing wakes the app | To tell your phone that something may be waiting | You turn it off, or 180 days without a connection |
 | One signed list: our announcements, and a fingerprint of the ID of each person on our team | To show announcements and the dev tag | We change it |
 | Reports of problems and our answers, sealed, with the hour they came in and whether they came from the website. No ID and no address with them | To help you | 30 days after the last note once closed, or 180 days without a new one |
 
@@ -60,7 +60,8 @@ Your messages, your name and picture if you set them, whether you have read thei
 - **Updates**: the app reads one small file from ghostrelay.link when it opens and every 12 hours. It doesn't say who you are or which version you have.
 - **Report a problem** sends what you write, and the pictures you add, only when you press Send. The app's version, your system's version, the phone's model, the kind of connection and the last messages the app showed go along; you see them first and can leave them out. All of it is encrypted on your device for us, and your ID isn't in it. While you have an open report, the app keeps a connection of its own for it, so you get the answer at once. It names the report, not you.
 - **Announcements and the dev tag**: the app asks for one signed list, the same for everybody, when it connects and every few minutes. The request doesn't say who you are, and nobody learns what you have read. See [our dashboard](/en/dashboard/).
-- There is no crash reporter, no advertising ID, and no Google push.
+- **Waking the app** (Android): the app asks you once whether Google may do it. If you agree, your phone gets a random address from Google and gives it to our server. When something waits for you, our server sends an empty push there, the same few bytes every time, and the app then fetches your messages from us. Nothing goes to Google before you agree, and **Settings > Notifications** has a way without it.
+- There is no crash reporter, no advertising ID, and no library of Google's for tracking or push in the app.
 
 ## 6. This website
 
@@ -77,6 +78,7 @@ What you write in the form on the [support page](/en/support/) is encrypted by o
 | GitHub | If you download from there or look at the source, its own policy applies |
 | Proton Mail | E-mail that you send us |
 | The Tor network | If you turn Tor on: encrypted traffic |
+| Google, if you let it wake the app | That your phone has Ghosting, and that something arrived and when. Never what or from whom. Google knows whose phone it is, and could be made to tell |
 | Your UnifiedPush app, if you use one | That something arrived, never what or from whom |
 
 We give data to nobody else, and we don't sell any.

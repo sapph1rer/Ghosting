@@ -158,7 +158,8 @@ A report written on the website is different: the server gets it as text and sea
 4. While 0.5.x is supported, a hostile relay can hide the newer keys at the *first* contact and so force the older protocol. The envelope is post-quantum all the same.
 5. Read receipts and "typing" are always on in one-to-one chats between people who accepted each other.
 6. The relay can tell a receipt or a "typing" signal from a message, so that it doesn't wake sleeping phones for them. It can't tell what they are about.
-7. The Windows installer has no code-signing certificate yet. Builds aren't reproducible bit by bit yet; [Releases](/en/releases/) lists what each one was made with.
+7. On Android the relay can wake the app through Google (Web Push, RFC 8030, signed with VAPID, RFC 8292), if the user agreed. The push is empty: the same 32 bytes every time. Google learns that this phone has Ghosting and when something arrives, and it knows whose phone that is. Together with the times at the relay, that could tie a device to a person. Our own connection avoids this.
+8. The Windows installer has no code-signing certificate yet. Builds aren't reproducible bit by bit yet; [Releases](/en/releases/) lists what each one was made with.
 
 ## 7. Libraries
 

@@ -1,6 +1,7 @@
 //! Ghosting relay: a mailbox for sealed envelopes. It knows which device picks up mail, never who sent it.
 //! No logs, no IP addresses on disk; everything is deleted once fetched, or after two weeks.
 mod dash;
+mod google;
 mod store;
 mod ticket;
 
@@ -44,9 +45,14 @@ const OPEN: usize = 500;
 const MAX_LIST: usize = 32 << 10;
 /// Reports and doors that one app listens for: see `MAX_REPORTS` in the engine.
 const MAX_NAMES: usize = 60;
-/// Longer than the clients' 25 s ping.
 const SILENCE: Duration = Duration::from_secs(90);
+/// So often we ask a silent app whether it is still there. Apps in use ask us every 25 s; a sleeping phone can't, but it
+/// answers. Rare enough to let it sleep, often enough that networks keep the connection open.
 const WATCH_PING: Duration = Duration::from_secs(240);
+/// Google throws all pushes for a phone away when more than 100 wait for it. So after this many without the app coming
+/// back, there is one every half hour.
+const PINGS: u32 = 50;
+const RARELY: Duration = Duration::from_secs(1800);
 
 enum Wake {
     New,
@@ -96,9 +102,17 @@ struct Relay {
     ears: Mutex<HashMap<u64, Ear>>,
     /// Devices with a wake-up ping already scheduled.
     pinging: Mutex<HashSet<String>>,
+    /// Pings since the device was here last.
+    unanswered: Mutex<HashMap<String, u32>>,
     /// Pings go only to addresses that start with one of these, so nobody can aim the relay at other servers.
     push: Vec<String>,
+    /// How long a connected device may take to pick up its mail before its phone gets a ping.
     ping_after: Duration,
+    /// WATCH_PING, but for tests.
+    ask_after: Duration,
+    /// Where Google's push service is, and our key there.
+    google: (String, google::Vapid),
+    agent: ureq::Agent,
     /// The addresses of our TURN server and the secret it shares with us. None: no calls.
     turn: Option<(Vec<String>, String)>,
     /// What the owner signed last: the desk's keys, the team and the announcements.
@@ -114,6 +128,8 @@ impl Relay {
     fn new(db: &str, max_bytes: i64, push: Vec<String>, proxy: bool) -> Shared {
         let store = Store::open(db, max_bytes).expect("open database");
         let board = store.board().ok().flatten().and_then(|s| Some((proto::desk::Owner::ours()?.read(&s)?, Some(s)))).unwrap_or_default();
+        let vapid = google::Vapid::load(&store.vapid().expect("read database")).expect("a key of ours");
+        let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).max_redirects(0).user_agent("").build();
         Arc::new(Relay {
             store: Mutex::new(store),
             board: Mutex::new(board),
@@ -124,8 +140,12 @@ impl Relay {
             watchers: Mutex::default(),
             ears: Mutex::default(),
             pinging: Mutex::default(),
+            unanswered: Mutex::default(),
             push,
-            ping_after: Duration::from_secs(10),
+            ping_after: Duration::from_secs(4),
+            ask_after: WATCH_PING,
+            google: (google::GOOGLE.into(), vapid),
+            agent: agent.into(),
             turn: None,
             proxy,
         })
@@ -193,16 +213,19 @@ impl Relay {
         }
     }
 
-    /// If the device hasn't picked its mail up shortly, send its phone an empty ping.
+    /// If the device isn't here, or hasn't picked its mail up shortly, send its phone an empty ping.
     fn ping_later(self: &Arc<Self>, dev: String) {
         if !self.pinging.lock().unwrap().insert(dev.clone()) {
             return;
         }
         let me = self.clone();
+        let here = me.online.lock().unwrap().contains_key(&dev);
         tokio::spawn(async move {
             let mut told = 0;
             loop {
-                tokio::time::sleep(me.ping_after).await;
+                if here || told > 0 {
+                    tokio::time::sleep(me.ping_after).await;
+                }
                 // Before looking: mail that comes after the look starts a round of its own.
                 me.pinging.lock().unwrap().remove(&dev);
                 let d = dev.clone();
@@ -215,9 +238,16 @@ impl Relay {
                 if !me.pinging.lock().unwrap().insert(dev.clone()) {
                     break;
                 }
-                me.post_ping(url).await;
+                let google = url.starts_with(&me.google.0);
+                me.post_ping(&dev, url).await;
                 // Not too often: this goes through someone else's server.
-                tokio::time::sleep(me.ping_after * 5).await;
+                let n = {
+                    let mut all = me.unanswered.lock().unwrap();
+                    let n = all.entry(dev.clone()).or_default();
+                    *n += 1;
+                    *n
+                };
+                tokio::time::sleep(if n > PINGS { RARELY } else { me.ping_after * if google { 1 } else { 12 } }).await;
             }
         });
     }
@@ -248,16 +278,20 @@ impl Relay {
         self.tell_ears(|e| e.tickets.iter().any(|t| t == ticket));
     }
 
-    async fn post_ping(&self, url: String) {
+    async fn post_ping(self: &Arc<Self>, dev: &str, url: String) {
+        let (me, dev) = (self.clone(), dev.to_string());
         let _ = tokio::task::spawn_blocking(move || {
-            let a: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).max_redirects(0).user_agent("").build().into();
-            let _ = a.post(url).send("ping");
+            if !url.starts_with(&me.google.0) {
+                let _ = me.agent.post(url).send("ping");
+            } else if !me.google.1.wake(&me.agent, &url, micros() as u64 / 1_000_000) {
+                let _ = me.store.lock().unwrap_or_else(|p| p.into_inner()).forget_push(&dev, &url);
+            }
         })
         .await;
     }
 
     fn may_push(&self, url: &str) -> bool {
-        url.len() < 500 && (url.starts_with(proto::WAKE_PREFIX) || self.push.iter().any(|p| url.starts_with(p)))
+        url.len() < 500 && (url.starts_with(proto::WAKE_PREFIX) || self.push.iter().chain([&self.google.0]).any(|p| url.starts_with(p)))
     }
 }
 
@@ -554,12 +588,21 @@ async fn send(ws: &mut WebSocket, m: &S2C) -> Option<()> {
 }
 
 /// Next client message; None = closed, silent or garbage (we drop the connection).
-async fn recv(ws: &mut WebSocket) -> Option<C2S> {
+/// It is asked once whether it is still there after `ask`; no answer in the same time counts as silent.
+async fn recv(ws: &mut WebSocket, ask: Duration) -> Option<C2S> {
+    let mut asked = false;
     loop {
-        match tokio::time::timeout(SILENCE, ws.recv()).await.ok()?? {
-            Ok(Message::Text(t)) => return serde_json::from_str(&t).ok(),
-            Ok(Message::Close(_)) | Err(_) => return None,
-            Ok(_) => {}
+        match tokio::time::timeout(ask, ws.recv()).await {
+            Err(_) if asked => return None,
+            Err(_) => {
+                asked = true;
+                tokio::time::timeout(SILENCE, ws.send(Message::Ping(Bytes::new()))).await.ok()?.ok()?;
+            }
+            Ok(m) => match m?.ok()? {
+                Message::Text(t) => return serde_json::from_str(&t).ok(),
+                Message::Close(_) => return None,
+                _ => asked = false,
+            },
         }
     }
 }
@@ -571,7 +614,7 @@ async fn conn(mut ws: WebSocket, r: Shared, ip: IpAddr) {
     if send(&mut ws, &S2C::Challenge { nonce: nonce.clone() }).await.is_none() {
         return;
     }
-    let me = match recv(&mut ws).await {
+    let me = match recv(&mut ws, SILENCE / 2).await {
         Some(C2S::Hello { id, sig }) if verify(&id, &auth_message(&nonce), &sig) => id,
         _ => return,
     };
@@ -580,6 +623,10 @@ async fn conn(mut ws: WebSocket, r: Shared, ip: IpAddr) {
     let _ = tx.send(Wake::New); // whatever came while it was away
     let (live, mut live_rx) = channel(16);
     r.online.lock().unwrap().insert(me.clone(), (gen, tx, live));
+    // It is back: what comes after it leaves again doesn't wait for the half hour to pass.
+    if r.unanswered.lock().unwrap().remove(&me).is_some_and(|n| n > PINGS) {
+        r.pinging.lock().unwrap().remove(&me);
+    }
     session(&mut ws, &r, &me, ip, &mut rx, &mut live_rx).await;
     let mut online = r.online.lock().unwrap();
     if online.get(&me).is_some_and(|(g, ..)| *g == gen) {
@@ -649,7 +696,6 @@ async fn listen(mut ws: WebSocket, r: Shared, names: Vec<String>) {
 }
 
 async fn watching(ws: &mut WebSocket, rx: &mut tokio::sync::mpsc::UnboundedReceiver<i64>) -> Option<()> {
-    // Rare enough to let a phone sleep, often enough that networks keep the connection open.
     let mut ping = tokio::time::interval(WATCH_PING);
     let mut heard = Instant::now();
     loop {
@@ -669,7 +715,7 @@ async fn watching(ws: &mut WebSocket, rx: &mut tokio::sync::mpsc::UnboundedRecei
 async fn session(ws: &mut WebSocket, r: &Shared, me: &str, ip: IpAddr, rx: &mut tokio::sync::mpsc::UnboundedReceiver<Wake>, live: &mut Receiver<String>) -> Option<()> {
     let id = me.to_string();
     let (otk_count, pq) = r.db(move |s| s.hello(&id)).await.ok()?;
-    send(ws, &S2C::Ready { otk_count, pq: Some(pq) }).await?;
+    send(ws, &S2C::Ready { otk_count, pq: Some(pq), vapid: Some(r.google.1.public.clone()) }).await?;
     let mut last = 0;
     loop {
         tokio::select! {
@@ -692,7 +738,7 @@ async fn session(ws: &mut WebSocket, r: &Shared, me: &str, ip: IpAddr, rx: &mut 
                 },
             },
             Some(payload) = live.recv() => send(ws, &S2C::Deliver { id: 0, payload }).await?,
-            m = recv(ws) => {
+            m = recv(ws, r.ask_after) => {
                 // Slowed down, not cut off: a phone back from holiday has thousands of messages to confirm.
                 while !r.allow(ip, 0.2) {
                     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -770,6 +816,7 @@ mod tests {
         static LOGIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         let r = Arc::get_mut(&mut relay).unwrap();
         r.ping_after = Duration::from_millis(100);
+        r.ask_after = Duration::from_millis(300);
         r.dash = dash::Desk::new(Some(LOGIN.get_or_init(|| dash::hash("dev", "the right password").unwrap())));
         let (tx, rx) = std::sync::mpsc::channel();
         let r = relay.clone();
@@ -1485,6 +1532,96 @@ mod tests {
         assert!(got.starts_with("POST /up123 ") && got.ends_with("ping"));
         assert!(!got.contains(&aid) && !got.contains(&bid) && !got.contains(&dev));
         drop(a);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn google_gets_an_empty_push_and_a_dead_address_is_forgotten() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (url, relay, dir) = start(vec![]);
+        let to = format!("{}token", relay.google.0);
+        let fake = format!("http://{}/fcm/send/token", l.local_addr().unwrap());
+        assert!(relay.may_push(&to) && !relay.may_push(&fake));
+        let mut b = create(&dir, "b.db", &url, false);
+        until("ready", &mut [&mut b], |c| c[0].core.vapid.is_some());
+        assert_eq!(b.core.vapid.as_deref(), Some(&*relay.google.1.public));
+        let dev = b.core.device.clone();
+        b.core.set_push(Some(to.clone()));
+        until("endpoint", &mut [&mut b], |_| relay.store.lock().unwrap().push(&dev).unwrap().is_some());
+        let heard = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let (mut buf, mut got) = ([0; 4000], vec![]);
+            while !got.ends_with(&[0; 32]) {
+                let n = s.read(&mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+            }
+            s.write_all(b"HTTP/1.1 410 Gone\r\ncontent-length: 0\r\n\r\n").unwrap();
+            String::from_utf8(got).unwrap().to_lowercase()
+        });
+        assert!(!relay.google.1.wake(&relay.agent, &fake, 1_800_000_000), "410: gone for good");
+        let got = heard.join().unwrap();
+        for h in ["post /fcm/send/token ", "ttl: 86400", "urgency: high", "content-encoding: aes128gcm", "authorization: vapid t=", "content-length: 32"] {
+            assert!(got.contains(h), "{h} missing in {got}");
+        }
+        assert!(!got.contains(&dev.to_lowercase()));
+        // A newer address stays.
+        let store = relay.store.lock().unwrap();
+        store.forget_push(&dev, "older").unwrap();
+        assert!(store.push(&dev).unwrap().is_some());
+        store.forget_push(&dev, &to).unwrap();
+        assert!(store.push(&dev).unwrap().is_none());
+        drop(store);
+        // Back after many pings without an answer.
+        relay.unanswered.lock().unwrap().insert(dev.clone(), PINGS + 1);
+        relay.pinging.lock().unwrap().insert(dev.clone());
+        drop(b);
+        let mut b = Client::unlock(dir.join("b.db"), PASS, Box::new(|| {})).unwrap();
+        until("back", &mut [&mut b], |c| c[0].online && relay.unanswered.lock().unwrap().is_empty());
+        assert!(relay.pinging.lock().unwrap().is_empty());
+        // Whoever signs out can't be pinged any more.
+        b.core.set_push(None);
+        b.core.set_push(Some(to));
+        until("endpoint again", &mut [&mut b], |_| relay.store.lock().unwrap().push(&dev).unwrap().is_some());
+        b.sign_out();
+        until("signed out", &mut [&mut b], |_| relay.store.lock().unwrap().push(&dev).unwrap().is_none());
+        drop(b);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A sleeping phone says nothing by itself, but its app answers when it is asked.
+    #[test]
+    fn a_silent_connection_stays_as_long_as_it_answers() {
+        let (url, relay, dir) = start(vec![]);
+        let mut b = create(&dir, "b.db", &url, false);
+        b.rest(true);
+        until("online", &mut [&mut b], |c| c[0].online);
+        let dev = b.core.device.clone();
+        let gen = |r: &Relay| r.online.lock().unwrap().get(&dev).map(|x| x.0);
+        let first = gen(&relay);
+        assert!(first.is_some());
+        std::thread::sleep(Duration::from_millis(1500)); // five times what silence is allowed in a test
+        assert_eq!(gen(&relay), first, "still the same connection");
+        drop(b);
+        // Somebody who is there but never answers.
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = l.local_addr().unwrap();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let tx = Arc::new(Mutex::new(Some(tx)));
+            let up = Router::new().route("/", get(move |u: WebSocketUpgrade| async move {
+                u.on_upgrade(move |mut ws| async move {
+                    let r = recv(&mut ws, Duration::from_millis(100)).await;
+                    let _ = tx.lock().unwrap().take().unwrap().send(r.is_none());
+                })
+            }));
+            tokio::spawn(async move { axum::serve(l, up).await });
+            use tokio::io::AsyncWriteExt;
+            let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+            s.write_all(b"GET / HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").await.unwrap();
+            assert!(tokio::time::timeout(Duration::from_secs(3), rx).await.expect("given up").unwrap());
+        });
         std::fs::remove_dir_all(dir).unwrap();
     }
 

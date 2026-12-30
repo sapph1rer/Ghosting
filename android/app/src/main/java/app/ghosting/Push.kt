@@ -131,15 +131,34 @@ object Notes {
 
 fun settings(ctx: Context) = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)!!
 
+/** What tells the app that something came while it is asleep. */
+enum class Wake(val label: String) {
+    GOOGLE("Through Google"), OWN("Our own connection"), APP("Another push app"), NONE("Nothing");
+
+    fun save(ctx: Context) = settings(ctx).edit().putString("wake", name).remove("push").remove("background").apply()
+
+    companion object {
+        fun forget(ctx: Context) = settings(ctx).edit().remove("wake").remove("push").remove("background").apply()
+
+        fun chosen(ctx: Context) = settings(ctx).contains("wake")
+
+        fun of(ctx: Context): Wake? = settings(ctx).run {
+            getString("wake", null)?.let { v -> entries.find { it.name == v } }
+                // From before 0.10: two switches.
+                ?: if (getBoolean("background", false)) OWN else if (getBoolean("push", false)) APP else null
+        }
+    }
+}
+
 /**
- * Receives the relay's empty wake-up ping through a UnifiedPush app such as ntfy. It says nothing about
- * who wrote or what; the messages themselves come through Ghosting's own encrypted connection.
+ * Receives the relay's empty wake-up ping through Google's push service or a UnifiedPush app such as ntfy. It says
+ * nothing about who wrote or what; the messages themselves come through Ghosting's own encrypted connection.
  */
 class Push : PushService() {
     private fun live(block: (AppState?) -> Unit) = Handler(Looper.getMainLooper()).post { block(AppState.live) }
 
     override fun onMessage(message: PushMessage, instance: String) {
-        live { it?.ping() ?: Notes.show(applicationContext) }
+        live { (it ?: AppState.wakeUp(applicationContext))?.ping() ?: Notes.show(applicationContext) }
     }
 
     override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) = save(endpoint.url)
@@ -148,28 +167,28 @@ class Push : PushService() {
 
     override fun onRegistrationFailed(reason: FailedReason, instance: String) {
         save(null)
-        live { it?.toast = tr("The push app couldn't register. Check its connection and try again.") }
+        live { if (it?.wake == Wake.APP) it.toast = tr("The push app couldn't register. Check its connection and try again.") }
     }
 
     private fun save(url: String?) {
         val prefs = settings(this)
         // An answer that arrives after the user switched it off is ignored.
-        val wanted = url.takeIf { prefs.getBoolean("push", false) }
+        val wanted = url.takeIf { Wake.of(this).let { it == Wake.GOOGLE || it == Wake.APP } }
         prefs.edit().putString("push_endpoint", wanted).apply()
         live { it?.endpoint(wanted) }
     }
 
     companion object {
-        /** Also called on every unlock: the push app may have been reinstalled or moved to another server. */
-        fun register(ctx: Context) {
-            runCatching { UnifiedPush.register(ctx, messageForDistributor = "Ghosting") }.onFailure {
+        /** Also called on every unlock: the push app may have been reinstalled or moved to another server. `key`: for Google. */
+        fun register(ctx: Context, key: String?) {
+            runCatching { UnifiedPush.register(ctx, messageForDistributor = "Ghosting", vapid = key) }.onFailure {
                 Log.w("Push", "register", it)
-                AppState.live?.toast = tr("The push app couldn't register. Check its connection and try again.")
+                if (key == null) AppState.live?.toast = tr("The push app couldn't register. Check its connection and try again.")
             }
         }
 
         fun stop(ctx: Context) {
-            settings(ctx).edit().putBoolean("push", false).remove("push_endpoint").apply()
+            settings(ctx).edit().remove("push_endpoint").apply()
             runCatching { UnifiedPush.unregister(ctx) }
         }
     }

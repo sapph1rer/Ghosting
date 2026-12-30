@@ -40,7 +40,7 @@ Checked on 26 December 2026. The link in each cell is where we read it. Apps cha
 - **No iPhone, no Mac, no Linux.**
 - **Small calls.** Eight people at most, and none over Tor.
 - **Lose your main device without a backup, and the account is gone.** Telegram gives you your chats back from its cloud. That comfort is exactly what lets it open them.
-- **Android may delay messages**, because we don't use Google's notifications.
+- **Without Google, Android may delay messages.** You can let Google wake the app with an empty push. Then they come at once, and Google sees when something arrives.
 
 ## Which one, then?
 

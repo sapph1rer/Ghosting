@@ -80,7 +80,7 @@ Everyone in the chat, up to five at a time, and everyone sees them. Hold the mes
 
 ### Why do messages arrive late on my phone?
 
-We don't use Google's notifications, so the app has to stay connected itself, and Android likes to stop it. Turn on **Settings > Connection > Stay connected** and allow it to run in the background. It uses a little more battery.
+See what is chosen in **Settings > Notifications > What wakes the app**. **Through Google** is the fastest and uses the least battery. Google sees that something came and when, never what or from whom. With **Our own connection** nothing goes through Google, but Android likes to stop it, so allow the app to run in the background. It uses more battery.
 
 ### How long does a message wait when my friend is offline?
 

@@ -92,7 +92,8 @@ pub enum C2S {
 pub enum S2C {
     Challenge { nonce: String },
     /// `pq`: how many post-quantum bundles are left. None = this relay doesn't take them.
-    Ready { otk_count: usize, #[serde(default)] pq: Option<usize> },
+    /// `vapid`: the key to register with at Google's push service, if this relay can use that.
+    Ready { otk_count: usize, #[serde(default)] pq: Option<usize>, #[serde(default)] vapid: Option<String> },
     /// A sealed envelope. The relay doesn't know who sent it.
     Deliver { id: i64, payload: String },
     /// This device was removed from its account. `list` is the signed proof; without it the relay could wipe anyone.

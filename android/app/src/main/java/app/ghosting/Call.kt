@@ -580,6 +580,7 @@ class Calls(private val s: AppState, private val app: Context) {
         audio.mode = AudioManager.MODE_NORMAL
         manager().cancel(ID)
         app.stopService(Intent(app, CallService::class.java))
+        main.post { if (!on && !s.visible) s.look(false) }
         if (owed) main.post { if (!on && owed) { owed = false; if (!s.visible) s.autoLock() } }
     }
 

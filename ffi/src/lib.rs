@@ -1121,6 +1121,11 @@ impl Ghost {
         self.c().core.server.clone()
     }
 
+    /// The relay's key, to register with at Google's push service. None = not connected yet, or it can't use that.
+    pub fn push_key(&self) -> Option<String> {
+        self.c().core.vapid.clone()
+    }
+
     /// Where the relay sends an empty wake-up ping (a UnifiedPush endpoint), or nothing.
     pub fn set_push(&self, endpoint: Option<String>) {
         self.c().core.set_push(endpoint)
@@ -1139,6 +1144,11 @@ impl Ghost {
     /// The network changed or the phone woke up: check the connection now.
     pub fn check_connection(&self) {
         self.c().check_connection()
+    }
+
+    /// The app went to the background (true) or came back: from then on the relay keeps the connection open.
+    pub fn rest(&self, on: bool) {
+        self.c().rest(on)
     }
 
     pub fn accept_chat(&self, chat: String) {

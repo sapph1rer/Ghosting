@@ -16,6 +16,8 @@ pub enum Out {
     Msg(String),
     /// The network changed or the phone woke up: is the connection still alive?
     Check,
+    /// Nobody is looking (true): stop asking, the relay does. False: like `Check`.
+    Rest(bool),
 }
 
 /// For the anonymous HTTP side. `n` names the outbox entry the answer belongs to.
@@ -190,6 +192,7 @@ async fn connect(url: &str, proxy: Option<&str>) -> Option<Ws> {
 async fn websocket(url: String, proxy: Option<String>, mut orx: UnboundedReceiver<Out>, etx: Events, notify: Notify) {
     const PING: Duration = Duration::from_secs(25);
     let mut wait = 1;
+    let mut rest = false;
     loop {
         // Building a Tor route takes a while.
         let patience = Duration::from_secs(if proxy.is_some() { 60 } else { 15 });
@@ -217,12 +220,14 @@ async fn websocket(url: String, proxy: Option<String>, mut orx: UnboundedReceive
                         _ => break,
                     },
                     // A phone that changed network keeps a dead connection open; silence gives it away.
-                    _ = ping.tick() => if heard.elapsed() > PING * 2 || w.send(Message::Ping(Default::default())).await.is_err() { break },
+                    _ = ping.tick(), if !rest => if heard.elapsed() > PING * 2 || w.send(Message::Ping(Default::default())).await.is_err() { break },
                     _ = tokio::time::sleep_until(until.unwrap_or_else(Instant::now)), if until.is_some() => break,
                     o = orx.recv() => {
                         let text = match o {
                             None => return, // app closed
-                            Some(Out::Check) => {
+                            Some(Out::Rest(true)) => { rest = true; continue }
+                            Some(o @ (Out::Check | Out::Rest(_))) => {
+                                if matches!(o, Out::Rest(_)) { (rest, heard) = (false, Instant::now()) }
                                 if w.send(Message::Ping(Default::default())).await.is_err() { break }
                                 until.get_or_insert(Instant::now() + ANSWER);
                                 continue;
@@ -248,6 +253,10 @@ async fn websocket(url: String, proxy: Option<String>, mut orx: UnboundedReceive
                 o = orx.recv() => match o {
                     None => return,
                     Some(Out::Check) => break,
+                    Some(Out::Rest(on)) => {
+                        rest = on;
+                        if !on { break }
+                    }
                     _ => {}
                 },
             }

@@ -368,27 +368,47 @@ fun NotificationsScreen(s: AppState, activity: MainActivity) {
             if (on) SettingRow(Icons.Filled.Visibility, tr("What to show"), tr(s.reveal.label)) { picking = true }
             SwitchRow(Icons.Filled.PhonelinkLock, tr("Hide on the lock screen"), s.hideOnLockScreen, enabled = on, onChange = s::changeHideOnLockScreen)
         }
-        val host = s.pushEndpoint?.let { android.net.Uri.parse(it).host }
         // Asked again on coming back from the system's question about the battery.
         val limited = remember(s.inactive) { !Background.unrestricted(activity) }
-        fun unlimited() = runCatching {
-            @SuppressLint("BatteryLife") // the whole point of this switch, and only when it is turned on
-            val ask = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:${activity.packageName}"))
-            activity.startActivity(ask)
+        var waking by remember { mutableStateOf(false) }
+        val wake = s.wake ?: Wake.NONE
+        if (waking) Choice(tr("What wakes the app"), Wake.entries.filter { it != Wake.GOOGLE || s.canGoogle }, wake, { tr(it.label) }, { waking = false }) {
+            s.changeWake(activity, it)
+            if (it == Wake.OWN && limited) unlimited(activity)
         }
-        Section(tr("When the app is asleep"), tr("Neither uses Google. While locked, you only hear that something may be waiting.")) {
-            SwitchRow(Icons.Filled.Sync, tr("Stay connected"), s.background, sub = tr("Uses more battery")) {
-                s.changeBackground(it)
-                if (it && limited) unlimited()
-            }
-            if (s.background && limited) SettingRow(Icons.Filled.BatteryAlert, tr("Android may stop it to save battery"), tr("Allow")) { unlimited() }
-            SwitchRow(
-                Icons.Filled.Sensors, tr("Use a push app"), s.push,
-                sub = if (!s.push) "UnifiedPush" else host ?: tr("Waiting for the push app…"),
-            ) { s.changePush(activity, it) }
+        Section(
+            tr("When the app is asleep"),
+            tr(
+                when (wake) {
+                    Wake.GOOGLE -> "Fast, and easy on the battery. Google sees that something came and when, never what or from whom."
+                    Wake.OWN -> "Without Google. The connection stays open, which uses more battery."
+                    Wake.APP -> "Without Google, through an app like ntfy. It sees that something came, never what or from whom."
+                    Wake.NONE -> "You see new messages only when you open the app."
+                },
+            ),
+        ) {
+            SettingRow(Icons.Filled.Sensors, tr("What wakes the app"), tr(wake.label)) { waking = true }
+            if (wake == Wake.OWN && limited) SettingRow(Icons.Filled.BatteryAlert, tr("Android may stop it to save battery"), tr("Allow")) { unlimited(activity) }
+            if (wake == Wake.APP) SettingRow(Icons.Filled.Sync, tr("Push app"), s.pushEndpoint?.let { android.net.Uri.parse(it).host } ?: tr("Waiting for the push app…")) { waking = true }
         }
     }
 }
+
+@SuppressLint("BatteryLife") // the whole point of our own connection, and only when it is chosen
+private fun unlimited(activity: MainActivity) = runCatching {
+    activity.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:${activity.packageName}")))
+}
+
+/** Once, before anything goes to Google. */
+@Composable
+fun AskForWake(s: AppState, activity: MainActivity) = AlertDialog(
+    onDismissRequest = {},
+    icon = { Icon(Icons.Filled.Notifications, null) },
+    title = { Text(tr("Get messages right away")) },
+    text = { Text(tr("Google can wake the app when something comes. That is fast and saves battery. Google sees that something came and when, never what or from whom.") + "\n\n" + tr("Our own connection works without Google, but uses more battery. You can change this in Settings.")) },
+    confirmButton = { TextButton({ s.changeWake(activity, Wake.GOOGLE) }) { Text(tr("Use Google")) } },
+    dismissButton = { TextButton({ s.changeWake(activity, Wake.OWN); if (!Background.unrestricted(activity)) unlimited(activity) }) { Text(tr("Without Google")) } },
+)
 
 @Composable
 fun PrivacyScreen(s: AppState, activity: MainActivity) {

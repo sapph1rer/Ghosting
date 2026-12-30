@@ -80,6 +80,7 @@ impl Store {
              CREATE TABLE IF NOT EXISTS tickets(id TEXT PRIMARY KEY, web INT, closed INT DEFAULT 0, at INT);
              CREATE TABLE IF NOT EXISTS notes(n INTEGER PRIMARY KEY AUTOINCREMENT, ticket TEXT, id TEXT, at INT, desk INT, size INT, mine TEXT, theirs TEXT, UNIQUE(ticket, id));
              CREATE TABLE IF NOT EXISTS board(id INTEGER PRIMARY KEY CHECK(id = 1), signed TEXT);
+             CREATE TABLE IF NOT EXISTS vapid(id INTEGER PRIMARY KEY CHECK(id = 1), key BLOB);
              CREATE TABLE IF NOT EXISTS blobs(id TEXT PRIMARY KEY, at INT, reads INT, done INT DEFAULT 0, data BLOB);",
         )?;
         // Databases from before receipts were marked.
@@ -353,6 +354,17 @@ impl Store {
         )?;
         let r = s.query_map([], |r| Ok(Head { ticket: r.get(0)?, closed: r.get(1)?, web: r.get(2)?, n: r.get(3)?, hour: r.get(4)?, answered: r.get(5)?, first: r.get(6)? }))?.collect();
         r
+    }
+
+    /// Our own key for Google's push service, made the first time.
+    pub fn vapid(&self) -> Result<Vec<u8>> {
+        self.db.execute("INSERT OR IGNORE INTO vapid(id, key) VALUES(1, ?1)", [crate::google::Vapid::new_key()])?;
+        self.db.query_row("SELECT key FROM vapid", [], |r| r.get(0))
+    }
+
+    /// That address leads nowhere any more. The device may have given a new one meanwhile.
+    pub fn forget_push(&self, dev: &str, endpoint: &str) -> Result<()> {
+        self.db.execute("UPDATE devs SET push = NULL WHERE id = ?1 AND push = ?2", params![dev, endpoint]).map(|_| ())
     }
 
     /// The owner's board, as signed.

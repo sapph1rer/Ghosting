@@ -813,6 +813,8 @@ pub struct Core {
     pub chats: BTreeMap<String, Chat>,
     pub server: String,
     pub out: Vec<Out>,
+    /// The relay's key at Google's push service, once it told us.
+    pub vapid: Option<String>,
     pub dirty: bool,
     pub notice: Option<String>,
     /// This device was removed from its account: the app must wipe it.
@@ -987,6 +989,7 @@ impl Core {
             asked: HashMap::new(),
             want_board: false,
             recent: VecDeque::new(),
+            vapid: None,
             incoming: HashSet::new(),
             typing: HashMap::new(),
             metered: false,
@@ -1235,6 +1238,7 @@ impl Core {
     pub fn bye(&mut self) {
         self.end_call();
         self.end_room();
+        self.set_push(None);
         if let Some(me) = self.me.clone().filter(|_| !self.is_primary()) {
             self.deliver(&[me], control(Body::Bye));
         }
@@ -1320,7 +1324,8 @@ impl Core {
                 let sig = self.acc.sign(proto::auth_message(&nonce)).to_base64();
                 self.out.push(Out::Hello(json(&C2S::Hello { id: self.device.clone(), sig })));
             }
-            S2C::Ready { otk_count, pq } => {
+            S2C::Ready { otk_count, pq, vapid } => {
+                self.vapid = vapid;
                 self.publish_keys(otk_count);
                 if let Some(left) = pq {
                     self.publish_pq(left);
@@ -2560,7 +2565,7 @@ mod tests {
     fn online(r: &mut Relay, cores: &mut [&mut Core]) {
         for c in cores.iter_mut() {
             let pq = (!r.old.contains(&c.device)).then_some(0);
-            c.on_server(S2C::Ready { otk_count: 0, pq });
+            c.on_server(S2C::Ready { otk_count: 0, pq, vapid: None });
         }
         r.pump(cores);
     }

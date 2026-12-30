@@ -472,6 +472,11 @@ impl Client {
         crate::voice::length(&self.content(chat, msg)?)
     }
 
+    /// Nobody is looking: leave it to the relay to keep the connection open, so the phone can sleep.
+    pub fn rest(&self, on: bool) {
+        let _ = self.net.ws.send(net::Out::Rest(on));
+    }
+
     /// The network changed or the phone woke up: a dead connection is noticed and replaced at once.
     pub fn check_connection(&self) {
         let _ = self.net.ws.send(net::Out::Check);
@@ -696,8 +701,8 @@ impl Client {
                 }
             }
         }
-        // What still waits to be sent gets a few seconds.
-        let left = self.leaving.is_some_and(|t| !self.online || self.core.all_sent() || t.elapsed() > Duration::from_secs(5));
+        // What still waits to be sent gets a few seconds; the last word to the relay a moment.
+        let left = self.leaving.is_some_and(|t| !self.online || t.elapsed() > Duration::from_secs(if self.core.all_sent() { 0 } else { 5 }) + Duration::from_millis(500));
         if self.core.revoked || left {
             self.wipe();
             return false;

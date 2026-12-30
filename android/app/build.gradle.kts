@@ -63,7 +63,9 @@ dependencies {
     implementation("androidx.biometric:biometric:1.4.0")
     // Full emoji list with skin tones and recents, offline.
     implementation("androidx.emoji2:emoji2-emojipicker:1.5.0")
-    // Wake-up pings through the user's own push app (ntfy etc.), never Google's FCM.
+    // Empty wake-up pings, through Google's push service or the user's own push app (ntfy etc.). The second one asks the
+    // phone's Play services itself: no library of Google's comes along.
     implementation("org.unifiedpush.android:connector:3.3.6")
+    implementation("org.unifiedpush.android:embedded-fcm-distributor:3.1.0")
     implementation("net.java.dev.jna:jna:5.19.1@aar")
 }

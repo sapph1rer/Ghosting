@@ -2,6 +2,16 @@
 
 What changed in every public version. The newest is first.
 
+## 0.10.0 · in the works
+
+New
+
+- Android: Google can wake the app when something comes. Messages and calls arrive at once even when the phone has slept for long, and it uses the least battery. The app asks first. Google gets an empty push and sees only that something came and when, never what or from whom. Our own connection stays as the way without Google: Settings > Notifications > What wakes the app.
+
+Fixed
+
+- Android, our own connection: with the app lock off, the server dropped a sleeping phone after a minute and a half, so messages could be minutes late. Now the server keeps the connection open, and the phone is woken less often.
+
 ## 0.9.0 · 27 December 2026
 
 Fixed
