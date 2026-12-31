@@ -326,7 +326,7 @@ async fn watching(url: String, proxy: Option<String>, token: String, mut poke: U
     }
 }
 
-fn outcome(status: u16) -> Outcome {
+pub(crate) fn outcome(status: u16) -> Outcome {
     match status {
         200..=299 => Outcome::Ok,
         404 | 410 | 507 => Outcome::Later,

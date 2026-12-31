@@ -19,7 +19,7 @@ const WORDS: &str = include_str!("../assets/eff_large_wordlist.txt");
 const PHRASE_WORDS: usize = 12;
 
 /// 12 words (155 bits). The few list words containing `-` are skipped so dashes can separate words.
-fn new_phrase() -> String {
+pub fn new_phrase() -> String {
     let words: Vec<&str> = WORDS.lines().filter_map(|l| l.split_whitespace().nth(1)).filter(|w| !w.contains('-')).collect();
     let fair = u16::MAX as usize + 1 - (u16::MAX as usize + 1) % words.len(); // no modulo bias
     std::iter::repeat_with(|| u16::from_le_bytes(random::<2>()) as usize)
@@ -36,8 +36,17 @@ fn phrase_key(text: &str) -> Option<[u8; 32]> {
 }
 
 /// The same words, but a separate key: a backup file must not help open the profile or the other way round.
-pub fn backup_key(text: &str) -> Option<[u8; 32]> {
-    phrase_for(text, b"ghosting-backup-v1\0")
+/// `extra`: a password of the user's own on top, if they want one. Slow then (Argon2id).
+pub fn backup_key(text: &str, extra: &str) -> Option<[u8; 32]> {
+    if extra.is_empty() {
+        return phrase_for(text, b"ghosting-backup-v1\0");
+    }
+    Some(derive_key(extra, &phrase_for(text, b"ghosting-extra-v1\0")?))
+}
+
+/// Where the copy of the account waits on the server. Says nothing about the key.
+pub fn safe_name(key: &[u8; 32]) -> String {
+    Sha256::new().chain_update(b"ghosting-safe-v1\0").chain_update(key).finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn phrase_for(text: &str, purpose: &[u8]) -> Option<[u8; 32]> {
@@ -177,17 +186,6 @@ impl Vault {
         self.recovery.is_some()
     }
 
-    /// Needs the password, so an unlocked app left on a table can't hand out a way in.
-    /// None = wrong password. Replaces any older phrase; save afterwards.
-    pub fn create_recovery(&mut self, password: &str) -> Option<String> {
-        if !self.is_password(password) {
-            return None;
-        }
-        let phrase = new_phrase();
-        self.use_phrase(&phrase);
-        Some(phrase)
-    }
-
     /// Slow.
     pub fn is_password(&self, password: &str) -> bool {
         derive_key(password, &self.salt) == self.key
@@ -288,8 +286,9 @@ mod tests {
     fn recovery_phrase_resets_a_forgotten_password() {
         let p = std::env::temp_dir().join(format!("ghost-recovery-{}.db", std::process::id()));
         let mut v = Vault::create("master password");
-        assert!(v.create_recovery("not it").is_none() && !v.has_recovery());
-        let phrase = v.create_recovery("master password").unwrap();
+        assert!(!v.has_recovery() && !v.is_password("not it"));
+        let phrase = new_phrase();
+        v.use_phrase(&phrase);
         assert_eq!(phrase.split(' ').count(), 12);
         v.save(&p, b"hello").unwrap();
         assert!(Vault::unlock(&p, "master password").unwrap().unwrap().0.has_recovery());
@@ -299,6 +298,10 @@ mod tests {
         v2.save(&p, &pt).unwrap();
         assert_eq!(Vault::unlock(&p, "new password").unwrap().unwrap().1, b"hello");
         assert!(Vault::unlock(&p, "master password").unwrap().is_none());
+        // one key without the extra password, another with each, and a name that gives none of them away
+        let keys: std::collections::HashSet<_> = ["", "a", "b"].iter().flat_map(|x| backup_key(&typed, x)).collect();
+        assert!(keys.len() == 3 && keys.contains(&backup_key(&phrase, "a").unwrap()) && backup_key("one two", "a").is_none());
+        assert!(proto::valid_blob(&safe_name(&[1; 32])) && safe_name(&[1; 32]) != safe_name(&[2; 32]));
         // the phrase stays valid after a reset, until it is removed
         let (mut v3, pt) = Vault::recover(&p, &phrase, "third password").unwrap().unwrap();
         v3.remove_recovery();

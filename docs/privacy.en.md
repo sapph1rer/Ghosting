@@ -16,7 +16,7 @@ What Ghosting stores, what it does with it, and for how long.
 
 ## 1. What stays on your device
 
-Your chats, contacts, pictures, settings and private keys. They are encrypted there, and we have no copy. Neither do we have your password or recovery phrase, so we can't reset them.
+Your chats, contacts, pictures, settings and private keys. They are encrypted there. We have no copy that we could open, and neither your password nor your 12 words, so we can't reset them. An encrypted copy is on our server only if you use signing in with the 12 words, see section 2.
 
 ## 2. What our server stores
 
@@ -25,6 +25,7 @@ Your chats, contacts, pictures, settings and private keys. They are encrypted th
 | Sealed messages: which device each is for, padded size, the hour it came in, and whether it may stay quiet (a receipt, for example) | To deliver them while you are offline | The device confirms it, or 14 days |
 | Encrypted files under random names, and the hour they came in | So your friends can download them | Everyone has fetched them, or 14 days |
 | Your devices' public keys, your account's public key (your ID), and the hour each device was last online | So others can write to you | You remove the device, or 180 days without a connection |
+| If you keep a copy on the server: one encrypted file with your contacts, groups and settings (and your chats, if you say so), under a name computed from your 12 words, its padded size and the hour it was last renewed. It doesn't say whose it is, and we can't open it | So that the 12 words alone bring your account back | You turn it off or make new words, or a year without your app renewing it |
 | The signed list of your devices | So nobody can add a false one | No fixed end, see below |
 | A random wake-up name or address, unless you chose that nothing wakes the app | To tell your phone that something may be waiting | You turn it off, or 180 days without a connection |
 | One signed list: our announcements, and a fingerprint of the ID of each person on our team | To show announcements and the dev tag | We change it |
@@ -97,6 +98,7 @@ Depending on where you live (for example under Thailand's PDPA or the EU's GDPR)
 
 We don't know who you are, so send your ID with the request. We may ask you to prove that it is yours. We answer within 30 days. Most of it you can do yourself:
 
+- Delete the copy of your account: turn off **Keep a copy on the server** (Settings > Backup and recovery).
 - Delete what the server holds for a device: remove it from your main device (Settings > Linked devices). Otherwise it expires as in section 2.
 - Delete everything on a phone: clear the app's storage in Android's settings. On Windows: uninstall Ghosting and delete the folder `%LOCALAPPDATA%\Ghosting`.
 

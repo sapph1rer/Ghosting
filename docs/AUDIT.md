@@ -136,8 +136,10 @@ systemd unit gives the program no home, no capabilities, no core dumps and no sw
    stays post-quantum. To be removed together with Olm.
 2. **Signatures are Ed25519** throughout, since the ID is the key.
 3. **Two protocols side by side** (Olm and Signal) are more code than one.
-4. **Primary device**: losing it without a backup means that devices can no longer be managed; there is no way to rotate an account key.
+4. **Primary device**: losing it without the 12 words or a backup means that devices can no longer be managed; there is no way to rotate an account key.
    Making another device the main one copies the account key to it (`engine/src/chat/keep.rs`); whoever held it before could have kept it.
+   The same goes for signing in with the 12 words (`engine/src/client/safe.rs`, `relay/src/main.rs` `safe_*`): the copy at the relay holds the
+   account key (and the desk key, for the team) under a key that comes from the words, and from the extra password if there is one.
 5. **The envelope key is never renewed.** Who takes it from an unlocked device can tell from envelopes recorded earlier who sent them.
    The messages inside stay protected by the ratchet (for a 0.5.x peer: by Olm, which is not post-quantum).
 6. **Device lists are not transparent**: the relay can show an old list for 60 s, or none. It can't show a false one.

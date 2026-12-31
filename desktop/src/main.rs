@@ -195,8 +195,17 @@ struct Start {
     pass: String,
     confirm: String,
     err: String,
+    /// First run: there is an account already. How it comes here is chosen next.
+    have: bool,
     /// First run: link this computer to an existing account instead of creating one.
     link: bool,
+    /// First run: with the 12 words alone.
+    words: bool,
+    /// The extra password that goes with the words, and whether its field is shown.
+    extra: String,
+    more: bool,
+    /// The account is on its way.
+    coming: Option<std::sync::mpsc::Receiver<Result<Client, String>>>,
     /// Forgot the password: typing the recovery phrase instead.
     recover: bool,
     phrase: String,
@@ -207,6 +216,13 @@ struct Start {
     /// First run: the proxy field is shown.
     network: bool,
     proxy: String,
+}
+
+impl Start {
+    fn proxy(&self) -> Option<String> {
+        let proxy = if self.tor { engine::tor::TOR } else { self.proxy.trim() };
+        Some(proxy.to_string()).filter(|p| !p.is_empty())
+    }
 }
 
 struct App {
@@ -585,7 +601,8 @@ impl eframe::App for App {
 
 impl App {
     fn start_screen(&mut self, ui: &mut egui::Ui) {
-        let exists = self.path.exists();
+        // One that is still being made isn't there yet.
+        let exists = self.start.coming.is_none() && self.path.exists();
         let hello = exists && self.hello_enabled();
         if hello && !self.hello_asked && ui.input(|i| i.viewport().focused == Some(true)) {
             self.hello_asked = true;
@@ -609,8 +626,9 @@ impl App {
                 }
             });
             let width = 340.0;
-            ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() - 540.0).max(0.0) * 0.4);
+            let height = ui.available_height();
+            egui::ScrollArea::vertical().show(ui, |ui| ui.vertical_centered(|ui| {
+                ui.add_space((height - 540.0).max(0.0) * 0.4);
                 let shadow = egui::Shadow { offset: [0, 10], blur: 44, spread: 0, color: egui::Color32::from_black_alpha(if ui.visuals().dark_mode { 90 } else { 24 }) };
                 let t = theme::appear(ui.ctx(), egui::Id::unique("start"), 0.35);
                 ui.multiply_opacity(t);
@@ -618,7 +636,7 @@ impl App {
                 Frame::new().fill(p.bg).corner_radius(28).inner_margin(Margin::same(32)).shadow(shadow).show(ui, |ui| {
                     ui.set_width(width);
                     ui.vertical_centered(|ui| {
-                        chat::ghost(ui, &mut self.pictures, "logo", 120.0);
+                        chat::ghost(ui, &mut self.pictures, "logo", if self.start.words || self.start.backup.is_some() { 56.0 } else { 120.0 });
                         ui.label(theme::strong("Ghosting", 28.0));
                         ui.label(RichText::new(tr("End-to-end encrypted chat\nNo phone number, no email")).color(p.muted));
                         ui.add_space(16.0);
@@ -626,12 +644,27 @@ impl App {
                             self.recovery_form(ui, width);
                             return;
                         }
-                        if !exists && self.start.backup.is_some() {
-                            self.restore_form(ui, width);
+                        if !exists && (self.start.backup.is_some() || self.start.words) {
+                            self.sign_in_form(ui, width);
                             return;
                         }
-                        if !exists {
-                            theme::segmented(ui, &mut self.start.link, &[(false, tr("Create new account").into()), (true, tr("Link to existing account").into())]);
+                        if !exists && !self.start.link {
+                            theme::segmented(ui, &mut self.start.have, &[(false, tr("Create new account").into()), (true, tr("I have an account").into())]);
+                            ui.add_space(6.0);
+                        }
+                        if !exists && self.start.have && !self.start.link {
+                            theme::section(ui, None, None, |ui| {
+                                let way = |ui: &mut egui::Ui, icon, title, sub| theme::nav_row(ui, icon, tr(title), "", false, false).on_hover_text(tr(sub)).clicked();
+                                self.start.link = way(ui, icon::DEVICE_MOBILE, "With my other device", "It scans a code. Your chats come along.");
+                                self.start.words = way(ui, icon::KEY, "With my 12 words", "If the other device is gone");
+                                if way(ui, icon::FLOPPY_DISK, "From a backup file", "Also needs the 12 words") {
+                                    self.pick_backup();
+                                }
+                            });
+                            if !self.start.err.is_empty() {
+                                ui.colored_label(p.error, &self.start.err);
+                            }
+                            return;
                         }
                         if !exists {
                             let help = tr("Choose a password. The app opens without it until you turn on the app lock in Settings.");
@@ -673,33 +706,9 @@ impl App {
                             self.start = Start { recover: true, ..Default::default() };
                         }
                         if !exists {
-                            if self.start.network {
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    theme::switch(ui, &mut self.start.tor, tr("Use Tor"));
-                                    ui.label(tr("Use Tor"));
-                                });
-                            }
-                            if self.start.network && !self.start.tor {
-                                ui.add_space(6.0);
-                                theme::field(ui, &mut self.start.proxy, tr("SOCKS5 proxy"), false, width - 28.0);
-                            }
-                            ui.add_space(6.0);
-                            if !self.start.network && ui.link(tr("Tor or proxy")).clicked() {
-                                self.start.network = true;
-                            }
-                            if ui.link(tr("Restore from a backup")).clicked() {
-                                if let Some(f) = rfd::FileDialog::new().pick_file() {
-                                    // A backup without attachments never gets near this.
-                                    let small = std::fs::metadata(&f).is_ok_and(|m| m.len() < 512 << 20);
-                                    match std::fs::read(&f) {
-                                        Ok(b) if small => {
-                                            let name = f.file_name().map_or(String::new(), |n| n.to_string_lossy().into());
-                                            self.start = Start { backup: Some((name, b)), ..Default::default() };
-                                        }
-                                        _ => self.start.err = tr("Couldn't read the file").into(),
-                                    }
-                                }
+                            self.network_choice(ui, width);
+                            if self.start.link && ui.link(tr("Back")).clicked() {
+                                self.start = Start { have: true, ..Default::default() };
                             }
                         }
                         ui.add_space(12.0);
@@ -708,7 +717,7 @@ impl App {
                         }
                     });
                 });
-            });
+            }));
         });
     }
 
@@ -746,40 +755,106 @@ impl App {
         }
     }
 
-    fn restore_form(&mut self, ui: &mut egui::Ui, width: f32) {
+    /// The account comes to this computer: with the 12 words alone, or with a backup file and its words.
+    fn sign_in_form(&mut self, ui: &mut egui::Ui, width: f32) {
         let p = theme::of(ui);
-        ui.label(theme::strong(tr("Restore from a backup"), 17.0));
-        ui.label(RichText::new(self.start.backup.as_ref().map_or("", |b| &b.0)).small().color(p.muted));
-        ui.label(RichText::new(tr("Type the 12 words that belong to the backup. Your old main device is locked out.")).small().color(p.muted));
+        if let Some(Ok(r)) = self.start.coming.as_ref().map(|c| c.try_recv()) {
+            self.start.coming = None;
+            match r {
+                Ok(c) => {
+                    self.open_without_asking(&c);
+                    self.u = Some(chat::Unlocked::new(c));
+                    self.last_input = Instant::now();
+                    self.start = Start::default();
+                    return;
+                }
+                Err(e) => self.start.err = engine_text(&e),
+            }
+        }
+        let (title, help) = match &self.start.backup {
+            Some((name, _)) => {
+                ui.label(RichText::new(name).small().color(p.muted));
+                ("Restore from a backup", "Type the 12 words that belong to the backup. Your old main device is locked out.")
+            }
+            None => ("Sign in", "Type your 12 words and choose a password for this device. It becomes your main device."),
+        };
+        ui.label(theme::strong(tr(title), 17.0));
+        ui.label(RichText::new(tr(help)).small().color(p.muted));
         ui.add_space(8.0);
-        let words = egui::TextEdit::multiline(&mut self.start.phrase).hint_text(tr("Recovery phrase"));
-        ui.add(words.desired_width(width - 28.0).desired_rows(3).margin(Margin::symmetric(14, 9)));
-        theme::field(ui, &mut self.start.pass, tr("New password (8+ characters)"), true, width - 28.0);
-        theme::field(ui, &mut self.start.confirm, tr("Confirm password"), true, width - 28.0);
+        let busy = self.start.coming.is_some();
+        ui.add_enabled_ui(!busy, |ui| {
+            let words = egui::TextEdit::multiline(&mut self.start.phrase).hint_text(tr("Recovery phrase"));
+            ui.add(words.desired_width(width - 28.0).desired_rows(3).margin(Margin::symmetric(14, 9)));
+            if self.start.more {
+                theme::field(ui, &mut self.start.extra, tr("Extra password"), true, width - 28.0);
+            } else if ui.link(tr("I set an extra password")).clicked() {
+                self.start.more = true;
+            }
+            theme::field(ui, &mut self.start.pass, tr("New password (8+ characters)"), true, width - 28.0);
+            theme::field(ui, &mut self.start.confirm, tr("Confirm password"), true, width - 28.0);
+            if self.start.backup.is_none() {
+                self.network_choice(ui, width);
+            }
+        });
         ui.add_space(8.0);
-        if theme::primary_button(ui, tr("Restore"), width).clicked() {
+        if busy {
+            ui.spinner();
+        } else if theme::primary_button(ui, tr(if self.start.backup.is_some() { "Restore" } else { "Sign in" }), width).clicked() {
+            self.start.err.clear();
             if self.start.pass != self.start.confirm {
                 self.start.err = tr("Passwords don't match").into();
             } else {
                 platform::forget(&self.path);
-                let data = self.start.backup.as_ref().map_or(&[][..], |b| &b.1);
-                match Client::restore(self.path.clone(), data, &self.start.phrase, &self.start.pass, device_name(), Self::notify(ui.ctx())) {
-                    Ok(c) => {
-                        self.open_without_asking(&c);
-                        self.u = Some(chat::Unlocked::new(c));
-                        self.last_input = Instant::now();
-                        self.start = Start::default();
-                        return;
-                    }
-                    Err(e) => self.start.err = engine_text(&e),
-                }
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.start.coming = Some(rx);
+                let (path, notify, ctx, proxy) = (self.path.clone(), Self::notify(ui.ctx()), ui.ctx().clone(), self.start.proxy());
+                let (phrase, extra, pass, backup) = (self.start.phrase.clone(), self.start.extra.clone(), self.start.pass.clone(), self.start.backup.clone());
+                // The network, and Argon2id twice.
+                std::thread::spawn(move || {
+                    let _ = tx.send(match backup {
+                        Some((_, data)) => Client::restore(path, &data, &phrase, &extra, &pass, device_name(), notify),
+                        None => Client::sign_in(path, SERVER.into(), proxy, &phrase, &extra, &pass, device_name(), notify),
+                    });
+                    ctx.request_repaint();
+                });
             }
         }
-        if theme::pill_button(ui, tr("Cancel"), false).clicked() {
-            self.start = Start::default();
+        if !busy && theme::pill_button(ui, tr("Back"), false).clicked() {
+            self.start = Start { have: true, ..Default::default() };
         }
         if !self.start.err.is_empty() {
             ui.colored_label(p.error, &self.start.err);
+        }
+    }
+
+    fn network_choice(&mut self, ui: &mut egui::Ui, width: f32) {
+        ui.add_space(6.0);
+        if !self.start.network {
+            if ui.link(tr("Tor or proxy")).clicked() {
+                self.start.network = true;
+            }
+            return;
+        }
+        ui.horizontal(|ui| {
+            theme::switch(ui, &mut self.start.tor, tr("Use Tor"));
+            ui.label(tr("Use Tor"));
+        });
+        if !self.start.tor {
+            ui.add_space(6.0);
+            theme::field(ui, &mut self.start.proxy, tr("SOCKS5 proxy"), false, width - 28.0);
+        }
+    }
+
+    fn pick_backup(&mut self) {
+        let Some(f) = rfd::FileDialog::new().pick_file() else { return };
+        // A backup without attachments never gets near this.
+        let small = std::fs::metadata(&f).is_ok_and(|m| m.len() < 512 << 20);
+        match std::fs::read(&f) {
+            Ok(b) if small => {
+                let name = f.file_name().map_or(String::new(), |n| n.to_string_lossy().into());
+                self.start = Start { backup: Some((name, b)), ..Default::default() };
+            }
+            _ => self.start.err = tr("Couldn't read the file").into(),
         }
     }
 
@@ -799,9 +874,7 @@ impl App {
             Client::unlock(self.path.clone(), &pass, Self::notify(ctx))
         } else {
             platform::forget(&self.path); // a key left by an older profile would not open this one
-            let proxy = if self.start.tor { engine::tor::TOR } else { self.start.proxy.trim() };
-            let proxy = Some(proxy.to_string()).filter(|p| !p.is_empty());
-            Client::create_via(self.path.clone(), &pass, SERVER.into(), proxy, device_name(), self.start.link, Self::notify(ctx))
+            Client::create_via(self.path.clone(), &pass, SERVER.into(), self.start.proxy(), device_name(), self.start.link, Self::notify(ctx))
         };
         match res {
             Ok(c) => {
@@ -812,7 +885,11 @@ impl App {
                 if !exists {
                     self.open_without_asking(&c);
                 }
-                self.u = Some(chat::Unlocked::new(c));
+                let mut u = chat::Unlocked::new(c);
+                if !exists && !self.start.link {
+                    u.show_words();
+                }
+                self.u = Some(u);
                 self.last_input = Instant::now();
                 self.start = Start::default();
             }

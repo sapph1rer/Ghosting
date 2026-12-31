@@ -77,9 +77,9 @@ What is left to check is step 1: did the ID really come from your friend? That i
 
 - Each linked device has its own keys. Those are never copied from one to another.
 - The main device can remove any other. That device's name leaves the signed list, group keys are renewed, and it erases itself when it is next online.
-- A linked device that signs out asks the main device to remove it in the same way, then erases its own data. Signing out on the main device erases the account there; only a backup brings it back.
+- A linked device that signs out asks the main device to remove it in the same way, then erases its own data. Signing out on the main device erases the account there; only the 12 words or a backup bring it back.
 - You can make another of your devices the main one, with your password. The account key then travels to it in an end-to-end encrypted message like any other. The old main device deletes its copy only after it has seen a device list signed by the new one with itself in first place, so the key is never nowhere, and for that moment it is in both.
-- The account key exists on the main device and in the backups you make yourself, encrypted with the recovery phrase. A backup written every day is the same kind of file, in a folder you choose. These files are outside of the app: neither the emergency password nor signing out erases them. If both are lost, devices can't be managed any more. There is no way to change an account key.
+- The account key exists on the main device, in the copy on the server if you keep one (4.9), and in the backups you make yourself, encrypted with the recovery phrase. A backup written every day is the same kind of file, in a folder you choose. These files are outside of the app: neither the emergency password nor signing out erases them. If all of them are lost, devices can't be managed any more. There is no way to change an account key.
 
 ## 4. Protocol
 
@@ -137,11 +137,22 @@ The owner can also answer in a browser, on the [dashboard](/en/dashboard/). The 
 
 A report written on the website is different: the server gets it as text and seals it. A server that somebody has taken over could read such reports from then on.
 
+### 4.9 Signing in with the 12 words
+
+There is no user name and no password at our server. Your main device can leave a copy of the account there, and the 12 random words are enough to find and open it:
+
+- The key is the SHA-256 of a fixed label and the words (155 random bits). With an extra password it is Argon2id of that password (64 MiB, 3 passes), salted with such a hash. The *name* of the copy is another labelled SHA-256, of the key, so it gives away nothing about the key.
+- The copy holds the account key, contacts, groups and settings; chats only if you turn that on. It is padded (Padmé, at least 64 KiB) and encrypted with AES-256-GCM before it leaves the device.
+- The relay keeps it under the SHA-256 of that name. Whoever has the name can fetch, replace or delete the copy, and only somebody with the words can work it out. Somebody who steals the relay's database can't.
+- It is sent without logging in, over a connection of its own. The app renews it when something in it changed, and every week otherwise (daily with chats). Turning it off or making new words deletes it.
+- Signing in makes the new device the main one. The others stay linked and show a message about it, and the earlier main device deletes its account key. A lost device has to be removed by hand.
+
 ## 5. Threat model
 
 | Who | Can't | Still can |
 |---|---|---|
 | The relay's operator, or someone who breaks into it | Read messages, names or files; learn from an envelope who sent it; add a device to your account; change a key unnoticed; publish a false update | See IP addresses, times and padded sizes; see which devices belong to one account; delay or drop messages |
+| Someone who has your 12 words | Get in if you set an extra password, as long as they can't guess it | Take over your account and remove your devices, and read the chats if they are in the copy. Your devices tell you, but see 6.9 |
 | Someone listening on the network | Read anything, or see whom you write to | See that your address uses Ghosting, when and how much |
 | Someone who records today, for a quantum computer later | Open messages between two 0.6.0 devices | Impersonate you once they *have* such a computer: signatures are classical (Ed25519) |
 | Someone who swaps an ID on its way to you | Stay hidden once you compare safety numbers | Fool you until then |
@@ -160,6 +171,8 @@ A report written on the website is different: the server gets it as text and sea
 6. The relay can tell a receipt or a "typing" signal from a message, so that it doesn't wake sleeping phones for them. It can't tell what they are about.
 7. On Android the relay can wake the app through Google (Web Push, RFC 8030, signed with VAPID, RFC 8292), if the user agreed. The push is empty: the same 32 bytes every time. Google learns that this phone has Ghosting and when something arrives, and it knows whose phone that is. Together with the times at the relay, that could tie a device to a person. Our own connection avoids this.
 8. The Windows installer has no code-signing certificate yet. Builds aren't reproducible bit by bit yet; [Releases](/en/releases/) lists what each one was made with.
+9. An account key can't be changed. Whoever had your 12 words and signed in keeps it, even if you sign in again and send their device away. If somebody got them, start a new account.
+10. The relay can't tell from a copy of an account whose it is, but it sees the IP address and the time when one is stored, like those of your other connections. Tor hides the address.
 
 ## 7. Libraries
 

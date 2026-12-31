@@ -42,6 +42,9 @@ pub struct Restore {
     main: String,
     devices: Vec<String>,
     version: u64,
+    /// Signed in with the 12 words: the old main device stays, as a linked one.
+    #[serde(default)]
+    keep: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,6 +70,8 @@ struct Backup {
     pass: Option<(proto::desk::Signed, proto::desk::Pass)>,
     #[serde(default)]
     owned: Option<crate::client::Owned>,
+    #[serde(default)]
+    safe: Option<Safe>,
     server: String,
     proxy: Option<String>,
 }
@@ -1191,8 +1196,11 @@ impl Core {
 
     pub fn set_backup_key(&mut self, key: Option<[u8; 32]>) {
         let key = key.map(b64);
-        if key.is_some() && key != self.v2.backup_key {
-            self.v2.backup_at = 0; // the new words don't open an older one
+        if key != self.v2.backup_key {
+            if key.is_some() {
+                self.v2.backup_at = 0; // the new words don't open an older one
+            }
+            self.leave_safe();
         }
         self.v2.backup_key = key;
         self.dirty = true;
@@ -1205,12 +1213,18 @@ impl Core {
     /// The account itself (its key, contacts, groups), encrypted with the recovery phrase. Attachments
     /// and disappearing messages are never in it.
     pub fn backup(&self, messages: bool) -> Result<Vec<u8>, String> {
+        self.backup_last(if messages { usize::MAX } else { 0 })
+    }
+
+    /// `last`: so many messages of each chat.
+    pub(super) fn backup_last(&self, last: usize) -> Result<Vec<u8>, String> {
         let account = self.account_key.as_ref().ok_or("Only the main device can make a backup")?;
         let key = self.v2.backup_key.as_ref().and_then(|k| b64d(k).ok()?.try_into().ok()).ok_or("Create a recovery phrase first")?;
         let list = &self.lists.get(self.me()).ok_or("Not ready yet")?.list;
         let mut chats: BTreeMap<String, Chat> = serde_json::from_value(serde_json::to_value(&self.chats).expect("serialize")).map_err(|e| e.to_string())?;
         for m in chats.values_mut() {
-            m.msgs.retain(|m| messages && m.expires.is_none());
+            m.msgs.retain(|m| m.expires.is_none());
+            m.msgs.drain(..m.msgs.len().saturating_sub(last));
             for m in &mut m.msgs {
                 let size = m.body.size();
                 if let MsgBody::File { file, more, .. } = &mut m.body {
@@ -1224,7 +1238,7 @@ impl Core {
         }
         let b = Backup {
             account_key: account.to_base64(),
-            restore: Restore { main: self.device.clone(), devices: list.devices.iter().map(|d| d.id.clone()).collect(), version: list.version },
+            restore: Restore { main: self.device.clone(), devices: list.devices.iter().map(|d| d.id.clone()).collect(), version: list.version, keep: false },
             names: self.v2.names.clone(),
             chats,
             profile: self.v2.profile.clone(),
@@ -1237,6 +1251,7 @@ impl Core {
             folders: self.v2.folders.clone(),
             pass: self.v2.pass.clone(),
             owned: self.v2.owned.clone(),
+            safe: self.v2.safe.clone().map(|s| Safe { at: 0, content: String::new(), ..s }),
             server: self.server.clone(),
             proxy: self.v2.proxy.clone(),
         };
@@ -1253,10 +1268,17 @@ impl Core {
         d.account_key = Some(b.account_key);
         d.me = Some(me);
         d.chats = b.chats;
-        d.saved = Saved { restore: Some(b.restore), names: b.names, profile: b.profile, profiles: b.profiles, gone: b.gone, blocked: b.blocked, hide_profile: b.hide_profile, default_ttl: b.default_ttl, invites: b.invites, folders: b.folders, pass: b.pass, owned: b.owned, proxy: b.proxy, backup_key: Some(b64(key)), ..Default::default() };
+        d.saved = Saved { restore: Some(b.restore), names: b.names, profile: b.profile, profiles: b.profiles, gone: b.gone, blocked: b.blocked, hide_profile: b.hide_profile, default_ttl: b.default_ttl, invites: b.invites, folders: b.folders, pass: b.pass, owned: b.owned, safe: b.safe, proxy: b.proxy, backup_key: Some(b64(key)), ..Default::default() };
         let mut c = Self::from_disk(d);
         c.v2.names.insert(c.device.clone(), c.device_name.clone());
         c.dirty = true;
+        Some(c)
+    }
+
+    /// The same from the copy on the server.
+    pub fn from_safe(data: &[u8], key: [u8; 32], device_name: String) -> Option<Self> {
+        let mut c = Self::from_backup(&crate::envelope::unpad_file(open(&key, data)?)?, key, device_name)?;
+        c.v2.restore.as_mut()?.keep = true;
         Some(c)
     }
 
@@ -1268,7 +1290,8 @@ impl Core {
         let ids = newer.map_or(r.devices, |l| l.devices.into_iter().map(|d| d.id).collect());
         // The main device is always first on the list. It is the one being replaced.
         let mut devices = vec![self.device.clone()];
-        devices.extend(ids.into_iter().skip(1).filter(|d| *d != r.main && *d != self.device));
+        devices.extend(ids.into_iter().skip(!r.keep as usize).filter(|d| (r.keep || *d != r.main) && *d != self.device));
+        devices.truncate(MAX_DEVICES);
         let others = devices.len() > 1;
         self.publish_after(version, devices);
         let names = control(Body::DeviceNames(self.v2.names.clone()));

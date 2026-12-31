@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.History
@@ -112,6 +113,7 @@ fun BackupScreen(s: AppState, activity: MainActivity) {
     val ready = remember(s.tick) { s.ghost?.canBackup() == true }
     val at = remember(s.tick) { s.ghost?.backupAt() ?: 0UL }
     val auto = remember(s.tick) { s.ghost?.autoBackup() }
+    val safe = remember(s.tick) { s.ghost?.safe() }
     var messages by remember { mutableStateOf(true) }
     val file = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val g = s.ghost
@@ -131,10 +133,18 @@ fun BackupScreen(s: AppState, activity: MainActivity) {
             .onSuccess { use(AutoBackup(uri.toString(), auto?.messages ?: true)) }.onFailure { s.toast = errorText(it) }
     }
     Page(tr("Backup and recovery"), s) {
-        Section(note = tr("12 words that open your data and your backups. Without them a backup is useless.")) {
+        Section(note = tr(if (s.primary) "12 words that reset a forgotten password, open your backups, and sign you in on a new device." else "12 words that reset a forgotten password on this device. To sign in on a new one, use those of your main device.")) {
             SettingRow(Icons.Filled.Key, tr("Recovery phrase"), tr(if (recovery) "On" else "Off")) { making = true }
         }
         if (s.primary) {
+            val on = ready && safe?.on == true
+            Section(tr("Sign in with the 12 words"), tr("Your contacts, groups and settings, encrypted here before they go to our server. We can't open the copy or tell whose it is. With messages, whoever gets your words can read them too.")) {
+                SwitchRow(
+                    Icons.Filled.CloudUpload, tr("Keep a copy on the server"), on, enabled = ready,
+                    sub = if (!on) null else if (safe?.at == 0UL) tr("On its way…") else tr("Last: %s", dayLabel(safe!!.at)),
+                ) { x -> s.act { it.setSafe(x, safe?.messages == true) } }
+                SwitchRow(Icons.Filled.Forum, tr("Include my messages"), on && safe?.messages == true, enabled = on) { x -> s.act { it.setSafe(true, x) } }
+            }
             Section(tr("Account backup"), if (ready) tr("Restoring needs your 12 words. Files are not included.") else tr(if (recovery) "Create a new recovery phrase first." else "Create a recovery phrase first.")) {
                 SettingRow(Icons.Filled.Save, tr("Save backup…"), sub = if (at == 0UL) tr("Never backed up") else tr("Last: %s", dayLabel(at)), onClick = if (ready) ({ file.launch("ghosting-${LocalDate.now()}.backup") }) else null)
                 SwitchRow(Icons.Filled.Forum, tr("Include my messages"), auto?.messages ?: messages, enabled = ready) { on ->
@@ -169,7 +179,7 @@ fun MainDeviceDialog(s: AppState, device: DeviceView?, onClose: () -> Unit) {
         title = { Text(device?.let { tr("Make %s your main device?", it.name) } ?: tr("Move to a new device")) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) {
-                Text(tr(if (device != null) "Only the main device can link and revoke devices and make backups. This one stays linked." else "Open Ghosting on the new device, choose \"Link to existing account\" and enter its code here. Keep both open until it says it is done."))
+                Text(tr(if (device != null) "Only the main device can link and revoke devices and make backups. This one stays linked." else "Open Ghosting on the new device, choose \"I have an account\", then \"With my other device\", and enter its code here. Keep both open until it says it is done."))
                 if (device == null) Row(verticalAlignment = Alignment.CenterVertically) {
                     Field(code, tr("Link code"), Modifier.weight(1f)) { code = it.trim() }
                     IconButton({ scanning = true }) { Icon(Icons.Outlined.QrCodeScanner, tr("Scan QR code"), tint = MaterialTheme.colorScheme.primary) }

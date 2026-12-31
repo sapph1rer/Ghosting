@@ -2,6 +2,7 @@ package app.ghosting
 
 import android.content.Intent
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -23,6 +24,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cyclone
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.PhonelinkSetup
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Share
@@ -55,11 +59,12 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.launch
 import uniffi.ghosting_ffi.Ghost
+import uniffi.ghosting_ffi.newPhrase
 import uniffi.ghosting_ffi.profileHasRecovery
 
-private enum class Step { WELCOME, CREATE, LINK }
+private enum class Step { WELCOME, SIGN_IN, CREATE, LINK }
 
-/** Welcome / create / link / unlock: everything before the keys are in memory. */
+/** Welcome / create / sign in / unlock: everything before the keys are in memory. */
 @Composable
 fun StartScreen(s: AppState, activity: FragmentActivity) {
     var step by remember { mutableStateOf(Step.WELCOME) }
@@ -91,11 +96,14 @@ fun StartScreen(s: AppState, activity: FragmentActivity) {
             pass = ""
             confirm = ""
             r.onSuccess {
-                if (s.exists) s.opened(it) else s.openedNew(it)
+                if (s.exists) return@onSuccess s.opened(it)
+                s.openedNew(it)
+                if (!link) s.newWords = newPhrase()
             }.onFailure { error = it.message }
         }
     }
 
+    BackHandler(!s.exists && step != Step.WELCOME && !busy) { step = if (step == Step.LINK) Step.SIGN_IN else Step.WELCOME; error = null }
     val quick = s.exists && BiometricKey.isEnabled(activity)
     fun quickUnlock() {
         val reset = "Quick unlock was reset (screen lock or biometrics changed). Use your password."
@@ -125,6 +133,8 @@ fun StartScreen(s: AppState, activity: FragmentActivity) {
     var recovering by remember { mutableStateOf(false) }
     val canRecover = remember(s.exists) { s.exists && profileHasRecovery(s.path) }
     if (recovering) RecoverDialog(s, activity) { recovering = false }
+    var signingIn by remember { mutableStateOf(false) }
+    if (signingIn) RecoverDialog(s, activity, signIn = true) { signingIn = false }
     var backup by remember { mutableStateOf<ByteArray?>(null) }
     backup?.let { RecoverDialog(s, activity, it) { backup = null } }
     val pickBackup = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -151,8 +161,18 @@ fun StartScreen(s: AppState, activity: FragmentActivity) {
             error?.let { Text(rustText(it), color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
             Spacer(Modifier.height(24.dp))
             BigButton(tr("Create new account")) { step = Step.CREATE }
-            FilledTonalButton({ step = Step.LINK }, Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(16.dp)) { Text(tr("Link to existing account"), style = MaterialTheme.typography.titleMedium) }
-            TextButton({ pickBackup.launch("*/*") }) { Text(tr("Restore from a backup")) }
+            FilledTonalButton({ step = Step.SIGN_IN; error = null }, Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(16.dp)) { Text(tr("I have an account"), style = MaterialTheme.typography.titleMedium) }
+            return@Column
+        }
+        if (!s.exists && step == Step.SIGN_IN) {
+            Text(tr("How do you want to sign in?"), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            error?.let { Text(rustText(it), color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
+            Section {
+                SettingRow(Icons.Filled.PhonelinkSetup, tr("With my other device"), sub = tr("It scans a code. Your chats come along.")) { step = Step.LINK }
+                SettingRow(Icons.Filled.Key, tr("With my 12 words"), sub = tr("If the other device is gone")) { signingIn = true }
+                SettingRow(Icons.Filled.Save, tr("From a backup file"), sub = tr("Also needs the 12 words")) { pickBackup.launch("*/*") }
+            }
+            TextButton({ step = Step.WELCOME; error = null }) { Text(tr("Back")) }
             return@Column
         }
         if (!s.exists) Text(
@@ -189,7 +209,7 @@ fun StartScreen(s: AppState, activity: FragmentActivity) {
         if (canRecover) TextButton({ recovering = true }) { Text(tr("Forgot password? Use recovery phrase")) }
         if (!s.exists) {
             if (!network) TextButton({ network = true }) { Text(tr("Tor or proxy")) }
-            TextButton({ step = Step.WELCOME; error = null }) { Text(tr("Back")) }
+            TextButton({ step = if (step == Step.LINK) Step.SIGN_IN else Step.WELCOME; error = null }) { Text(tr("Back")) }
         }
         if (!canRecover) Text(
             tr("A forgotten password can't be recovered."),

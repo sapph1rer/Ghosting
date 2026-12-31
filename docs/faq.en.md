@@ -44,17 +44,19 @@ Without the phrase nobody can open your chats, and neither can we. The only way 
 
 If you still have the old one:
 
-1. Install Ghosting on the new phone and choose **Link to existing account**. It shows a QR code.
+1. Install Ghosting on the new phone and choose **I have an account**, then **With my other device**. It shows a QR code.
 2. On the old one, open **Settings > Backup and recovery > Move to a new device** and scan it.
 3. Keep both open until the new one says that it is your main device.
 
 Your chats and the newest 50 MB of files go along. The old phone stays linked; sign out there if you don't want to use it any more. Both phones need version 0.9.0 or newer.
 
-If the old one is gone, choose **Restore from a backup** on the new one and type the 12 words. The old phone can't use the account any more afterwards.
+If the old one is gone, choose **I have an account**, then **With my 12 words** on the new one. Your ID, contacts, groups and settings come back, and your chats if you had turned that on. Both need version 0.10.0 or newer. Then remove the old device under **Settings > Linked devices**. With a backup file, choose **From a backup file** instead; that locks the old phone out at once.
 
 ### How do I back up?
 
-Open **Settings > Backup and recovery**. Create a recovery phrase if you have none, write it down, then save a backup. You choose whether chats go into it. Pictures, files and disappearing messages are never in it.
+Write down the 12 words that you get with a new account, or create them under **Settings > Backup and recovery**. **Keep a copy on the server** then lets you sign in anywhere with the words alone. The copy is encrypted on your device; we can't open it or tell whose it is. You can add an extra password, so that the words aren't enough for somebody who finds them.
+
+You can also save a backup file yourself, on the same page. You choose whether chats go into it. Pictures, files and disappearing messages are never in it.
 
 **Back up every day** writes a file into a folder you choose and keeps the three newest. Without the 12 words nobody can open them. A file on the same phone or PC is lost together with it, so pick another disk or a synced folder, or copy one elsewhere now and then. The emergency password doesn't erase these files.
 
@@ -62,7 +64,7 @@ Open **Settings > Backup and recovery**. Create a recovery phrase if you have no
 
 If it was a linked device, open **Settings > Linked devices** on your main device and remove it. It gets nothing new from then on.
 
-If it was the main device, restore your backup on another one. That locks the lost device out too. Without a backup you need a new account, so make one today.
+If it was the main device, sign in on another one with your 12 words, then remove the lost one under **Settings > Linked devices**. A backup file and its 12 words do the same. Without the words you need a new account, so write them down today.
 
 ### Can I use it on my phone and my PC?
 

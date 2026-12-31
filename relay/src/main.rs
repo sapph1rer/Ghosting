@@ -19,7 +19,7 @@ use axum::{
     Json, Router,
 };
 use futures_util::StreamExt;
-use proto::{auth_message, valid_blob, Lookup, Reads, SignedList, BLOB_HEADER, C2S, MAX_BLOB, MAX_ENVELOPE, MAX_LIVE, S2C};
+use proto::{auth_message, valid_blob, Lookup, Reads, SignedList, BLOB_HEADER, C2S, MAX_BLOB, MAX_ENVELOPE, MAX_LIVE, MAX_SAFE, S2C};
 use std::{
     collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
@@ -329,10 +329,13 @@ fn app(relay: Shared) -> Router {
         .route("/v2/blob/reads", post(blob_reads))
         .route("/v2/blob/done", post(blob_done))
         .route("/v2/blob/get", post(blob_get))
+        .route("/v2/safe/get", post(safe_get))
+        .route("/v2/safe/drop", post(safe_drop))
         .merge(ticket::routes())
         .merge(dash::routes())
         .layer(DefaultBodyLimit::max(MAX_ENVELOPE + 1024))
         .route("/v2/blob/put", post(blob_put)) // counts for itself
+        .route("/v2/safe/put", post(safe_put))
         .layer(middleware::from_fn_with_state(relay.clone(), limit))
         .with_state(relay)
 }
@@ -406,7 +409,7 @@ async fn limit(State(r): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAdd
     let forwarded = |h: &HeaderMap| h.get_all("x-forwarded-for").iter().next_back()?.to_str().ok()?.rsplit(',').next()?.trim().parse().ok();
     let ip = if r.proxy { forwarded(req.headers()).unwrap_or(peer.ip()) } else { peer.ip() };
     let cost = match req.uri().path() {
-        "/v2/blob/put" => 20.0,
+        "/v2/blob/put" | "/v2/safe/put" => 20.0,
         "/v2/turn" | "/desk/login" => 10.0,
         "/v2/keys" => 5.0, // uses up someone's one-time key
         _ => 1.0,
@@ -500,17 +503,24 @@ impl Drop for Temp {
 
 /// Onto the disk as it comes in and only then into the database, so that many slow senders don't fill the memory.
 async fn blob_put(State(r): State<Shared>, Extension(ip): Extension<IpAddr>, h: HeaderMap, body: Body) -> Result<StatusCode, StatusCode> {
-    use tokio::io::AsyncWriteExt;
     let id = blob_id(&h)?;
+    if !r.db(|s| s.room()).await? {
+        return Ok(status(Put::Full));
+    }
+    let (temp, len) = take_in(&r, ip, &h, body, MAX_BLOB).await?;
+    let from = std::fs::File::open(&temp.0).map_err(broken)?;
+    r.db(move |s| s.put_blob(&id, len, from)).await.map(status)
+}
+
+/// The file, which is gone when this is dropped, and how long it is.
+async fn take_in(r: &Shared, ip: IpAddr, h: &HeaderMap, body: Body, most: usize) -> Result<(Temp, usize), StatusCode> {
+    use tokio::io::AsyncWriteExt;
     // Said beforehand, it is refused beforehand.
-    if h.get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<usize>().ok()).is_some_and(|n| n > MAX_BLOB) {
+    if h.get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<usize>().ok()).is_some_and(|n| n > most) {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
     if !r.may_store(ip) {
         return Err(StatusCode::TOO_MANY_REQUESTS);
-    }
-    if !r.db(|s| s.room()).await? {
-        return Ok(status(Put::Full));
     }
     let mut name = [0u8; 16];
     getrandom::fill(&mut name).map_err(broken)?;
@@ -521,17 +531,37 @@ async fn blob_put(State(r): State<Shared>, Extension(ip): Extension<IpAddr>, h: 
         let part = part.map_err(|_| StatusCode::BAD_REQUEST)?;
         len += part.len();
         r.stored(ip, part.len());
-        if len > MAX_BLOB {
+        if len > most {
             return Err(StatusCode::PAYLOAD_TOO_LARGE);
         }
         file.write_all(&part).await.map_err(broken)?;
     }
     file.flush().await.map_err(broken)?;
-    drop(file);
+    Ok((temp, len))
+}
+
+/// Copies of accounts are kept under the hash of the name the app says: whoever gets hold of the database can't ask for
+/// one, replace it or delete it. Whose it is, nobody can tell.
+fn safe_id(h: &HeaderMap) -> Result<String, StatusCode> {
+    use sha2::Digest;
+    Ok(sha2::Sha256::digest(blob_id(h)?).iter().map(|b| format!("{b:02x}")).collect())
+}
+
+async fn safe_put(State(r): State<Shared>, Extension(ip): Extension<IpAddr>, h: HeaderMap, body: Body) -> Result<StatusCode, StatusCode> {
+    let id = safe_id(&h)?;
+    let (temp, len) = take_in(&r, ip, &h, body, MAX_SAFE).await?;
     let from = std::fs::File::open(&temp.0).map_err(broken)?;
-    let put = r.db(move |s| s.put_blob(&id, len, from)).await?;
-    drop(temp);
-    Ok(status(put))
+    r.db(move |s| s.put_safe(&id, len, from)).await.map(status)
+}
+
+async fn safe_get(State(r): State<Shared>, h: HeaderMap) -> Result<Vec<u8>, StatusCode> {
+    let id = safe_id(&h)?;
+    r.db(move |s| s.safe(&id)).await?.ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn safe_drop(State(r): State<Shared>, h: HeaderMap) -> Result<StatusCode, StatusCode> {
+    let id = safe_id(&h)?;
+    r.db(move |s| s.drop_safe(&id)).await.map(|()| StatusCode::OK)
 }
 
 fn broken<E>(_: E) -> StatusCode {
@@ -1343,11 +1373,11 @@ mod tests {
         a.core.add_contact(&bid, "Bob").unwrap();
         a.core.send_text(&bid, "before".into());
         until("before", &mut [&mut a, &mut b], |c| texts(c[1], &aid) == ["before"]);
-        let phrase = a.create_recovery(PASS).unwrap();
+        let phrase = a.create_recovery(PASS, "").unwrap();
         let backup = a.backup(true).unwrap();
         drop(a);
         // Nothing can be stolen with the file alone, and the phrase must be right.
-        let restore = |words: &str| Client::restore(dir.join("new.db"), &backup, words, "another password", "new".into(), Box::new(|| {}));
+        let restore = |words: &str| Client::restore(dir.join("new.db"), &backup, words, "", "another password", "new".into(), Box::new(|| {}));
         assert!(restore("zoom ".repeat(12).trim()).is_err() && !dir.join("new.db").exists());
         let mut n = restore(&phrase).unwrap();
         until("restored", &mut [&mut n, &mut b], |c| c[0].online && c[0].core.is_primary() && c[0].core.devices().len() == 1);
@@ -1367,6 +1397,42 @@ mod tests {
         drop(n);
         assert!(Client::recover(dir.join("new.db"), &phrase, "third password", Box::new(|| {})).is_ok_and(|c| c.core.can_backup()));
         drop((a, b));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_words_alone_bring_the_account_to_a_new_device() {
+        let (url, relay, dir) = start(vec![]);
+        let (mut a, mut b) = (create(&dir, "a.db", &url, false), create(&dir, "b.db", &url, false));
+        let (aid, bid) = (a.core.me.clone().unwrap(), b.core.me.clone().unwrap());
+        until("online", &mut [&mut a, &mut b], |c| c[0].online && c[1].online);
+        a.core.add_contact(&bid, "Bob").unwrap();
+        assert!(a.create_recovery("not my password", "").is_err());
+        let old = a.create_recovery(PASS, "").unwrap();
+        let copies = || relay.store.lock().unwrap().count("safes");
+        let there = |c: &Client| c.core.v2.safe.as_ref().is_some_and(|s| s.at > 0);
+        until("the first copy", &mut [&mut a], |c| there(c[0]));
+        // New words with a password of my own: the old words are worth nothing any more.
+        let words = a.create_recovery(PASS, "my own").unwrap();
+        until("the second copy", &mut [&mut a], |c| there(c[0]) && c[0].core.unwanted_safe().is_none());
+        assert_eq!(copies(), 1);
+        let sign_in = |words: &str, extra: &str| Client::sign_in(dir.join("new.db"), url.clone(), None, words, extra, "another password", "new".into(), Box::new(|| {}));
+        assert!(sign_in(&old, "").is_err() && sign_in(&words, "").is_err() && sign_in(&words, "my won").is_err() && !dir.join("new.db").exists());
+        let nobody = Client::sign_in(dir.join("new.db"), "ws://127.0.0.1:9/ws".into(), None, &words, "my own", PASS, "x".into(), Box::new(|| {}));
+        assert!(nobody.is_err_and(|e| e == "Couldn't reach the server"));
+        let mut n = sign_in(&words, "my own").unwrap();
+        until("signed in", &mut [&mut n, &mut a], |c| c[0].online && c[0].core.is_primary() && c[0].core.devices().len() == 2 && !c[1].core.is_primary());
+        assert!(n.core.me.as_ref() == Some(&aid) && n.core.title(&bid) == "Bob" && a.core.chats[&aid].unread == 1);
+        n.core.send_text(&bid, "from the new one".into());
+        until("heard by all", &mut [&mut n, &mut a, &mut b], |c| texts(c[1], &bid).contains(&"from the new one".into()) && texts(c[2], &aid).contains(&"from the new one".into()));
+        // The old main device can be sent away, and turning it off leaves nothing behind.
+        let gone = a.core.device.clone();
+        n.core.revoke_device(&gone).unwrap();
+        n.set_safe(false, false);
+        until("deleted", &mut [&mut n], |c| c[0].core.unwanted_safe().is_none());
+        assert_eq!(copies(), 0);
+        assert!(Client::sign_in(dir.join("x.db"), url.clone(), None, &words, "my own", PASS, "x".into(), Box::new(|| {})).is_err());
+        drop((a, b, n));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

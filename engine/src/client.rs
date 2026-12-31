@@ -1,5 +1,6 @@
 //! One unlocked profile: engine state + encrypted file + relay connection.
 mod desk;
+mod safe;
 mod team;
 pub use desk::{Asked, Case, CaseNote, Line, News, OpenCase, Report, Tickets};
 pub use proto::desk::Bulletin;
@@ -38,6 +39,7 @@ pub struct Client {
     turn: Turn,
     pub tickets: Tickets,
     ear: Option<desk::Ear>,
+    safe: safe::Safe,
     /// The call, and which of its connections, that `call_setup` was already given out for.
     begun: Option<(String, u32)>,
     /// The connections of a group call that `room_setup` was already given out for.
@@ -254,20 +256,15 @@ impl Client {
     }
 
     /// Make a new profile from a backup file and the recovery phrase. This becomes the main device.
-    pub fn restore(path: PathBuf, backup: &[u8], phrase: &str, new_pass: &str, device_name: String, notify: Notify) -> Result<Self, String> {
+    pub fn restore(path: PathBuf, backup: &[u8], phrase: &str, extra: &str, new_pass: &str, device_name: String, notify: Notify) -> Result<Self, String> {
         if new_pass.chars().count() < MIN_PASSWORD {
             return Err("Password is too short".into());
         }
         if path.exists() {
             return Err("There is already a profile here".into());
         }
-        let core = store::backup_key(phrase).and_then(|k| Core::from_backup(backup, k, device_name)).ok_or("That recovery phrase doesn't open this backup")?;
-        let lock = lock(&path)?;
-        let mut vault = Vault::create(new_pass);
-        vault.use_phrase(phrase);
-        let mut c = Self::start(path, lock, vault, core, notify);
-        c.save()?;
-        Ok(c)
+        let core = store::backup_key(phrase, extra).and_then(|k| Core::from_backup(backup, k, device_name)).ok_or("That recovery phrase doesn't open this backup")?;
+        Self::restored(path, core, phrase, new_pass, notify)
     }
 
     /// See `Core::backup`.
@@ -342,7 +339,9 @@ impl Client {
         match Vault::recover(&path, phrase, new_pass) {
             Ok(Some((v, bytes))) => {
                 let mut c = Self::start(path, lock, v, Core::load(&zeroize::Zeroizing::new(bytes))?, notify);
-                c.core.set_backup_key(store::backup_key(phrase));
+                if !c.core.can_backup() {
+                    c.core.set_backup_key(store::backup_key(phrase, "")); // from before there were backups
+                }
                 c.core.v2.has_duress = false; // it was tied to the forgotten password's salt
                 c.save()?;
                 Ok(c)
@@ -357,16 +356,20 @@ impl Client {
     }
 
     /// Returns the new 12 words, to be shown once. Replaces any older phrase. Slow (Argon2id).
-    pub fn create_recovery(&mut self, password: &str) -> Result<String, String> {
-        let phrase = self.vault.create_recovery(password).ok_or("Wrong password")?;
-        self.core.set_backup_key(store::backup_key(&phrase));
-        self.save()?;
+    /// `extra`: see `store::backup_key`. The password, so an unlocked app left on a table can't hand out a way in.
+    pub fn create_recovery(&mut self, password: &str, extra: &str) -> Result<String, String> {
+        if !self.vault.is_password(password) {
+            return Err("Wrong password".into());
+        }
+        let phrase = store::new_phrase();
+        self.use_phrase(&phrase, extra)?;
         Ok(phrase)
     }
 
     pub fn remove_recovery(&mut self) -> Result<(), String> {
         self.vault.remove_recovery();
         self.core.set_backup_key(None);
+        self.safe.next = Instant::now();
         self.save()
     }
 
@@ -395,6 +398,7 @@ impl Client {
             turn: Turn::None,
             tickets: Tickets::default(),
             ear: None,
+            safe: safe::Safe::new(),
             begun: None, linked: HashSet::new(), resume: now, asked: HashSet::new(), skip: HashSet::new(), _lock: lock }
     }
 
@@ -710,6 +714,7 @@ impl Client {
         self.core.sweep();
         self.core.send_due();
         self.take_history();
+        self.tend_safe();
         self.core.flush_receipts();
         // The waits between tries grow to half a minute, and a broken call has only one.
         if !self.online && self.hurried.elapsed() >= Duration::from_secs(3) && self.core.call.as_ref().is_some_and(|c| c.lost.is_some()) {

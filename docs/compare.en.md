@@ -39,7 +39,7 @@ Checked on 26 December 2026. The link in each cell is where we read it. Apps cha
 - **Few people use it.** Your friends are probably on another app already, and they have to install this one.
 - **No iPhone, no Mac, no Linux.**
 - **Small calls.** Eight people at most, and none over Tor.
-- **Lose your main device without a backup, and the account is gone.** Telegram gives you your chats back from its cloud. That comfort is exactly what lets it open them.
+- **Lose your main device and your 12 words, and the account is gone.** Telegram gives you your chats back from its cloud. That comfort is exactly what lets it open them.
 - **Without Google, Android may delay messages.** You can let Google wake the app with an empty push. Then they come at once, and Google sees when something arrives.
 
 ## Which one, then?

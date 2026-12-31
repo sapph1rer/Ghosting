@@ -6,6 +6,9 @@ What changed in every public version. The newest is first.
 
 New
 
+- Sign in with 12 words. A new account gets them right away, and on a new phone or PC they are enough: your ID, contacts, groups and settings come back, without a file, a phone number or an e-mail address. The app keeps an encrypted copy on our server for this. We can't open it or tell whose it is. Chats go in only if you turn that on, and you can add an extra password or turn the copy off: Settings > Backup and recovery.
+- When a new device takes over your account, your other devices tell you.
+- The first page asks whether you have an account, and then how you want to sign in: with your other device, with the 12 words, or from a backup file.
 - Android: Google can wake the app when something comes. Messages and calls arrive at once even when the phone has slept for long, and it uses the least battery. The app asks first. Google gets an empty push and sees only that something came and when, never what or from whom. Our own connection stays as the way without Google: Settings > Notifications > What wakes the app.
 
 Fixed

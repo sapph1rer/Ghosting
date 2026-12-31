@@ -255,10 +255,11 @@ private fun SignOutDialog(s: AppState, onClose: () -> Unit) {
         title = { Text(tr("Sign out?")) },
         text = {
             Column {
-                Text(tr(if (main) "This is your main device. Your account and chats are erased from it, and only a backup file with its 12 words brings them back." else "Your chats are erased from this device but stay on your main device. To come back, link it again."))
+                val copy = s.ghost?.safe()?.let { it.on && it.at > 0UL } == true
+                Text(tr(if (main && copy) "This is your main device. Your account and chats are erased from it. With your 12 words you can sign in again." else if (main) "This is your main device. Your account and chats are erased from it, and only a backup file with its 12 words brings them back." else "Your chats are erased from this device but stay on your main device. To come back, link it again."))
                 if (main) Row(Modifier.fillMaxWidth().padding(top = 8.dp).toggleable(sure, role = Role.Checkbox) { sure = it }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(sure, null, Modifier.padding(end = 12.dp, top = 12.dp, bottom = 12.dp))
-                    Text(tr("I have a backup, or don't need this account"))
+                    Text(tr(if (copy) "I have my 12 words, or don't need this account" else "I have a backup, or don't need this account"))
                 }
             }
         },

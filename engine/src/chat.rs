@@ -24,7 +24,7 @@ pub use call::{call_key, Call, Step};
 pub use room::{portion, Going, Link, LinkStep, Room, MOST as MOST_IN_CALL};
 pub use story::{paper, MAX_STORY_TEXT, PAPERS, STORIES};
 pub use extra::{can_pin, contact_in, Hit, Profile, MAX_PHOTO};
-pub use keep::{AutoBackup, Load, Remind};
+pub use keep::{AutoBackup, Load, Remind, Safe};
 use extra::Restore;
 
 const TARGET_OTKS: usize = 20;
@@ -771,6 +771,12 @@ pub struct Saved {
     pub backup_at: u64,
     #[serde(default)]
     pub auto_backup: Option<AutoBackup>,
+    /// The copy on the server that the 12 words alone bring back. None: from before there was one, and never decided.
+    #[serde(default)]
+    pub safe: Option<Safe>,
+    /// Names of copies that shouldn't be there any more.
+    #[serde(default)]
+    old_safes: Vec<String>,
     /// Don't remind of a backup before this. 0 = there was nothing to lose yet.
     #[serde(default)]
     pub remind: u64,
@@ -1307,7 +1313,11 @@ impl Core {
                 self.revoked = true;
             }
         }
+        let (main, before) = (list.devices.first().map(|d| d.id.clone()), old.filter(|_| Some(account) == self.me.as_deref()));
         self.lists.insert(account.to_string(), Known { signed: s, list, fetched: now() });
+        if let (Some(main), Some(before)) = (main, before) {
+            self.look_at_main(&main, &before);
+        }
         for m in again.0 {
             self.resend(&m, &again.1);
             self.settle(&m);
@@ -4091,6 +4101,70 @@ mod tests {
         a.revoke_device(&x.device).unwrap();
         r.pump(&mut [&mut a, &mut b, &mut x, &mut y]);
         assert!(a.is_primary() && a.v2.handing.is_none() && !x.is_primary());
+    }
+
+    #[test]
+    fn signing_in_keeps_the_devices_and_tells_them() {
+        let mut r = Relay::default();
+        let (mut a, mut b, mut x) = (person("a"), person("b"), Core::new_unlinked(String::new(), "x".into()));
+        online(&mut r, &mut [&mut a, &mut b, &mut x]);
+        let (aid, bid) = (acct(&a), acct(&b));
+        a.add_contact(&bid, "Bob").unwrap();
+        a.send_text(&bid, "one".into());
+        a.send_text(&bid, "two".into());
+        assert!(a.safe_due().is_none() && a.pack_safe(1 << 20).is_none(), "no words yet");
+        a.set_backup_key(Some([7; 32]));
+        a.start_safe();
+        let (content, name) = a.safe_due().unwrap();
+        a.safe_kept(name.clone(), content);
+        assert!(a.safe_due().is_none() && a.backup_reminder().is_none());
+        a.send_text(&bid, "three".into());
+        assert!(a.safe_due().is_none(), "messages don't renew it");
+        a.link_device(&x.link_code()).unwrap();
+        r.pump(&mut [&mut a, &mut b, &mut x]);
+        assert!(a.safe_due().is_some() && x.safe_due().is_none(), "a device does");
+
+        // without messages unless asked for, and then as many as fit
+        let open = |d: &[u8]| Core::from_safe(d, [7; 32], "new".into()).unwrap();
+        let mut n = open(&a.pack_safe(1 << 20).unwrap());
+        assert!(n.chats[&bid].msgs.is_empty() && n.chats[&bid].name == "Bob");
+        a.set_safe(true, true);
+        assert_eq!(texts(&open(&a.pack_safe(1 << 20).unwrap()), &bid), ["one", "two", "three"]);
+        for _ in 0..40 {
+            a.send_text(&bid, "x".repeat(12000));
+        }
+        let some = a.pack_safe(400_000).unwrap();
+        assert!(some.len() <= 400_000 && open(&some).chats[&bid].msgs.len() == 30 && a.pack_safe(10).is_none());
+        r.pump(&mut [&mut a, &mut b, &mut x]);
+
+        // signed in on a new device: the others stay, and hear of it
+        n.on_server(S2C::Ready { otk_count: 0, pq: Some(0), vapid: None });
+        r.pump(&mut [&mut n, &mut a, &mut x]);
+        let ids = |c: &Core| c.devices().into_iter().map(|d| d.id).collect::<Vec<_>>();
+        assert_eq!(ids(&n), [n.device.clone(), a.device.clone(), x.device.clone()]);
+        assert!(n.is_primary() && !a.is_primary() && !a.revoked && !a.can_backup() && ids(&a) == ids(&n));
+        for c in [&a, &x] {
+            assert!(c.chats[&aid].unread == 1 && c.chats[&aid].msgs.len() == 1 && c.incoming.contains(&aid));
+        }
+        assert!(!n.chats.contains_key(&aid));
+
+        // off: the copy has to go. On again with the same words: that one is wanted
+        n.safe_kept(name.clone(), "x".into());
+        n.set_safe(false, false);
+        assert!(n.unwanted_safe() == Some(name.clone()) && n.safe_due().is_none());
+        n.set_safe(true, false);
+        assert!(n.unwanted_safe().is_none() && n.safe_due().is_some());
+        // new words while the old copy is on its way
+        n.set_backup_key(Some([8; 32]));
+        assert!(n.unwanted_safe() == Some(name.clone()));
+        n.safe_dropped(&name);
+        n.safe_kept(name.clone(), "x".into());
+        assert!(n.unwanted_safe() == Some(name.clone()) && n.safe_due().unwrap().1 != name);
+        n.safe_dropped(&name);
+        assert!(n.unwanted_safe().is_none());
+        n.v2.safe.as_mut().unwrap().at = 1;
+        n.v2.remind = 1;
+        assert_eq!(n.backup_reminder(), Some(Remind::Failing));
     }
 
     #[test]

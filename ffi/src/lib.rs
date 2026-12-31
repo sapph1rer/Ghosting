@@ -351,6 +351,15 @@ pub struct AutoBackup {
     pub messages: bool,
 }
 
+/// The copy of the account on our server.
+#[derive(uniffi::Record)]
+pub struct SafeView {
+    pub on: bool,
+    pub messages: bool,
+    /// When it was last renewed; 0 = not there yet.
+    pub at: u64,
+}
+
 /// A mention inside a text, counted the way Kotlin counts (UTF-16).
 #[derive(uniffi::Record)]
 pub struct MarkView {
@@ -566,6 +575,12 @@ pub fn profile_exists(path: String) -> bool {
 #[uniffi::export]
 pub fn profile_has_recovery(path: String) -> bool {
     engine::store::has_recovery(std::path::Path::new(&path))
+}
+
+/// 12 words that belong to nobody yet: see `Ghost::use_phrase`.
+#[uniffi::export]
+pub fn new_phrase() -> String {
+    engine::store::new_phrase()
 }
 
 #[uniffi::export]
@@ -793,8 +808,16 @@ impl Ghost {
 
     /// Lost the main device: a new profile from its backup file and the 12 words. Slow (Argon2id).
     #[uniffi::constructor]
-    pub fn restore(path: String, backup: Vec<u8>, phrase: String, password: String, device_name: String, listener: Box<dyn Listener>) -> R<Arc<Self>> {
-        let c = Client::restore(PathBuf::from(path), &backup, &phrase, &password, device_name, notify(listener))?;
+    pub fn restore(path: String, backup: Vec<u8>, phrase: String, extra: String, password: String, device_name: String, listener: Box<dyn Listener>) -> R<Arc<Self>> {
+        let c = Client::restore(PathBuf::from(path), &backup, &phrase, &extra, &password, device_name, notify(listener))?;
+        Ok(Arc::new(Self { c: Mutex::new(c) }))
+    }
+
+    /// The 12 words alone bring the account to this device. Slow (the network, Argon2id).
+    #[uniffi::constructor]
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_in(path: String, server: String, proxy: Option<String>, phrase: String, extra: String, password: String, device_name: String, listener: Box<dyn Listener>) -> R<Arc<Self>> {
+        let c = Client::sign_in(PathBuf::from(path), server, proxy, &phrase, &extra, &password, device_name, notify(listener))?;
         Ok(Arc::new(Self { c: Mutex::new(c) }))
     }
 
@@ -921,8 +944,21 @@ impl Ghost {
     }
 
     /// The new 12 words, shown once. Slow (Argon2id).
-    pub fn create_recovery(&self, password: String) -> R<String> {
-        Ok(self.c().create_recovery(&password)?)
+    pub fn create_recovery(&self, password: String, extra: String) -> R<String> {
+        Ok(self.c().create_recovery(&password, &extra)?)
+    }
+
+    /// Words from `new_phrase`, once they are written down.
+    pub fn use_phrase(&self, phrase: String) -> R<()> {
+        Ok(self.c().use_phrase(&phrase, "")?)
+    }
+
+    pub fn safe(&self) -> Option<SafeView> {
+        self.c().core.v2.safe.as_ref().map(|s| SafeView { on: s.on, messages: s.messages, at: s.at })
+    }
+
+    pub fn set_safe(&self, on: bool, messages: bool) {
+        self.c().set_safe(on, messages)
     }
 
     pub fn remove_recovery(&self) -> R<()> {

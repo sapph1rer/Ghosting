@@ -1,7 +1,7 @@
 //! What the relay keeps: sealed envelopes and attachments until they are fetched, and public keys.
 //! No sender, no exact time, no IP address. Everything has an expiry.
 use proto::desk::{Add, Head, Kept, Signed, Thread};
-use proto::{DeviceList, PreKeys, SignedKey, SignedList, MAX_BLOB};
+use proto::{DeviceList, PreKeys, SignedKey, SignedList, MAX_BLOB, MAX_SAFE};
 use rusqlite::{blob::ZeroBlob, params, Connection, OptionalExtension, Result, MAIN_DB};
 
 /// Undelivered envelopes and attachments are deleted after this many hours.
@@ -14,6 +14,8 @@ const MAX_OTKS: i64 = 100;
 /// Who fills the room for attachments must not stop messages, and who fills that must not stop keys: how much of the whole
 /// (in tenths) may be in use before each is refused.
 const BLOBS: i64 = 6;
+/// Copies of accounts stay long and nobody can say whose they are, so they have a small room of their own (also in tenths).
+const SAFES: i64 = 2;
 const MAIL: i64 = 9;
 const KEYS: i64 = 10;
 /// Tickets: how many, how many of them from the website, which has no app to slow anybody down, and how much is in one.
@@ -24,6 +26,8 @@ const MAX_TICKET_BYTES: i64 = 12 << 20;
 /// Deleted this long after the last note: a closed one, and any other.
 const CLOSED_HOURS: i64 = 30 * 24;
 const SILENT_HOURS: i64 = 180 * 24;
+/// A copy of an account that wasn't renewed for this long. The app renews it every week.
+const SAFE_HOURS: i64 = 365 * 24;
 /// One reading of the mailbox: as many envelopes as fit in this, at least one.
 const BATCH_BYTES: usize = 256 << 10;
 /// Of an attachment at a time in memory.
@@ -81,6 +85,7 @@ impl Store {
              CREATE TABLE IF NOT EXISTS notes(n INTEGER PRIMARY KEY AUTOINCREMENT, ticket TEXT, id TEXT, at INT, desk INT, size INT, mine TEXT, theirs TEXT, UNIQUE(ticket, id));
              CREATE TABLE IF NOT EXISTS board(id INTEGER PRIMARY KEY CHECK(id = 1), signed TEXT);
              CREATE TABLE IF NOT EXISTS vapid(id INTEGER PRIMARY KEY CHECK(id = 1), key BLOB);
+             CREATE TABLE IF NOT EXISTS safes(id TEXT PRIMARY KEY, at INT, data BLOB);
              CREATE TABLE IF NOT EXISTS blobs(id TEXT PRIMARY KEY, at INT, reads INT, done INT DEFAULT 0, data BLOB);",
         )?;
         // Databases from before receipts were marked.
@@ -277,6 +282,34 @@ impl Store {
         Ok(piece)
     }
 
+    // ---------- encrypted copies of accounts, under a name only their owner can work out ----------
+
+    /// Replaces the one before.
+    pub fn put_safe(&mut self, id: &str, len: usize, data: impl std::io::Read) -> Result<Put> {
+        let others: i64 = self.db.query_row("SELECT coalesce(sum(length(data)), 0) FROM safes WHERE id != ?1", [id], |r| r.get(0))?;
+        if len > MAX_SAFE || others + len as i64 > self.max_bytes / 10 * SAFES || self.full(KEYS)? {
+            return Ok(Put::Full);
+        }
+        let t = self.db.transaction()?;
+        t.execute("DELETE FROM safes WHERE id = ?1", [id])?;
+        t.execute("INSERT INTO safes(id, at, data) VALUES(?1, ?2, ?3)", params![id, hour(), ZeroBlob(len as u64)])?;
+        let mut to = t.blob_open(MAIN_DB, "safes", "data", t.last_insert_rowid(), false)?;
+        if !std::io::copy(&mut data.take(len as u64), &mut to).is_ok_and(|n| n == len as u64) {
+            return Err(rusqlite::Error::BlobSizeError);
+        }
+        drop(to);
+        t.commit()?;
+        Ok(Put::Ok)
+    }
+
+    pub fn safe(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        self.db.query_row("SELECT data FROM safes WHERE id = ?1", [id], |r| r.get(0)).optional()
+    }
+
+    pub fn drop_safe(&self, id: &str) -> Result<()> {
+        self.db.execute("DELETE FROM safes WHERE id = ?1", [id]).map(|_| ())
+    }
+
     /// `reads`: the sender says how many devices will fetch it. None: one of them is done.
     pub fn count_blob(&self, id: &str, reads: Option<u32>) -> Result<()> {
         match reads {
@@ -395,6 +428,7 @@ impl Store {
     fn expire_at(&self, hour: i64) -> Result<()> {
         self.db.execute("DELETE FROM queue WHERE at < ?1", [hour - KEEP_HOURS])?;
         self.db.execute("DELETE FROM blobs WHERE at < ?1", [hour - KEEP_HOURS])?;
+        self.db.execute("DELETE FROM safes WHERE at < ?1", [hour - SAFE_HOURS])?;
         self.db.execute("DELETE FROM tickets WHERE at < ?1 OR closed AND at < ?2", [hour - SILENT_HOURS, hour - CLOSED_HOURS])?;
         self.db.execute("DELETE FROM notes WHERE ticket NOT IN (SELECT id FROM tickets)", [])?;
         self.db.execute("DELETE FROM devs WHERE seen < ?1", [hour - FORGET_HOURS])?;
@@ -475,6 +509,25 @@ mod tests {
         assert_eq!(s.report(&add("from the app", "z", "x"), None).unwrap(), Put::Full);
         s.delete_ticket("from the app").unwrap();
         assert_eq!(s.count("notes"), MAX_WEB);
+    }
+
+    #[test]
+    fn copies_of_accounts_have_a_room_of_their_own() {
+        let mut s = Store::open(":memory:", 10 << 20).unwrap();
+        let mut put = |id: &str, n: usize| s.put_safe(id, n, &vec![7; n][..]).unwrap();
+        assert_eq!(put("a", 1 << 20), Put::Ok);
+        assert_eq!(put("b", 3 << 19), Put::Full, "two tenths of everything");
+        assert_eq!(put("a", 3 << 19), Put::Ok, "its own old one doesn't count");
+        assert!(s.put_safe("a", 5, &b"abc"[..]).is_err());
+        assert_eq!(s.safe("a").unwrap().unwrap().len(), 3 << 19, "half of a new one doesn't replace it");
+        assert!(s.room().unwrap(), "attachments still fit");
+        s.expire_at(hour() + SAFE_HOURS).unwrap();
+        assert!(s.safe("a").unwrap().is_some());
+        s.expire_at(hour() + SAFE_HOURS + 1).unwrap();
+        assert!(s.safe("a").unwrap().is_none());
+        assert_eq!(s.put_safe("c", 3, &b"abc"[..]).unwrap(), Put::Ok);
+        s.drop_safe("c").unwrap();
+        assert_eq!(s.count("safes"), 0);
     }
 
     #[test]

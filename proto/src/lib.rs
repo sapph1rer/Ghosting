@@ -144,6 +144,9 @@ pub const MAX_LIVE: usize = 32 << 10;
 /// Biggest encrypted attachment (a 15 MB file plus padding).
 pub const MAX_BLOB: usize = 17 << 20;
 
+/// Biggest encrypted copy of an account. Its secret name travels in `BLOB_HEADER` too, in the same form.
+pub const MAX_SAFE: usize = 8 << 20;
+
 /// Attachment ids are 32 random bytes in lowercase hex.
 pub fn valid_blob(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))

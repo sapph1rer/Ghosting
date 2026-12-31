@@ -36,8 +36,10 @@ pub enum Dialog {
     NewGroup { name: String, picks: BTreeSet<String> },
     DeleteChats(Vec<String>),
     Rename { id: String, name: String },
-    RecoveryMake { pass: String, err: String },
-    RecoveryShown(String),
+    /// `extra`: a password on top of the words, typed twice.
+    RecoveryMake { pass: String, extra: Option<[String; 2]>, err: String },
+    /// `new`: those of an account just made. They count once they are written down.
+    RecoveryShown { phrase: String, new: bool },
     Revoke(String),
     /// Whether "I can do without" is ticked.
     SignOut { sure: bool },
@@ -2844,21 +2846,34 @@ impl Unlocked {
                 });
                 close |= r.should_close();
             }
-            Dialog::RecoveryMake { pass, err } => {
+            Dialog::RecoveryMake { pass, extra, err } => {
                 let mut made = None;
                 let r = theme::modal(ctx, "recovery_make", 420.0, |ui| {
                     ui.label(strong(tr("Recovery phrase"), 20.0));
                     ui.add(egui::Label::new(tr("Enter your password. A new phrase replaces the old one.")).wrap());
                     ui.add_space(8.0);
                     let field = theme::field(ui, pass, tr("Password"), true, f32::INFINITY);
-                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    let enter = extra.is_none() && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if let Some([a, b]) = extra {
+                        theme::field(ui, a, tr("Extra password"), true, f32::INFINITY);
+                        theme::field(ui, b, tr("Confirm password"), true, f32::INFINITY);
+                        let note = tr("Signing in on a new device then needs the 12 words and this password. Forget it, and the words alone don't bring the account back.");
+                        ui.add(egui::Label::new(RichText::new(note).small().color(p.muted)).wrap());
+                    } else if self.c.core.is_primary() && ui.link(tr("Add an extra password")).clicked() {
+                        *extra = Some(Default::default());
+                    }
                     if !err.is_empty() {
                         ui.colored_label(p.error, err.as_str());
                     }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if theme::primary_button(ui, tr("Create"), 130.0).clicked() || enter {
-                            match self.c.create_recovery(pass) {
+                            let [a, b] = extra.clone().unwrap_or_default();
+                            if a != b {
+                                *err = tr("Passwords don't match").into();
+                                return;
+                            }
+                            match self.c.create_recovery(pass, &a) {
                                 Ok(phrase) => made = Some(phrase),
                                 Err(e) => *err = engine_text(&e),
                             }
@@ -2868,15 +2883,16 @@ impl Unlocked {
                 });
                 close |= r.should_close();
                 if let Some(phrase) = made {
-                    self.dialog = Dialog::RecoveryShown(phrase);
+                    self.dialog = Dialog::RecoveryShown { phrase, new: false };
                     return;
                 }
             }
             // Only the button closes it, so a stray click can't lose the words.
-            Dialog::RecoveryShown(phrase) => {
+            Dialog::RecoveryShown { phrase, new } => {
+                let mut written = false;
                 theme::modal(ctx, "recovery_shown", 420.0, |ui| {
                     ui.label(strong(tr("Your recovery phrase"), 20.0));
-                    ui.add(egui::Label::new(tr("Write the words down in order. They are shown only once.")).wrap());
+                    ui.add(egui::Label::new(tr(if self.c.core.is_primary() { "They are your way in: with them you sign in on a new device. Write them down in order, they are shown only once." } else { "Write the words down in order. They are shown only once." })).wrap());
                     ui.add_space(8.0);
                     let words: Vec<&str> = phrase.split(' ').collect();
                     ui.columns(2, |cols| {
@@ -2885,21 +2901,28 @@ impl Unlocked {
                         }
                     });
                     ui.add_space(8.0);
-                    let warn = RichText::new(tr("Keep them on paper, and never share them.")).small().color(p.muted);
+                    let warn = RichText::new(tr("Keep them on paper, and never share them: whoever has them can take your account.")).small().color(p.muted);
                     ui.add(egui::Label::new(warn).wrap());
                     ui.add_space(8.0);
-                    close = theme::primary_button(ui, tr("I wrote it down"), 420.0).clicked();
+                    written = theme::primary_button(ui, tr("I wrote it down"), 420.0).clicked();
+                    close = written || *new && ui.vertical_centered(|ui| theme::pill_button(ui, tr("Later"), false).clicked()).inner;
                 });
+                if written && *new {
+                    if let Err(e) = self.c.use_phrase(phrase, "") {
+                        self.toast(engine_text(&e));
+                    }
+                }
             }
             Dialog::SignOut { sure } => {
                 let main = self.c.core.is_primary();
+                let copy = self.c.core.v2.safe.as_ref().is_some_and(|s| s.on && s.at > 0);
                 let r = theme::modal(ctx, "sign_out", 420.0, |ui| {
                     ui.label(strong(tr("Sign out?"), 20.0));
                     ui.add_space(6.0);
-                    ui.add(egui::Label::new(tr(if main { OUT_MAIN } else { OUT_LINKED })).wrap());
+                    ui.add(egui::Label::new(tr(if main && copy { OUT_COPY } else if main { OUT_MAIN } else { OUT_LINKED })).wrap());
                     ui.add_space(8.0);
                     if main {
-                        ui.checkbox(sure, tr("I have a backup, or don't need this account"));
+                        ui.checkbox(sure, tr(if copy { "I have my 12 words, or don't need this account" } else { "I have a backup, or don't need this account" }));
                         ui.add_space(8.0);
                     }
                     ui.horizontal(|ui| {
@@ -3276,6 +3299,7 @@ fn known_emoji(ctx: &egui::Context) -> Vec<char> {
 /// Returns (confirmed, cancelled).
 // The same words as on the phone, see Settings.kt.
 const OUT_LINKED: &str = "Your chats are erased from this device but stay on your main device. To come back, link it again.";
+const OUT_COPY: &str = "This is your main device. Your account and chats are erased from it. With your 12 words you can sign in again.";
 const OUT_MAIN: &str = "This is your main device. Your account and chats are erased from it, and only a backup file with its 12 words brings them back.";
 
 fn confirm(ctx: &egui::Context, title: &str, text: &str, yes: &str) -> (bool, bool) {

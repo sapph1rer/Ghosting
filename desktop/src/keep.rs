@@ -92,12 +92,17 @@ impl Unlocked {
         }
     }
 
+    /// The account was just made here.
+    pub fn show_words(&mut self) {
+        self.dialog = Dialog::RecoveryShown { phrase: engine::store::new_phrase(), new: true };
+    }
+
     pub fn backup_page(&mut self, ui: &mut egui::Ui) {
         let made = self.c.has_recovery();
-        theme::section(ui, None, Some(tr("12 words that open your data and your backups. Without them a backup is useless.")), |ui| {
+        theme::section(ui, None, Some(tr(if self.c.core.is_primary() { "12 words that reset a forgotten password, open your backups, and sign you in on a new device." } else { "12 words that reset a forgotten password on this device. To sign in on a new one, use those of your main device." })), |ui| {
             theme::row(ui, icon::KEY, tr("Recovery phrase"), tr(if made { "On" } else { "Off" }), 210.0, |ui| {
                 if theme::pill_button(ui, tr(if made { "New" } else { "Create" }), false).clicked() {
-                    self.dialog = Dialog::RecoveryMake { pass: String::new(), err: String::new() };
+                    self.dialog = Dialog::RecoveryMake { pass: String::new(), extra: None, err: String::new() };
                 }
                 if made && theme::pill_button(ui, tr("Turn off"), true).clicked() {
                     if let Err(e) = self.c.remove_recovery() {
@@ -110,6 +115,26 @@ impl Unlocked {
             return;
         }
         let ready = self.c.core.can_backup();
+        let safe = self.c.core.v2.safe.clone().filter(|s| ready && s.on);
+        let note = tr("Your contacts, groups and settings, encrypted here before they go to our server. We can't open the copy or tell whose it is. With messages, whoever gets your words can read them too.");
+        theme::section(ui, Some(tr("Sign in with the 12 words")), Some(note), |ui| {
+            let (mut on, mut messages) = (safe.is_some(), safe.as_ref().is_some_and(|s| s.messages));
+            let state = match &safe {
+                None => String::new(),
+                Some(s) if s.at == 0 => tr("On its way…").into(),
+                Some(s) => trf("Last: %s", &[&day_label(s.at)]),
+            };
+            let mut changed = false;
+            theme::row(ui, icon::CLOUD_ARROW_UP, tr("Keep a copy on the server"), &state, 56.0, |ui| {
+                ui.add_enabled_ui(ready, |ui| changed |= theme::switch(ui, &mut on, tr("Keep a copy on the server")).changed());
+            });
+            theme::row(ui, icon::CHATS, tr("Include my messages"), "", 56.0, |ui| {
+                ui.add_enabled_ui(on, |ui| changed |= theme::switch(ui, &mut messages, tr("Include my messages")).changed());
+            });
+            if changed {
+                self.c.set_safe(on, messages);
+            }
+        });
         let note = if ready { tr("Restoring needs your 12 words. Files are not included.") } else { tr(if made { "Create a new recovery phrase first." } else { "Create a recovery phrase first." }) };
         let last = match self.c.core.v2.backup_at {
             0 => tr("Never backed up").to_string(),
@@ -169,7 +194,7 @@ impl Unlocked {
         let r = theme::modal(ctx, "main_device", 440.0, |ui| {
             let (title, text) = match device {
                 Some((_, name)) => (trf("Make %s your main device?", &[name]), tr("Only the main device can link and revoke devices and make backups. This one stays linked.")),
-                None => (tr("Move to a new device").into(), tr("Open Ghosting on the new device, choose \"Link to existing account\" and enter its code here. Keep both open until it says it is done.")),
+                None => (tr("Move to a new device").into(), tr("Open Ghosting on the new device, choose \"I have an account\", then \"With my other device\", and enter its code here. Keep both open until it says it is done.")),
             };
             ui.add(egui::Label::new(strong(&title, 20.0)).wrap());
             ui.add(egui::Label::new(text).wrap());

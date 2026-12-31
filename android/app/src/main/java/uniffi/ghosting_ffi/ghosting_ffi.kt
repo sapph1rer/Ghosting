@@ -1138,6 +1138,16 @@ internal open class UniffiVTableCallbackInterfaceProgress(
 
 
 
+
+
+
+
+
+
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1177,7 +1187,9 @@ internal interface UniffiLib : Library {
     ): Pointer
     fun uniffi_ghosting_ffi_fn_constructor_ghost_recover(`path`: RustBuffer.ByValue,`phrase`: RustBuffer.ByValue,`password`: RustBuffer.ByValue,`listener`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
-    fun uniffi_ghosting_ffi_fn_constructor_ghost_restore(`path`: RustBuffer.ByValue,`backup`: RustBuffer.ByValue,`phrase`: RustBuffer.ByValue,`password`: RustBuffer.ByValue,`deviceName`: RustBuffer.ByValue,`listener`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    fun uniffi_ghosting_ffi_fn_constructor_ghost_restore(`path`: RustBuffer.ByValue,`backup`: RustBuffer.ByValue,`phrase`: RustBuffer.ByValue,`extra`: RustBuffer.ByValue,`password`: RustBuffer.ByValue,`deviceName`: RustBuffer.ByValue,`listener`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Pointer
+    fun uniffi_ghosting_ffi_fn_constructor_ghost_sign_in(`path`: RustBuffer.ByValue,`server`: RustBuffer.ByValue,`proxy`: RustBuffer.ByValue,`phrase`: RustBuffer.ByValue,`extra`: RustBuffer.ByValue,`password`: RustBuffer.ByValue,`deviceName`: RustBuffer.ByValue,`listener`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
     fun uniffi_ghosting_ffi_fn_constructor_ghost_unlock(`path`: RustBuffer.ByValue,`password`: RustBuffer.ByValue,`listener`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
@@ -1249,7 +1261,7 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_create_group(`ptr`: Pointer,`name`: RustBuffer.ByValue,`members`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    fun uniffi_ghosting_ffi_fn_method_ghost_create_recovery(`ptr`: Pointer,`password`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    fun uniffi_ghosting_ffi_fn_method_ghost_create_recovery(`ptr`: Pointer,`password`: RustBuffer.ByValue,`extra`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_dash_live(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
@@ -1403,6 +1415,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_room_setup(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_method_ghost_safe(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_search(`ptr`: Pointer,`query`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_see_story(`ptr`: Pointer,`id`: RustBuffer.ByValue,`emoji`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1457,6 +1471,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_set_push(`ptr`: Pointer,`endpoint`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_set_safe(`ptr`: Pointer,`on`: Byte,`messages`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_set_story_hidden(`ptr`: Pointer,`ids`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_set_theme(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`theme`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1501,6 +1517,8 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_take_room(`ptr`: Pointer,`video`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_ghosting_ffi_fn_method_ghost_use_phrase(`ptr`: Pointer,`phrase`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_ghosting_ffi_fn_method_ghost_voice_millis(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`msg`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_method_ghost_vote(`ptr`: Pointer,`chat`: RustBuffer.ByValue,`poll`: RustBuffer.ByValue,`choices`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1532,6 +1550,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_fn_func_invite_name(`code`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_func_links(`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ghosting_ffi_fn_func_new_phrase(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ghosting_ffi_fn_func_profile_exists(`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
@@ -1674,6 +1694,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_checksum_func_invite_name(
     ): Short
     fun uniffi_ghosting_ffi_checksum_func_links(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_func_new_phrase(
     ): Short
     fun uniffi_ghosting_ffi_checksum_func_profile_exists(
     ): Short
@@ -1921,6 +1943,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_room_setup(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_safe(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_search(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_see_story(
@@ -1975,6 +1999,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_set_push(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_set_safe(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_set_story_hidden(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_set_theme(
@@ -2019,6 +2045,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_take_room(
     ): Short
+    fun uniffi_ghosting_ffi_checksum_method_ghost_use_phrase(
+    ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_voice_millis(
     ): Short
     fun uniffi_ghosting_ffi_checksum_method_ghost_vote(
@@ -2036,6 +2064,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ghosting_ffi_checksum_constructor_ghost_recover(
     ): Short
     fun uniffi_ghosting_ffi_checksum_constructor_ghost_restore(
+    ): Short
+    fun uniffi_ghosting_ffi_checksum_constructor_ghost_sign_in(
     ): Short
     fun uniffi_ghosting_ffi_checksum_constructor_ghost_unlock(
     ): Short
@@ -2077,6 +2107,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_func_links() != 62763.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_func_new_phrase() != 3762.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_func_profile_exists() != 34586.toShort()) {
@@ -2217,7 +2250,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_create_group() != 37117.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_create_recovery() != 17657.toShort()) {
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_create_recovery() != 58284.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_dash_live() != 14370.toShort()) {
@@ -2448,6 +2481,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_room_setup() != 57344.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_safe() != 17911.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_search() != 37380.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2529,6 +2565,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_set_push() != 24186.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_set_safe() != 9709.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_set_story_hidden() != 50069.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2595,6 +2634,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_take_room() != 38156.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ghosting_ffi_checksum_method_ghost_use_phrase() != 37273.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ghosting_ffi_checksum_method_ghost_voice_millis() != 33878.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2619,7 +2661,10 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ghosting_ffi_checksum_constructor_ghost_recover() != 7208.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_ghosting_ffi_checksum_constructor_ghost_restore() != 64853.toShort()) {
+    if (lib.uniffi_ghosting_ffi_checksum_constructor_ghost_restore() != 55309.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ghosting_ffi_checksum_constructor_ghost_sign_in() != 46004.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ghosting_ffi_checksum_constructor_ghost_unlock() != 6928.toShort()) {
@@ -3432,7 +3477,7 @@ public interface GhostInterface {
     /**
      * The new 12 words, shown once. Slow (Argon2id).
      */
-    fun `createRecovery`(`password`: kotlin.String): kotlin.String
+    fun `createRecovery`(`password`: kotlin.String, `extra`: kotlin.String): kotlin.String
     
     fun `dashLive`(): kotlin.Boolean
     
@@ -3673,6 +3718,8 @@ public interface GhostInterface {
      */
     fun `roomSetup`(): LinkSetupView?
     
+    fun `safe`(): SafeView?
+    
     fun `search`(`query`: kotlin.String): List<HitView>
     
     fun `seeStory`(`id`: kotlin.String, `emoji`: kotlin.String)
@@ -3760,6 +3807,8 @@ public interface GhostInterface {
      */
     fun `setPush`(`endpoint`: kotlin.String?)
     
+    fun `setSafe`(`on`: kotlin.Boolean, `messages`: kotlin.Boolean)
+    
     fun `setStoryHidden`(`ids`: List<kotlin.String>)
     
     fun `setTheme`(`chat`: kotlin.String, `theme`: kotlin.String)
@@ -3830,6 +3879,11 @@ public interface GhostInterface {
     fun `takeReportNews`(): List<kotlin.UInt>
     
     fun `takeRoom`(`video`: kotlin.Boolean)
+    
+    /**
+     * Words from `new_phrase`, once they are written down.
+     */
+    fun `usePhrase`(`phrase`: kotlin.String)
     
     /**
      * How long a voice message is, in milliseconds.
@@ -4373,12 +4427,12 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     /**
      * The new 12 words, shown once. Slow (Argon2id).
      */
-    @Throws(GhostException::class)override fun `createRecovery`(`password`: kotlin.String): kotlin.String {
+    @Throws(GhostException::class)override fun `createRecovery`(`password`: kotlin.String, `extra`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {
     uniffiRustCallWithError(GhostException) { _status ->
     UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_create_recovery(
-        it, FfiConverterString.lower(`password`),_status)
+        it, FfiConverterString.lower(`password`),FfiConverterString.lower(`extra`),_status)
 }
     }
     )
@@ -5362,6 +5416,18 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     }
     
 
+    override fun `safe`(): SafeView? {
+            return FfiConverterOptionalTypeSafeView.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_safe(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
     override fun `search`(`query`: kotlin.String): List<HitView> {
             return FfiConverterSequenceTypeHitView.lift(
     callWithPointer {
@@ -5707,6 +5773,17 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     
     
 
+    override fun `setSafe`(`on`: kotlin.Boolean, `messages`: kotlin.Boolean)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_set_safe(
+        it, FfiConverterBoolean.lower(`on`),FfiConverterBoolean.lower(`messages`),_status)
+}
+    }
+    
+    
+
     override fun `setStoryHidden`(`ids`: List<kotlin.String>)
         = 
     callWithPointer {
@@ -5990,6 +6067,21 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
 
     
     /**
+     * Words from `new_phrase`, once they are written down.
+     */
+    @Throws(GhostException::class)override fun `usePhrase`(`phrase`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(GhostException) { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_method_ghost_use_phrase(
+        it, FfiConverterString.lower(`phrase`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * How long a voice message is, in milliseconds.
      */override fun `voiceMillis`(`chat`: kotlin.String, `msg`: kotlin.String): kotlin.UInt? {
             return FfiConverterOptionalUInt.lift(
@@ -6099,11 +6191,25 @@ open class Ghost: Disposable, AutoCloseable, GhostInterface {
     /**
      * Lost the main device: a new profile from its backup file and the 12 words. Slow (Argon2id).
      */
-    @Throws(GhostException::class) fun `restore`(`path`: kotlin.String, `backup`: kotlin.ByteArray, `phrase`: kotlin.String, `password`: kotlin.String, `deviceName`: kotlin.String, `listener`: Listener): Ghost {
+    @Throws(GhostException::class) fun `restore`(`path`: kotlin.String, `backup`: kotlin.ByteArray, `phrase`: kotlin.String, `extra`: kotlin.String, `password`: kotlin.String, `deviceName`: kotlin.String, `listener`: Listener): Ghost {
             return FfiConverterTypeGhost.lift(
     uniffiRustCallWithError(GhostException) { _status ->
     UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_constructor_ghost_restore(
-        FfiConverterString.lower(`path`),FfiConverterByteArray.lower(`backup`),FfiConverterString.lower(`phrase`),FfiConverterString.lower(`password`),FfiConverterString.lower(`deviceName`),FfiConverterTypeListener.lower(`listener`),_status)
+        FfiConverterString.lower(`path`),FfiConverterByteArray.lower(`backup`),FfiConverterString.lower(`phrase`),FfiConverterString.lower(`extra`),FfiConverterString.lower(`password`),FfiConverterString.lower(`deviceName`),FfiConverterTypeListener.lower(`listener`),_status)
+}
+    )
+    }
+    
+
+        
+    /**
+     * The 12 words alone bring the account to this device. Slow (the network, Argon2id).
+     */
+    @Throws(GhostException::class) fun `signIn`(`path`: kotlin.String, `server`: kotlin.String, `proxy`: kotlin.String?, `phrase`: kotlin.String, `extra`: kotlin.String, `password`: kotlin.String, `deviceName`: kotlin.String, `listener`: Listener): Ghost {
+            return FfiConverterTypeGhost.lift(
+    uniffiRustCallWithError(GhostException) { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_constructor_ghost_sign_in(
+        FfiConverterString.lower(`path`),FfiConverterString.lower(`server`),FfiConverterOptionalString.lower(`proxy`),FfiConverterString.lower(`phrase`),FfiConverterString.lower(`extra`),FfiConverterString.lower(`password`),FfiConverterString.lower(`deviceName`),FfiConverterTypeListener.lower(`listener`),_status)
 }
     )
     }
@@ -7835,6 +7941,48 @@ public object FfiConverterTypeRoomView: FfiConverterRustBuffer<RoomView> {
 
 
 /**
+ * The copy of the account on our server.
+ */
+data class SafeView (
+    var `on`: kotlin.Boolean, 
+    var `messages`: kotlin.Boolean, 
+    /**
+     * When it was last renewed; 0 = not there yet.
+     */
+    var `at`: kotlin.ULong
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSafeView: FfiConverterRustBuffer<SafeView> {
+    override fun read(buf: ByteBuffer): SafeView {
+        return SafeView(
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SafeView) = (
+            FfiConverterBoolean.allocationSize(value.`on`) +
+            FfiConverterBoolean.allocationSize(value.`messages`) +
+            FfiConverterULong.allocationSize(value.`at`)
+    )
+
+    override fun write(value: SafeView, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`on`, buf)
+            FfiConverterBoolean.write(value.`messages`, buf)
+            FfiConverterULong.write(value.`at`, buf)
+    }
+}
+
+
+
+/**
  * One person's stories of the last day, the oldest first. `Read` = I have seen it.
  */
 data class StoriesView (
@@ -8742,6 +8890,38 @@ public object FfiConverterOptionalTypeRoomView: FfiConverterRustBuffer<RoomView?
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeSafeView: FfiConverterRustBuffer<SafeView?> {
+    override fun read(buf: ByteBuffer): SafeView? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeSafeView.read(buf)
+    }
+
+    override fun allocationSize(value: SafeView?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeSafeView.allocationSize(value)
+        }
+    }
+
+    override fun write(value: SafeView?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeSafeView.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeUpdateView: FfiConverterRustBuffer<UpdateView?> {
     override fun read(buf: ByteBuffer): UpdateView? {
         if (buf.get().toInt() == 0) {
@@ -9535,6 +9715,18 @@ public object FfiConverterSequenceTypeViewerView: FfiConverterRustBuffer<List<Vi
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_func_links(
         FfiConverterString.lower(`text`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * 12 words that belong to nobody yet: see `Ghost::use_phrase`.
+         */ fun `newPhrase`(): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ghosting_ffi_fn_func_new_phrase(
+        _status)
 }
     )
     }

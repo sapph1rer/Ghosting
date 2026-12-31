@@ -122,6 +122,8 @@ class AppState(ctx: Context) {
     var corner by mutableIntStateOf(prefs.getInt("corner", 18))
     /** My own picture behind the chats; it is kept inside the encrypted profile. */
     var wallpaper by mutableStateOf<ImageBitmap?>(null)
+    /** The 12 words of the account just made. They count once they are written down. */
+    var newWords by mutableStateOf<String?>(null)
     /** A view-once photo while it is being looked at, and whether it can be looked at again. */
     var secret by mutableStateOf<Secret?>(null)
     private var looking = false
@@ -169,6 +171,7 @@ class AppState(ctx: Context) {
     fun openedNew(g: Ghost) {
         forgetKeys() // a key left from an older profile would not open this one
         runCatching { turnLockOff(g.dataKey()) }
+        newWords = null
         opened(g)
     }
     fun autoLock() {
@@ -667,13 +670,15 @@ fun GhostApp(s: AppState, activity: MainActivity) {
     // Asked once, after the first unlock; later it is in Settings.
     LaunchedEffect(Unit) {
         val prefs = settings(activity)
-        while (s.asksForWake && s.me != null) delay(300) // one question at a time
+        while (s.newWords != null || s.asksForWake && s.me != null) delay(300) // one question at a time
         if (Build.VERSION.SDK_INT >= 33 && !Notes.allowed(activity) && !prefs.getBoolean("asked_notifications", false)) {
             prefs.edit().putBoolean("asked_notifications", true).apply()
             activity.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
         }
     }
-    if (s.asksForWake && s.me != null) AskForWake(s, activity)
+    s.newWords?.let { words ->
+        RecoveryPhraseDialog(words, onSkip = { s.newWords = null }) { s.act { it.usePhrase(words) }; s.newWords = null }
+    } ?: if (s.asksForWake && s.me != null) AskForWake(s, activity) else Unit
     // Countdowns for disappearing messages, and a retry tick for anything queued.
     LaunchedEffect(g) {
         while (true) {
