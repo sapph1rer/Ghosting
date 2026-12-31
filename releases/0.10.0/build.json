@@ -1,0 +1,42 @@
+{
+  "version": "0.10.0",
+  "source": "https://github.com/sapph1rer/Ghosting/tree/db03a295f8856e7df217f24fea373a602b0e0174",
+  "commit": "db03a295f8856e7df217f24fea373a602b0e0174",
+  "tree": "cd440c6663fe7e1d657a7db6596289b2ee1d4812",
+  "files": {
+    "Ghosting-0.10.0-android.apk": {
+      "size": 39756605,
+      "sha256": "94879defddc85a4ba3090aeb126fa4503478dcc48cd4d1d13d38c6d4d4cb6579"
+    },
+    "Ghosting-0.10.0-windows-x64-setup.exe": {
+      "size": 21139742,
+      "sha256": "8b6d915f13a014650f2e78014bad7923352b3e4181758cd5ca9190b7d755a2dd"
+    }
+  },
+  "android_certificate_sha256": "ef735e244147d137625a7a01027fbafc445af765a538a5cad385cd8712155bd0",
+  "cargo_lock_sha256": "36bb0dd94ffdb9591dd834e383a5223e55aed35a519d6a64aee5091de61437ca",
+  "windows_rustflags": "-C target-feature=+crt-static --remap-path-prefix",
+  "tools": {
+    "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+    "cargo": "cargo 1.99.0 (5f94df478 2026-08-27)",
+    "visual_c++": "14.44.35207",
+    "android_ndk": "27.3.13750724",
+    "android_build_tools": "36.0.0",
+    "android_gradle_plugin": "9.5.3",
+    "kotlin": "2.5.0",
+    "gradle": "9.9.4",
+    "java": "25.0.4.1",
+    "inno_setup": "6"
+  },
+  "libraries": {
+    "libsignal-protocol": "0.1.0 (v0.99.4)",
+    "vodozemac": "0.12.0",
+    "hpke": "0.15.3",
+    "aes-gcm": "0.10.3",
+    "argon2": "0.5.3",
+    "rustls": "0.23.49",
+    "arti-client": "0.49.0",
+    "libwebrtc": "0.5.2",
+    "eframe": "0.38.0"
+  }
+}
