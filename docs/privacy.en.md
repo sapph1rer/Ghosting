@@ -2,7 +2,7 @@
 
 What Ghosting stores, what it does with it, and for how long.
 
-- In force from: 26 December 2026
+- In force from: 31 December 2026
 - Covers: the Ghosting apps, the server at ghostrelay.link and this website
 - Run by: the Ghosting project ([sapph1rer on GitHub](https://github.com/sapph1rer)). Contact: [orion_you34@proton.me](mailto:orion_you34@proton.me)
 

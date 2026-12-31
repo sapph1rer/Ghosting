@@ -2,7 +2,7 @@
 
 What changed in every public version. The newest is first.
 
-## 0.10.0 · in the works
+## 0.10.0 · 31 December 2026
 
 New
 

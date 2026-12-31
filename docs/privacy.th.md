@@ -2,7 +2,7 @@
 
 Ghosting เก็บอะไร เอาไปทำอะไร และเก็บนานแค่ไหน
 
-- มีผลตั้งแต่: 26 ธันวาคม 2569 (2026)
+- มีผลตั้งแต่: 31 ธันวาคม 2569 (2026)
 - ครอบคลุม: แอป Ghosting เซิร์ฟเวอร์ที่ ghostrelay.link และเว็บไซต์นี้
 - ผู้ดูแล: โปรเจกต์ Ghosting ([sapph1rer บน GitHub](https://github.com/sapph1rer)) ติดต่อ: [orion_you34@proton.me](mailto:orion_you34@proton.me)
 
