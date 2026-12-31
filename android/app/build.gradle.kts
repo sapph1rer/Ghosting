@@ -12,8 +12,8 @@ android {
         applicationId = "app.ghosting"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.9.0"
+        versionCode = 15
+        versionName = "0.10.0"
         // Built by ../build-rust.ps1 into src/main/jniLibs.
         ndk { abiFilters += "arm64-v8a" }
     }
